@@ -1,0 +1,40 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(1392,10): warning FS0086: The '||' operator should not normally be redefined. Consider using a different operator name
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(1393,10): warning FS0086: The '&&' operator should not normally be redefined. Consider using a different operator name
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(1394,10): warning FS0086: The '<' operator should not normally be redefined. To define overloaded comparison semantics for a particular type, implement the 'System.IComparable' interface in the definition of that type.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(1395,10): warning FS0086: The '>' operator should not normally be redefined. To define overloaded comparison semantics for a particular type, implement the 'System.IComparable' interface in the definition of that type.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(1442,15): warning FS0025: Incomplete pattern matches on this expression.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(1450,15): warning FS0025: Incomplete pattern matches on this expression.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(11,36): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(251,12): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(252,59): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(253,15): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(253,18): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(561,42): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(561,67): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(1768,11): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(1780,11): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(1787,11): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(1794,11): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(1802,10): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(1810,10): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/syntax/test.fsx(1820,9): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.

@@ -1,0 +1,2205 @@
+/// Untyped syntax tree (port of SyntaxTree/SyntaxTree.fs and SyntaxTree.fsi).
+///
+/// Mapping choices:
+/// - Union types become Blood enums with reference case names (PascalCase) and
+///   snake_case field names. Unnamed F# tuple fields stay positional.
+/// - Records become Blood structs with public fields in reference order.
+/// - F# type aliases have no Blood alias declaration, so they are expanded:
+///   `LongIdent = Vec<Ident>`, `BlockSeparator = (util.Range, Option<util.Position>)`,
+///   `RecordFieldName = (SynLongIdent, bool)`, `SynAttributes = Vec<SynAttributeList>`,
+///   `SynMemberDefns = Vec<SynMemberDefn>`.
+/// - F# lists and arrays map to `Vec<T>`; `range` maps to `util.Range`, `pos` to
+///   `util.Position`, `string` to `str`, `char` to `u16` (UTF-16 code unit),
+///   `Decimal` to `util.Decimal`, `obj` in LibraryOnlyILAssembly cases to `ILObject`.
+/// - `SynSimplePatAlternativeIdInfo ref option` maps to
+///   `Option<SynSimplePatAlternativeIdInfo>` (the mutable cell is represented by its
+///   current value; the checker can replace it explicitly instead of mutating in place).
+/// - Reference member helpers (`Range`, `LongIdent`, `IsUse`, ...) become companion
+///   functions with snake_case names. Reference `failwith` paths trap with `assert false`.
+/// - `PreXmlDoc`, `XmlDoc`, `XmlDocCollector` come from `syntax/xml_doc.blood`.
+namespace syntax
+
+/// Opaque stand-in for the reference `obj` fields in `LibraryOnlyILAssembly` cases
+/// (AbstractIL's `ILInstr[]`/`ILType` are not part of the untyped AST surface).
+@derive(Copy, Eq, Show)
+pub enum ILObject {
+    Opaque
+}
+
+pub struct Ident {
+    pub id_text: str
+    pub id_range: util.Range
+}
+
+pub fn Ident.make_synthetic(x: Ident) -> Ident {
+    if util.Range.is_synthetic(x.id_range) {
+        Ident { id_text: x.id_text.clone(), id_range: x.id_range }
+    } else {
+        Ident { id_text: x.id_text.clone(), id_range: util.Range.make_synthetic(x.id_range) }
+    }
+}
+
+pub fn Ident.to_string(x: Ident) -> str {
+    x.id_text.clone()
+}
+
+impl std.Show for Ident {
+    fn show(x: Ident, mut s: str) {
+        s.push(x.id_text)
+    }
+}
+
+pub enum SynIdent {
+    SynIdent { ident: Ident, trivia: Option<IdentTrivia> }
+}
+
+pub fn SynIdent.range(x: SynIdent) -> util.Range {
+    match x {
+        SynIdent.SynIdent { ident, trivia } => match trivia {
+            .Some(t) => match t {
+                IdentTrivia.OriginalNotationWithParen { left_paren_range, right_paren_range, .. } => {
+                    util.union_ranges(left_paren_range, right_paren_range)
+                }
+                IdentTrivia.HasParenthesis { left_paren_range, right_paren_range } => {
+                    util.union_ranges(left_paren_range, right_paren_range)
+                }
+                _ => ident.id_range,
+            },
+            .None => ident.id_range,
+        }
+    }
+}
+
+pub enum SynLongIdent {
+    SynLongIdent {
+        id: Vec<Ident>
+        dot_ranges: Vec<util.Range>
+        trivia: Vec<Option<IdentTrivia>>
+    }
+}
+
+pub fn SynLongIdent.range(x: SynLongIdent) -> util.Range {
+    match x {
+        SynLongIdent.SynLongIdent { id, dot_ranges, .. } => {
+            let n = id.len()
+            if n == 0u64 {
+                assert false
+                return util.Range.zero()
+            }
+            if n == 1u64 {
+                if dot_ranges.len() == 0u64 {
+                    return id[0u64].id_range
+                }
+                if dot_ranges.len() == 1u64 {
+                    return util.union_ranges(id[0u64].id_range, dot_ranges[0u64])
+                }
+                return util.union_ranges(id[0u64].id_range, dot_ranges[dot_ranges.len() - 1u64])
+            }
+            let base = util.union_ranges(id[0u64].id_range, id[n - 1u64].id_range)
+            if dot_ranges.len() == 0u64 {
+                base
+            } else {
+                util.union_ranges(base, dot_ranges[dot_ranges.len() - 1u64])
+            }
+        }
+    }
+}
+
+pub fn SynLongIdent.long_ident(x: SynLongIdent) -> Vec<Ident> {
+    match x {
+        SynLongIdent.SynLongIdent { id, .. } => id.clone()
+    }
+}
+
+pub fn SynLongIdent.dots(x: SynLongIdent) -> Vec<util.Range> {
+    match x {
+        SynLongIdent.SynLongIdent { dot_ranges, .. } => dot_ranges.clone()
+    }
+}
+
+pub fn SynLongIdent.trivia(x: SynLongIdent) -> Vec<IdentTrivia> {
+    let out = Vec.new<IdentTrivia>()
+    match x {
+        SynLongIdent.SynLongIdent { trivia, .. } => {
+            for t in trivia {
+                match t {
+                    .Some(v) => out.push(v.clone()),
+                    .None => (),
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn SynLongIdent.idents_with_trivia(x: SynLongIdent) -> Vec<SynIdent> {
+    let out = Vec.new<SynIdent>()
+    match x {
+        SynLongIdent.SynLongIdent { id, trivia, .. } => {
+            let n = id.len()
+            let t = trivia.len()
+            if n == t {
+                for i in 0u64..n {
+                    out.push(SynIdent.SynIdent { ident: id[i].clone(), trivia: trivia[i].clone() })
+                }
+            } else if n > t {
+                for i in 0u64..n {
+                    let tr: Option<IdentTrivia> = if i < t { trivia[i].clone() } else { .None }
+                    out.push(SynIdent.SynIdent { ident: id[i].clone(), trivia: tr })
+                }
+            } else {
+                assert false
+            }
+        }
+    }
+    out
+}
+
+pub fn SynLongIdent.there_is_an_extra_dot_at_the_end(x: SynLongIdent) -> bool {
+    match x {
+        SynLongIdent.SynLongIdent { id, dot_ranges, .. } => id.len() == dot_ranges.len()
+    }
+}
+
+pub fn SynLongIdent.range_without_any_extra_dot(x: SynLongIdent) -> util.Range {
+    match x {
+        SynLongIdent.SynLongIdent { id, dot_ranges, .. } => {
+            let n = id.len()
+            if n == 0u64 {
+                assert false
+                return util.Range.zero()
+            }
+            if n == 1u64 {
+                return id[0u64].id_range
+            }
+            let base = util.union_ranges(id[0u64].id_range, id[n - 1u64].id_range)
+            let want = n - 1u64
+            let non_extra_dots = if dot_ranges.len() == want {
+                dot_ranges.len()
+            } else if dot_ranges.len() < want {
+                dot_ranges.len()
+            } else {
+                want
+            }
+            if non_extra_dots == 0u64 {
+                base
+            } else {
+                util.union_ranges(base, dot_ranges[non_extra_dots - 1u64])
+            }
+        }
+    }
+}
+
+/// Reference helper `LongIdentWithDots(lid, dots)` (leaving the obsolete active pattern
+/// to callers that destructure `SynLongIdent`).
+pub fn long_ident_with_dots(move id: Vec<Ident>, move dot_ranges: Vec<util.Range>) -> SynLongIdent {
+    let n = id.len()
+    let trivia = Vec.with_capacity<Option<IdentTrivia>>(n)
+    for _ in 0u64..n {
+        trivia.push(.None)
+    }
+    SynLongIdent.SynLongIdent { id, dot_ranges, trivia }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ParserDetail {
+    Ok
+    ErrorRecovery
+}
+
+@derive(Copy, Eq, Show)
+pub enum TyparStaticReq {
+    None
+    HeadType
+}
+
+pub enum SynTypar {
+    SynTypar { ident: Ident, static_req: TyparStaticReq, is_comp_gen: bool }
+}
+
+pub fn SynTypar.range(x: SynTypar) -> util.Range {
+    match x {
+        SynTypar.SynTypar { ident, .. } => ident.id_range
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum SynStringKind {
+    Regular
+    Verbatim
+    TripleQuote
+}
+
+@derive(Copy, Eq, Show)
+pub enum SynByteStringKind {
+    Regular
+    Verbatim
+}
+
+pub enum SynConst {
+    Unit
+    Bool(bool)
+    SByte(i8)
+    Byte(u8)
+    Int16(i16)
+    UInt16(u16)
+    Int32(i32)
+    UInt32(u32)
+    Int64(i64)
+    UInt64(u64)
+    IntPtr(i64)
+    UIntPtr(u64)
+    Single(f32)
+    Double(f64)
+    Char(u16)
+    Decimal(util.Decimal)
+    UserNum { value: str, suffix: str }
+    String { text: str, syn_string_kind: SynStringKind, range: util.Range }
+    Bytes { bytes: Vec<u8>, syn_byte_string_kind: SynByteStringKind, range: util.Range }
+    UInt16s(Vec<u16>)
+    Measure { constant: SynConst, constant_range: util.Range, syn_measure: SynMeasure, trivia: SynMeasureConstantTrivia }
+    SourceIdentifier { constant: str, value: str, range: util.Range }
+}
+
+pub fn SynConst.range(c: SynConst, dflt: util.Range) -> util.Range {
+    match c {
+        SynConst.String { range, .. } => range,
+        SynConst.Bytes { range, .. } => range,
+        SynConst.SourceIdentifier { range, .. } => range,
+        _ => dflt,
+    }
+}
+
+pub enum SynMeasure {
+    Named { long_id: Vec<Ident>, range: util.Range }
+    Product { measure1: SynMeasure, m_asterisk: util.Range, measure2: SynMeasure, range: util.Range }
+    Seq { measures: Vec<SynMeasure>, range: util.Range }
+    Divide { measure1: Option<SynMeasure>, m_slash: util.Range, measure2: SynMeasure, range: util.Range }
+    Power { measure: SynMeasure, caret_range: util.Range, power: SynRationalConst, range: util.Range }
+    One { range: util.Range }
+    Anon { range: util.Range }
+    Var { typar: SynTypar, range: util.Range }
+    Paren { measure: SynMeasure, range: util.Range }
+}
+
+pub fn SynMeasure.range(x: SynMeasure) -> util.Range {
+    match x {
+        SynMeasure.Named { range, .. }
+        | SynMeasure.Product { range, .. }
+        | SynMeasure.Seq { range, .. }
+        | SynMeasure.Divide { range, .. }
+        | SynMeasure.Power { range, .. }
+        | SynMeasure.One { range, .. }
+        | SynMeasure.Anon { range, .. }
+        | SynMeasure.Var { range, .. }
+        | SynMeasure.Paren { range, .. } => range
+    }
+}
+
+pub enum SynRationalConst {
+    Integer { value: i32, range: util.Range }
+    Rational {
+        numerator: i32
+        numerator_range: util.Range
+        div_range: util.Range
+        denominator: i32
+        denominator_range: util.Range
+        range: util.Range
+    }
+    Negate { rational_const: SynRationalConst, range: util.Range }
+    Paren { rational_const: SynRationalConst, range: util.Range }
+}
+
+@derive(Copy, Eq, Show)
+pub enum SynAccess {
+    Public { range: util.Range }
+    Internal { range: util.Range }
+    Private { range: util.Range }
+}
+
+pub fn SynAccess.range(a: SynAccess) -> util.Range {
+    match a {
+        .Public { range } | .Internal { range } | .Private { range } => range
+    }
+}
+
+pub fn SynAccess.to_string(a: SynAccess) -> str {
+    match a {
+        .Public { .. } => "Public".clone()
+        .Internal { .. } => "Internal".clone()
+        .Private { .. } => "Private".clone()
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum DebugPointAtTarget {
+    Yes
+    No
+}
+
+@derive(Copy, Eq, Show)
+pub enum DebugPointAtSequential {
+    SuppressNeither
+    SuppressStmt
+    SuppressBoth
+    SuppressExpr
+}
+
+@derive(Copy, Eq, Show)
+pub enum DebugPointAtTry {
+    Yes { range: util.Range }
+    No
+}
+
+@derive(Copy, Eq, Show)
+pub enum DebugPointAtLeafExpr {
+    Yes { is_hidden: bool, range: util.Range }
+}
+
+@derive(Copy, Eq, Show)
+pub enum DebugPointAtWith {
+    Yes { range: util.Range }
+    No
+}
+
+@derive(Copy, Eq, Show)
+pub enum DebugPointAtFinally {
+    Yes { range: util.Range }
+    No
+}
+
+@derive(Copy, Eq, Show)
+pub enum DebugPointAtFor {
+    Yes { range: util.Range }
+    No
+}
+
+@derive(Copy, Eq, Show)
+pub enum DebugPointAtInOrTo {
+    Yes { range: util.Range }
+    No
+}
+
+@derive(Copy, Eq, Show)
+pub enum DebugPointAtWhile {
+    Yes { range: util.Range }
+    No
+}
+
+@derive(Copy, Eq, Show)
+pub enum DebugPointAtBinding {
+    Yes { range: util.Range }
+    NoneAtDo
+    NoneAtLet
+    NoneAtSticky
+    NoneAtInvisible
+}
+
+pub fn DebugPointAtBinding.combine(x: DebugPointAtBinding, y: DebugPointAtBinding) -> DebugPointAtBinding {
+    match x {
+        .Yes { .. } => x,
+        _ => match y {
+            .Yes { .. } => y,
+            _ => x,
+        }
+    }
+}
+
+pub enum RecordBinding {
+    Field { name: (SynLongIdent, bool), equals_range: Option<util.Range>, decl_expr: Option<SynExpr> }
+    Spread { spread: SynExprSpread }
+}
+
+@derive(Copy, Eq, Show)
+pub enum SeqExprOnly {
+    SeqExprOnly(bool)
+}
+
+@derive(Copy, Eq, Show)
+pub enum ExprAtomicFlag {
+    Atomic
+    NonAtomic
+}
+
+@derive(Copy, Eq, Show)
+pub enum SynBindingKind {
+    StandaloneExpression
+    Normal
+    Do
+}
+
+pub enum SynTyparDecl {
+    SynTyparDecl {
+        attributes: Vec<SynAttributeList>
+        typar: SynTypar
+        intersection_constraints: Vec<SynType>
+        trivia: SynTyparDeclTrivia
+    }
+}
+
+pub enum SynTypeConstraint {
+    WhereTyparIsValueType { typar: SynTypar, range: util.Range }
+    WhereTyparIsReferenceType { typar: SynTypar, range: util.Range }
+    WhereTyparIsUnmanaged { typar: SynTypar, range: util.Range }
+    WhereTyparSupportsNull { typar: SynTypar, range: util.Range }
+    WhereTyparNotSupportsNull {
+        generic_name: SynTypar
+        range: util.Range
+        trivia: SynTypeConstraintWhereTyparNotSupportsNullTrivia
+    }
+    WhereTyparIsComparable { typar: SynTypar, range: util.Range }
+    WhereTyparIsEquatable { typar: SynTypar, range: util.Range }
+    WhereTyparDefaultsToType { typar: SynTypar, type_name: SynType, range: util.Range }
+    WhereTyparSubtypeOfType { typar: SynTypar, type_name: SynType, range: util.Range }
+    WhereTyparSupportsMember { typars: SynType, member_sig: SynMemberSig, range: util.Range }
+    WhereTyparIsEnum { typar: SynTypar, type_args: Vec<SynType>, range: util.Range }
+    WhereTyparIsDelegate { typar: SynTypar, type_args: Vec<SynType>, range: util.Range }
+    WhereSelfConstrained { self_constraint: SynType, range: util.Range }
+}
+
+pub fn SynTypeConstraint.range(x: SynTypeConstraint) -> util.Range {
+    match x {
+        SynTypeConstraint.WhereTyparIsValueType { range, .. }
+        | SynTypeConstraint.WhereTyparIsReferenceType { range, .. }
+        | SynTypeConstraint.WhereTyparIsUnmanaged { range, .. }
+        | SynTypeConstraint.WhereTyparSupportsNull { range, .. }
+        | SynTypeConstraint.WhereTyparNotSupportsNull { range, .. }
+        | SynTypeConstraint.WhereTyparIsComparable { range, .. }
+        | SynTypeConstraint.WhereTyparIsEquatable { range, .. }
+        | SynTypeConstraint.WhereTyparDefaultsToType { range, .. }
+        | SynTypeConstraint.WhereTyparSubtypeOfType { range, .. }
+        | SynTypeConstraint.WhereTyparSupportsMember { range, .. }
+        | SynTypeConstraint.WhereTyparIsEnum { range, .. }
+        | SynTypeConstraint.WhereTyparIsDelegate { range, .. }
+        | SynTypeConstraint.WhereSelfConstrained { range, .. } => range
+    }
+}
+
+pub enum SynTyparDecls {
+    PostfixList { decls: Vec<SynTyparDecl>, constraints: Vec<SynTypeConstraint>, range: util.Range }
+    PrefixList { decls: Vec<SynTyparDecl>, range: util.Range }
+    SinglePrefix { decl: SynTyparDecl, range: util.Range }
+}
+
+pub fn SynTyparDecls.typar_decls(x: SynTyparDecls) -> Vec<SynTyparDecl> {
+    match x {
+        SynTyparDecls.PostfixList { decls, .. } => decls.clone(),
+        SynTyparDecls.PrefixList { decls, .. } => decls.clone(),
+        SynTyparDecls.SinglePrefix { decl, .. } => {
+            let out = Vec.with_capacity<SynTyparDecl>(1u64)
+            out.push(decl.clone())
+            out
+        }
+    }
+}
+
+pub fn SynTyparDecls.constraints(x: SynTyparDecls) -> Vec<SynTypeConstraint> {
+    let out = Vec.new<SynTypeConstraint>()
+    match x {
+        SynTyparDecls.PostfixList { decls, constraints, .. } => {
+            for d in decls {
+                match d {
+                    SynTyparDecl.SynTyparDecl { typar, intersection_constraints, .. } => {
+                        for ty in intersection_constraints {
+                            let inner: SynType = match ty {
+                                SynType.HashConstraint { inner_type, .. } => inner_type.clone(),
+                                _ => ty.clone(),
+                            }
+                            let r = SynType.range(inner)
+                            out.push(SynTypeConstraint.WhereTyparSubtypeOfType {
+                                typar: typar.clone()
+                                type_name: inner
+                                range: r
+                            })
+                        }
+                    }
+                }
+            }
+            for c in constraints {
+                out.push(c.clone())
+            }
+        }
+        _ => ()
+    }
+    out
+}
+
+pub fn SynTyparDecls.range(x: SynTyparDecls) -> util.Range {
+    match x {
+        SynTyparDecls.PostfixList { range, .. }
+        | SynTyparDecls.PrefixList { range, .. }
+        | SynTyparDecls.SinglePrefix { range, .. } => range
+    }
+}
+
+pub enum SynTupleTypeSegment {
+    Type { type_name: SynType }
+    Star { range: util.Range }
+    Slash { range: util.Range }
+}
+
+pub fn SynTupleTypeSegment.range(x: SynTupleTypeSegment) -> util.Range {
+    match x {
+        SynTupleTypeSegment.Type { type_name } => SynType.range(type_name),
+        SynTupleTypeSegment.Star { range } => range,
+        SynTupleTypeSegment.Slash { range } => range,
+    }
+}
+
+pub enum SynType {
+    LongIdent { long_dot_id: SynLongIdent }
+    App {
+        type_name: SynType
+        less_range: Option<util.Range>
+        type_args: Vec<SynType>
+        comma_ranges: Vec<util.Range>
+        greater_range: Option<util.Range>
+        is_postfix: bool
+        range: util.Range
+    }
+    LongIdentApp {
+        type_name: SynType
+        long_dot_id: SynLongIdent
+        less_range: Option<util.Range>
+        type_args: Vec<SynType>
+        comma_ranges: Vec<util.Range>
+        greater_range: Option<util.Range>
+        range: util.Range
+    }
+    Tuple { is_struct: bool, path: Vec<SynTupleTypeSegment>, range: util.Range }
+    AnonRecd { is_struct: bool, fields: Vec<(Ident, SynType)>, range: util.Range }
+    Array { rank: i32, element_type: SynType, range: util.Range }
+    Fun { arg_type: SynType, return_type: SynType, range: util.Range, trivia: SynTypeFunTrivia }
+    Var { typar: SynTypar, range: util.Range }
+    Anon { range: util.Range }
+    WithGlobalConstraints { type_name: SynType, constraints: Vec<SynTypeConstraint>, range: util.Range }
+    HashConstraint { inner_type: SynType, range: util.Range }
+    MeasurePower { base_measure: SynType, exponent: SynRationalConst, range: util.Range }
+    StaticConstant { constant: SynConst, range: util.Range }
+    StaticConstantNull { range: util.Range }
+    StaticConstantExpr { expr: SynExpr, range: util.Range }
+    StaticConstantNamed { ident: SynType, value: SynType, range: util.Range }
+    WithNull { inner_type: SynType, ambivalent: bool, range: util.Range, trivia: SynTypeWithNullTrivia }
+    Paren { inner_type: SynType, range: util.Range }
+    SignatureParameter {
+        attributes: Vec<SynAttributeList>
+        optional: bool
+        id: Option<Ident>
+        used_type: SynType
+        range: util.Range
+    }
+    Or { lhs_type: SynType, rhs_type: SynType, range: util.Range, trivia: SynTypeOrTrivia }
+    FromParseError { range: util.Range }
+    Intersection { typar: Option<SynTypar>, types: Vec<SynType>, range: util.Range, trivia: SynTyparDeclTrivia }
+}
+
+pub fn SynType.range(x: SynType) -> util.Range {
+    match x {
+        SynType.LongIdent { long_dot_id } => SynLongIdent.range(long_dot_id),
+        SynType.App { range, .. }
+        | SynType.LongIdentApp { range, .. }
+        | SynType.Tuple { range, .. }
+        | SynType.Array { range, .. }
+        | SynType.AnonRecd { range, .. }
+        | SynType.Fun { range, .. }
+        | SynType.Var { range, .. }
+        | SynType.Anon { range, .. }
+        | SynType.WithGlobalConstraints { range, .. }
+        | SynType.StaticConstant { range, .. }
+        | SynType.StaticConstantNull { range, .. }
+        | SynType.StaticConstantExpr { range, .. }
+        | SynType.StaticConstantNamed { range, .. }
+        | SynType.HashConstraint { range, .. }
+        | SynType.WithNull { range, .. }
+        | SynType.MeasurePower { range, .. }
+        | SynType.Paren { range, .. }
+        | SynType.SignatureParameter { range, .. }
+        | SynType.Or { range, .. }
+        | SynType.Intersection { range, .. }
+        | SynType.FromParseError { range, .. } => range
+    }
+}
+
+pub enum SynExpr {
+    Paren { expr: SynExpr, left_paren_range: util.Range, right_paren_range: Option<util.Range>, range: util.Range }
+    Quote { operator: SynExpr, is_raw: bool, quoted_expr: SynExpr, is_from_query_expression: bool, range: util.Range }
+    Const { constant: SynConst, range: util.Range }
+    Typed { expr: SynExpr, target_type: SynType, range: util.Range }
+    Tuple { is_struct: bool, exprs: Vec<SynExpr>, comma_ranges: Vec<util.Range>, range: util.Range }
+    AnonRecd {
+        is_struct: bool
+        copy_info: Option<(Box<SynExpr>, (util.Range, Option<util.Position>))>
+        record_fields: Vec<SynExprAnonRecordFieldOrSpread>
+        range: util.Range
+        trivia: SynExprAnonRecdTrivia
+    }
+    ArrayOrList { is_array: bool, exprs: Vec<SynExpr>, range: util.Range }
+    Record {
+        base_info: Option<(SynType, Box<SynExpr>, util.Range, Option<(util.Range, Option<util.Position>)>, util.Range)>
+        copy_info: Option<(Box<SynExpr>, (util.Range, Option<util.Position>))>
+        record_fields: Vec<SynExprRecordFieldOrSpread>
+        range: util.Range
+    }
+    New { is_protected: bool, target_type: SynType, expr: SynExpr, range: util.Range }
+    ObjExpr {
+        obj_type: SynType
+        arg_options: Option<(Box<SynExpr>, Option<Ident>)>
+        with_keyword: Option<util.Range>
+        bindings: Vec<SynBinding>
+        members: AstRef<Vec<SynMemberDefn>>
+        extra_impls: AstRef<Vec<SynInterfaceImpl>>
+        new_expr_range: util.Range
+        range: util.Range
+    }
+    While { while_debug_point: DebugPointAtWhile, while_expr: SynExpr, do_expr: SynExpr, range: util.Range }
+    For {
+        for_debug_point: DebugPointAtFor
+        to_debug_point: DebugPointAtInOrTo
+        ident: Ident
+        equals_range: Option<util.Range>
+        ident_body: SynExpr
+        direction: bool
+        to_body: SynExpr
+        do_body: SynExpr
+        range: util.Range
+    }
+    ForEach {
+        for_debug_point: DebugPointAtFor
+        in_debug_point: DebugPointAtInOrTo
+        seq_expr_only: SeqExprOnly
+        is_from_source: bool
+        pat: SynPat
+        enum_expr: SynExpr
+        body_expr: SynExpr
+        range: util.Range
+    }
+    ArrayOrListComputed { is_array: bool, expr: SynExpr, range: util.Range }
+    IndexRange {
+        expr1: Option<SynExpr>
+        opm: util.Range
+        expr2: Option<SynExpr>
+        range1: util.Range
+        range2: util.Range
+        range: util.Range
+    }
+    IndexFromEnd { expr: SynExpr, range: util.Range }
+    ComputationExpr { has_seq_builder: bool, expr: SynExpr, range: util.Range }
+    Lambda {
+        from_method: bool
+        in_lambda_seq: bool
+        args: SynSimplePats
+        body: SynExpr
+        parsed_data: Option<(Vec<SynPat>, Box<SynExpr>)>
+        range: util.Range
+        trivia: SynExprLambdaTrivia
+    }
+    MatchLambda {
+        is_exn_match: bool
+        keyword_range: util.Range
+        match_clauses: Vec<SynMatchClause>
+        match_debug_point: DebugPointAtBinding
+        range: util.Range
+    }
+    Match {
+        match_debug_point: DebugPointAtBinding
+        expr: SynExpr
+        clauses: Vec<SynMatchClause>
+        range: util.Range
+        trivia: SynExprMatchTrivia
+    }
+    Do { expr: SynExpr, range: util.Range }
+    Assert { expr: SynExpr, range: util.Range }
+    App { flag: ExprAtomicFlag, is_infix: bool, func_expr: SynExpr, arg_expr: SynExpr, range: util.Range }
+    TypeApp {
+        expr: SynExpr
+        less_range: util.Range
+        type_args: Vec<SynType>
+        comma_ranges: Vec<util.Range>
+        greater_range: Option<util.Range>
+        type_args_range: util.Range
+        range: util.Range
+    }
+    TryWith {
+        try_expr: SynExpr
+        with_cases: Vec<SynMatchClause>
+        range: util.Range
+        try_debug_point: DebugPointAtTry
+        with_debug_point: DebugPointAtWith
+        trivia: SynExprTryWithTrivia
+    }
+    TryFinally {
+        try_expr: SynExpr
+        finally_expr: SynExpr
+        range: util.Range
+        try_debug_point: DebugPointAtTry
+        finally_debug_point: DebugPointAtFinally
+        trivia: SynExprTryFinallyTrivia
+    }
+    Lazy { expr: SynExpr, range: util.Range }
+    Sequential {
+        debug_point: DebugPointAtSequential
+        is_true_seq: bool
+        expr1: SynExpr
+        expr2: SynExpr
+        range: util.Range
+        trivia: SynExprSequentialTrivia
+    }
+    IfThenElse {
+        if_expr: SynExpr
+        then_expr: SynExpr
+        else_expr: Option<SynExpr>
+        sp_if_to_then: DebugPointAtBinding
+        is_from_error_recovery: bool
+        range: util.Range
+        trivia: SynExprIfThenElseTrivia
+    }
+    Typar { typar: SynTypar, range: util.Range }
+    Ident { ident: Ident }
+    LongIdent {
+        is_optional: bool
+        long_dot_id: SynLongIdent
+        alt_name_ref_cell: Option<SynSimplePatAlternativeIdInfo>
+        range: util.Range
+    }
+    LongIdentSet { long_dot_id: SynLongIdent, expr: SynExpr, range: util.Range }
+    DotGet { expr: SynExpr, range_of_dot: util.Range, long_dot_id: SynLongIdent, range: util.Range }
+    DotLambda { expr: SynExpr, range: util.Range, trivia: SynExprDotLambdaTrivia }
+    DotSet { target_expr: SynExpr, long_dot_id: SynLongIdent, rhs_expr: SynExpr, range: util.Range }
+    Set { target_expr: SynExpr, rhs_expr: SynExpr, range: util.Range }
+    DotIndexedGet { object_expr: SynExpr, index_args: SynExpr, dot_range: util.Range, range: util.Range }
+    DotIndexedSet {
+        object_expr: SynExpr
+        index_args: SynExpr
+        value_expr: SynExpr
+        left_of_set_range: util.Range
+        dot_range: util.Range
+        range: util.Range
+    }
+    NamedIndexedPropertySet { long_dot_id: SynLongIdent, expr1: SynExpr, expr2: SynExpr, range: util.Range }
+    DotNamedIndexedPropertySet {
+        target_expr: SynExpr
+        long_dot_id: SynLongIdent
+        arg_expr: SynExpr
+        rhs_expr: SynExpr
+        range: util.Range
+    }
+    TypeTest { expr: SynExpr, target_type: SynType, range: util.Range }
+    Upcast { expr: SynExpr, target_type: SynType, range: util.Range }
+    Downcast { expr: SynExpr, target_type: SynType, range: util.Range }
+    InferredUpcast { expr: SynExpr, range: util.Range }
+    InferredDowncast { expr: SynExpr, range: util.Range }
+    Null { range: util.Range }
+    AddressOf { is_byref: bool, expr: SynExpr, op_range: util.Range, range: util.Range }
+    TraitCall { support_tys: SynType, trait_sig: SynMemberSig, arg_expr: SynExpr, range: util.Range }
+    JoinIn { lhs_expr: SynExpr, lhs_range: util.Range, rhs_expr: SynExpr, range: util.Range }
+    ImplicitZero { range: util.Range }
+    SequentialOrImplicitYield {
+        debug_point: DebugPointAtSequential
+        expr1: SynExpr
+        expr2: SynExpr
+        if_not_stmt: SynExpr
+        range: util.Range
+    }
+    YieldOrReturn { flags: (bool, bool), expr: SynExpr, range: util.Range, trivia: SynExprYieldOrReturnTrivia }
+    YieldOrReturnFrom { flags: (bool, bool), expr: SynExpr, range: util.Range, trivia: SynExprYieldOrReturnFromTrivia }
+    LetOrUse(SynLetOrUse)
+    MatchBang {
+        match_debug_point: DebugPointAtBinding
+        expr: SynExpr
+        clauses: Vec<SynMatchClause>
+        range: util.Range
+        trivia: SynExprMatchBangTrivia
+    }
+    DoBang { expr: SynExpr, range: util.Range, trivia: SynExprDoBangTrivia }
+    WhileBang { while_debug_point: DebugPointAtWhile, while_expr: SynExpr, do_expr: SynExpr, range: util.Range }
+    LibraryOnlyILAssembly {
+        il_code: ILObject
+        type_args: Vec<SynType>
+        args: Vec<SynExpr>
+        ret_ty: Vec<SynType>
+        range: util.Range
+    }
+    LibraryOnlyStaticOptimization {
+        constraints: Vec<SynStaticOptimizationConstraint>
+        expr: SynExpr
+        optimized_expr: SynExpr
+        range: util.Range
+    }
+    LibraryOnlyUnionCaseFieldGet { expr: SynExpr, long_id: Vec<Ident>, field_num: i32, range: util.Range }
+    LibraryOnlyUnionCaseFieldSet {
+        expr: SynExpr
+        long_id: Vec<Ident>
+        field_num: i32
+        rhs_expr: SynExpr
+        range: util.Range
+    }
+    ArbitraryAfterError { debug_str: str, range: util.Range }
+    FromParseError { expr: SynExpr, range: util.Range }
+    DiscardAfterMissingQualificationAfterDot { expr: SynExpr, dot_range: util.Range, range: util.Range }
+    Fixed { expr: SynExpr, range: util.Range }
+    InterpolatedString {
+        contents: Vec<SynInterpolatedStringPart>
+        syn_string_kind: SynStringKind
+        range: util.Range
+    }
+    DebugPoint { debug_point: DebugPointAtLeafExpr, is_control_flow: bool, inner_expr: SynExpr }
+    Dynamic { func_expr: SynExpr, qmark: util.Range, arg_expr: SynExpr, range: util.Range }
+}
+
+pub fn SynExpr.range(e: SynExpr) -> util.Range {
+    match e {
+        SynExpr.Paren { range, .. }
+        | SynExpr.Quote { range, .. }
+        | SynExpr.Const { range, .. }
+        | SynExpr.Typed { range, .. }
+        | SynExpr.Tuple { range, .. }
+        | SynExpr.AnonRecd { range, .. }
+        | SynExpr.ArrayOrList { range, .. }
+        | SynExpr.Record { range, .. }
+        | SynExpr.New { range, .. }
+        | SynExpr.ObjExpr { range, .. }
+        | SynExpr.While { range, .. }
+        | SynExpr.For { range, .. }
+        | SynExpr.ForEach { range, .. }
+        | SynExpr.ComputationExpr { range, .. }
+        | SynExpr.ArrayOrListComputed { range, .. }
+        | SynExpr.Lambda { range, .. }
+        | SynExpr.Match { range, .. }
+        | SynExpr.MatchLambda { range, .. }
+        | SynExpr.Do { range, .. }
+        | SynExpr.Assert { range, .. }
+        | SynExpr.App { range, .. }
+        | SynExpr.TypeApp { range, .. }
+        | SynExpr.TryWith { range, .. }
+        | SynExpr.TryFinally { range, .. }
+        | SynExpr.Sequential { range, .. }
+        | SynExpr.SequentialOrImplicitYield { range, .. }
+        | SynExpr.ArbitraryAfterError { range, .. }
+        | SynExpr.FromParseError { range, .. }
+        | SynExpr.DiscardAfterMissingQualificationAfterDot { range, .. }
+        | SynExpr.IfThenElse { range, .. }
+        | SynExpr.LongIdent { range, .. }
+        | SynExpr.LongIdentSet { range, .. }
+        | SynExpr.NamedIndexedPropertySet { range, .. }
+        | SynExpr.DotIndexedGet { range, .. }
+        | SynExpr.DotIndexedSet { range, .. }
+        | SynExpr.DotGet { range, .. }
+        | SynExpr.DotLambda { range, .. }
+        | SynExpr.DotSet { range, .. }
+        | SynExpr.Set { range, .. }
+        | SynExpr.DotNamedIndexedPropertySet { range, .. }
+        | SynExpr.LibraryOnlyUnionCaseFieldGet { range, .. }
+        | SynExpr.LibraryOnlyUnionCaseFieldSet { range, .. }
+        | SynExpr.LibraryOnlyILAssembly { range, .. }
+        | SynExpr.LibraryOnlyStaticOptimization { range, .. }
+        | SynExpr.IndexRange { range, .. }
+        | SynExpr.IndexFromEnd { range, .. }
+        | SynExpr.TypeTest { range, .. }
+        | SynExpr.Upcast { range, .. }
+        | SynExpr.AddressOf { range, .. }
+        | SynExpr.Downcast { range, .. }
+        | SynExpr.JoinIn { range, .. }
+        | SynExpr.InferredUpcast { range, .. }
+        | SynExpr.InferredDowncast { range, .. }
+        | SynExpr.Null { range, .. }
+        | SynExpr.Lazy { range, .. }
+        | SynExpr.TraitCall { range, .. }
+        | SynExpr.ImplicitZero { range, .. }
+        | SynExpr.YieldOrReturn { range, .. }
+        | SynExpr.YieldOrReturnFrom { range, .. }
+        | SynExpr.MatchBang { range, .. }
+        | SynExpr.DoBang { range, .. }
+        | SynExpr.WhileBang { range, .. }
+        | SynExpr.Fixed { range, .. }
+        | SynExpr.InterpolatedString { range, .. }
+        | SynExpr.Dynamic { range, .. }
+        | SynExpr.Typar { range, .. } => range,
+        SynExpr.Ident { ident } => ident.id_range,
+        SynExpr.LetOrUse(SynLetOrUse { range, .. }) => range,
+        SynExpr.DebugPoint { inner_expr, .. } => SynExpr.range(inner_expr),
+    }
+}
+
+pub fn SynExpr.range_without_any_extra_dot(e: SynExpr) -> util.Range {
+    match e {
+        SynExpr.DiscardAfterMissingQualificationAfterDot { expr, .. } => SynExpr.range(expr),
+        _ => SynExpr.range(e),
+    }
+}
+
+pub fn SynExpr.range_of_first_portion(e: SynExpr) -> util.Range {
+    match e {
+        SynExpr.Paren { left_paren_range, .. } => left_paren_range,
+        SynExpr.Sequential { expr1, .. } => SynExpr.range_of_first_portion(expr1),
+        SynExpr.SequentialOrImplicitYield { expr1, .. } => SynExpr.range_of_first_portion(expr1),
+        SynExpr.App { func_expr, .. } => SynExpr.range_of_first_portion(func_expr),
+        SynExpr.ForEach { pat, range, .. } => {
+            let start = SynPat.range(pat).start()
+            util.with_end(start, range)
+        }
+        _ => SynExpr.range(e),
+    }
+}
+
+pub fn SynExpr.is_arb_expr_and_thus_already_reported_error(e: SynExpr) -> bool {
+    match e {
+        SynExpr.ArbitraryAfterError { .. } => true,
+        _ => false,
+    }
+}
+
+pub enum SynTypeSpread {
+    SynTypeSpread { spread_range: util.Range, ty: SynType, range: util.Range }
+}
+
+pub enum SynExprSpread {
+    SynExprSpread { spread_range: util.Range, expr: SynExpr, range: util.Range }
+}
+
+pub enum SynExprRecordField {
+    SynExprRecordField {
+        field_name: (SynLongIdent, bool)
+        equals_range: Option<util.Range>
+        expr: Option<SynExpr>
+        range: util.Range
+    }
+}
+
+pub enum SynExprRecordFieldOrSpread {
+    Field { field: SynExprRecordField, block_separator: Option<(util.Range, Option<util.Position>)> }
+    Spread { spread: SynExprSpread, block_separator: Option<(util.Range, Option<util.Position>)> }
+}
+
+pub enum SynExprAnonRecordField {
+    SynExprAnonRecordField {
+        field_name: SynLongIdent
+        equals_range: Option<util.Range>
+        expr: SynExpr
+        range: util.Range
+    }
+}
+
+pub enum SynExprAnonRecordFieldOrSpread {
+    Field { field: SynExprAnonRecordField, block_separator: Option<(util.Range, Option<util.Position>)> }
+    Spread { spread: SynExprSpread, block_separator: Option<(util.Range, Option<util.Position>)> }
+}
+
+pub fn SynExprAnonRecordFieldOrSpread.range(x: SynExprAnonRecordFieldOrSpread) -> util.Range {
+    match x {
+        SynExprAnonRecordFieldOrSpread.Field { field: SynExprAnonRecordField.SynExprAnonRecordField { range, .. }, .. }
+        | SynExprAnonRecordFieldOrSpread.Spread { spread: SynExprSpread.SynExprSpread { range, .. }, .. } => range
+    }
+}
+
+pub enum SynInterpolatedStringPart {
+    String { value: str, range: util.Range }
+    FillExpr { fill_expr: SynExpr, formatting: SynInterpolationFormatting }
+}
+
+pub enum SynInterpolationFormatting {
+    DotNet { alignment: Option<SynExpr>, format: Option<Ident> }
+    Printf { specifier: str, range: util.Range }
+}
+
+pub enum SynSimplePat {
+    Id {
+        ident: Ident
+        alt_name_ref_cell: Option<SynSimplePatAlternativeIdInfo>
+        is_compiler_generated: bool
+        is_this_val: bool
+        is_optional: bool
+        range: util.Range
+    }
+    Typed { pat: SynSimplePat, target_type: SynType, range: util.Range }
+    Attrib { pat: SynSimplePat, attributes: Vec<SynAttributeList>, range: util.Range }
+}
+
+pub fn SynSimplePat.range(x: SynSimplePat) -> util.Range {
+    match x {
+        SynSimplePat.Id { range, .. }
+        | SynSimplePat.Typed { range, .. }
+        | SynSimplePat.Attrib { range, .. } => range
+    }
+}
+
+pub enum SynSimplePatAlternativeIdInfo {
+    Undecided(Ident)
+    Decided(Ident)
+}
+
+pub enum SynStaticOptimizationConstraint {
+    WhenTyparTyconEqualsTycon { typar: SynTypar, rhs_type: SynType, range: util.Range }
+    WhenTyparIsStruct { typar: SynTypar, range: util.Range }
+}
+
+pub enum SynSimplePats {
+    SimplePats { pats: Vec<SynSimplePat>, comma_ranges: Vec<util.Range>, range: util.Range }
+}
+
+pub fn SynSimplePats.range(x: SynSimplePats) -> util.Range {
+    match x {
+        SynSimplePats.SimplePats { range, .. } => range
+    }
+}
+
+pub enum NamePatPairField {
+    NamePatPairField {
+        field_name: SynLongIdent
+        equals_range: Option<util.Range>
+        range: util.Range
+        pat: SynPat
+        block_separator: Option<(util.Range, Option<util.Position>)>
+    }
+}
+
+pub fn NamePatPairField.field_name(x: NamePatPairField) -> SynLongIdent {
+    match x {
+        NamePatPairField.NamePatPairField { field_name, .. } => field_name.clone()
+    }
+}
+
+pub fn NamePatPairField.range(x: NamePatPairField) -> util.Range {
+    match x {
+        NamePatPairField.NamePatPairField { range, .. } => range
+    }
+}
+
+pub fn NamePatPairField.pattern(x: NamePatPairField) -> SynPat {
+    match x {
+        NamePatPairField.NamePatPairField { pat, .. } => pat.clone()
+    }
+}
+
+pub enum SynArgPats {
+    Pats { pats: Vec<SynPat> }
+    NamePatPairs { pats: Vec<NamePatPairField>, range: util.Range, trivia: SynArgPatsNamePatPairsTrivia }
+}
+
+pub fn SynArgPats.patterns(x: SynArgPats) -> Vec<SynPat> {
+    let out = Vec.new<SynPat>()
+    match x {
+        SynArgPats.Pats { pats } => {
+            for p in pats {
+                out.push(p.clone())
+            }
+        }
+        SynArgPats.NamePatPairs { pats, .. } => {
+            for f in pats {
+                match f {
+                    NamePatPairField.NamePatPairField { pat, .. } => out.push(pat.clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+pub enum SynPat {
+    Const { constant: SynConst, range: util.Range }
+    Wild { range: util.Range }
+    Named { ident: SynIdent, is_this_val: bool, accessibility: Option<SynAccess>, range: util.Range }
+    Typed { pat: SynPat, target_type: SynType, range: util.Range }
+    Attrib { pat: SynPat, attributes: Vec<SynAttributeList>, range: util.Range }
+    Or { lhs_pat: SynPat, rhs_pat: SynPat, range: util.Range, trivia: SynPatOrTrivia }
+    ListCons { lhs_pat: SynPat, rhs_pat: SynPat, range: util.Range, trivia: SynPatListConsTrivia }
+    Ands { pats: Vec<SynPat>, range: util.Range }
+    As { lhs_pat: SynPat, rhs_pat: SynPat, range: util.Range }
+    LongIdent {
+        long_dot_id: SynLongIdent
+        extra_id: Option<Ident>
+        typar_decls: Option<SynValTyparDecls>
+        arg_pats: SynArgPats
+        accessibility: Option<SynAccess>
+        range: util.Range
+    }
+    Tuple { is_struct: bool, element_pats: Vec<SynPat>, comma_ranges: Vec<util.Range>, range: util.Range }
+    Paren { pat: SynPat, range: util.Range }
+    ArrayOrList { is_array: bool, element_pats: Vec<SynPat>, range: util.Range }
+    Record { field_pats: Vec<NamePatPairField>, range: util.Range }
+    Null { range: util.Range }
+    OptionalVal { ident: Ident, range: util.Range }
+    IsInst { pat: SynType, range: util.Range }
+    QuoteExpr { expr: SynExpr, range: util.Range }
+    InstanceMember {
+        this_id: Ident
+        member_id: Ident
+        tooling_id: Option<Ident>
+        accessibility: Option<SynAccess>
+        range: util.Range
+    }
+    FromParseError { pat: SynPat, range: util.Range }
+}
+
+pub fn SynPat.range(p: SynPat) -> util.Range {
+    match p {
+        SynPat.Const { range, .. }
+        | SynPat.Wild { range, .. }
+        | SynPat.Named { range, .. }
+        | SynPat.Or { range, .. }
+        | SynPat.ListCons { range, .. }
+        | SynPat.Ands { range, .. }
+        | SynPat.As { range, .. }
+        | SynPat.LongIdent { range, .. }
+        | SynPat.ArrayOrList { range, .. }
+        | SynPat.Tuple { range, .. }
+        | SynPat.Typed { range, .. }
+        | SynPat.Attrib { range, .. }
+        | SynPat.Record { range, .. }
+        | SynPat.Null { range, .. }
+        | SynPat.IsInst { range, .. }
+        | SynPat.QuoteExpr { range, .. }
+        | SynPat.InstanceMember { range, .. }
+        | SynPat.OptionalVal { range, .. }
+        | SynPat.Paren { range, .. }
+        | SynPat.FromParseError { range, .. } => range
+    }
+}
+
+pub enum SynInterfaceImpl {
+    SynInterfaceImpl {
+        interface_ty: SynType
+        with_keyword: Option<util.Range>
+        bindings: Vec<SynBinding>
+        members: Vec<SynMemberDefn>
+        range: util.Range
+    }
+}
+
+pub enum SynMatchClause {
+    SynMatchClause {
+        pat: SynPat
+        when_expr: Option<SynExpr>
+        result_expr: SynExpr
+        range: util.Range
+        debug_point: DebugPointAtTarget
+        trivia: SynMatchClauseTrivia
+    }
+}
+
+pub fn SynMatchClause.range_of_guard_and_rhs(x: SynMatchClause) -> util.Range {
+    match x {
+        SynMatchClause.SynMatchClause { when_expr, result_expr, .. } => {
+            let rhs_range = SynExpr.range(result_expr)
+            match when_expr {
+                .None => rhs_range,
+                .Some(w) => util.union_ranges(rhs_range, SynExpr.range(w)),
+            }
+        }
+    }
+}
+
+pub fn SynMatchClause.is_true_match_clause(x: SynMatchClause) -> bool {
+    match x {
+        SynMatchClause.SynMatchClause { trivia, .. } => trivia.arrow_range.is_some()
+    }
+}
+
+pub fn SynMatchClause.range(x: SynMatchClause) -> util.Range {
+    match x {
+        SynMatchClause.SynMatchClause { range, .. } => range
+    }
+}
+
+pub struct SynAttribute {
+    pub type_name: SynLongIdent
+    pub arg_expr: SynExpr
+    pub target: Option<Ident>
+    pub applies_to_getter_and_setter: bool
+    pub range: util.Range
+}
+
+pub struct SynAttributeList {
+    pub attributes: Vec<SynAttribute>
+    pub range: util.Range
+}
+
+pub enum SynValData {
+    SynValData {
+        member_flags: Option<SynMemberFlags>
+        val_info: SynValInfo
+        this_id_opt: Option<Ident>
+    }
+}
+
+pub fn SynValData.syn_val_info(x: SynValData) -> SynValInfo {
+    match x {
+        SynValData.SynValData { val_info, .. } => val_info.clone()
+    }
+}
+
+pub enum SynBinding {
+    SynBinding {
+        accessibility: Option<SynAccess>
+        kind: SynBindingKind
+        is_inline: bool
+        is_mutable: bool
+        attributes: Vec<SynAttributeList>
+        xml_doc: PreXmlDoc
+        val_data: SynValData
+        head_pat: SynPat
+        return_info: Option<SynBindingReturnInfo>
+        expr: SynExpr
+        range: util.Range
+        debug_point: DebugPointAtBinding
+        trivia: SynBindingTrivia
+    }
+}
+
+pub fn SynBinding.range_of_binding_without_rhs(x: SynBinding) -> util.Range {
+    match x {
+        SynBinding.SynBinding { range, .. } => range
+    }
+}
+
+pub fn SynBinding.range_of_binding_with_rhs(x: SynBinding) -> util.Range {
+    match x {
+        SynBinding.SynBinding { expr, range, .. } => util.union_ranges(SynExpr.range(expr), range)
+    }
+}
+
+pub fn SynBinding.range_of_head_pattern(x: SynBinding) -> util.Range {
+    match x {
+        SynBinding.SynBinding { head_pat, .. } => SynPat.range(head_pat)
+    }
+}
+
+pub fn SynBinding.trivia(x: SynBinding) -> SynBindingTrivia {
+    match x {
+        SynBinding.SynBinding { trivia, .. } => trivia.clone()
+    }
+}
+
+pub struct SynLetOrUse {
+    pub is_recursive: bool
+    pub bindings: Vec<SynBinding>
+    pub body: SynExpr
+    pub range: util.Range
+    pub trivia: SynLetOrUseTrivia
+    pub is_from_source: bool
+}
+
+pub fn SynLetOrUse.is_use(x: SynLetOrUse) -> bool {
+    match x.bindings.get_view(0u64) {
+        .Some(b) => {
+            let kw = SynBinding.trivia(b).leading_keyword
+            match kw {
+                SynLeadingKeyword.Use { .. } => true,
+                SynLeadingKeyword.UseBang { .. } => true,
+                SynLeadingKeyword.UseRec { .. } => true,
+                _ => false,
+            }
+        }
+        .None => false,
+    }
+}
+
+pub fn SynLetOrUse.is_bang(x: SynLetOrUse) -> bool {
+    match x.bindings.get_view(0u64) {
+        .Some(b) => {
+            let kw = SynBinding.trivia(b).leading_keyword
+            match kw {
+                SynLeadingKeyword.LetBang { .. } => true,
+                SynLeadingKeyword.UseBang { .. } => true,
+                SynLeadingKeyword.AndBang { .. } => true,
+                _ => false,
+            }
+        }
+        .None => false,
+    }
+}
+
+pub enum SynBindingReturnInfo {
+    SynBindingReturnInfo {
+        type_name: SynType
+        range: util.Range
+        attributes: Vec<SynAttributeList>
+        trivia: SynBindingReturnInfoTrivia
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynMemberFlags {
+    pub is_instance: bool
+    pub is_dispatch_slot: bool
+    pub is_override_or_explicit_impl: bool
+    pub is_final: bool
+    pub getter_or_setter_is_compiler_generated: bool
+    pub member_kind: SynMemberKind
+}
+
+pub fn SynMemberFlags.equals(a: SynMemberFlags, b: SynMemberFlags) -> bool {
+    a.is_instance == b.is_instance
+        && a.is_dispatch_slot == b.is_dispatch_slot
+        && a.is_override_or_explicit_impl == b.is_override_or_explicit_impl
+        && a.is_final == b.is_final
+        && a.getter_or_setter_is_compiler_generated == b.getter_or_setter_is_compiler_generated
+        && a.member_kind == b.member_kind
+}
+
+@derive(Copy, Eq, Show)
+pub enum SynMemberKind {
+    ClassConstructor
+    Constructor
+    Member
+    PropertyGet
+    PropertySet
+    PropertyGetSet
+}
+
+pub enum SynMemberSig {
+    Member { member_sig: SynValSig, flags: SynMemberFlags, range: util.Range, trivia: SynMemberSigMemberTrivia }
+    Interface { interface_type: SynType, range: util.Range }
+    Inherit { inherited_type: SynType, range: util.Range }
+    ValField { field: SynField, range: util.Range }
+    NestedType { nested_type: SynTypeDefnSig, range: util.Range }
+}
+
+pub fn SynMemberSig.range(d: SynMemberSig) -> util.Range {
+    match d {
+        SynMemberSig.Member { range, .. }
+        | SynMemberSig.Interface { range, .. }
+        | SynMemberSig.Inherit { range, .. }
+        | SynMemberSig.ValField { range, .. }
+        | SynMemberSig.NestedType { range, .. } => range
+    }
+}
+
+pub enum SynTypeDefnKind {
+    Unspecified
+    Class
+    Interface
+    Struct
+    Record
+    Union
+    Abbrev
+    Opaque
+    Augmentation { with_keyword: util.Range }
+    IL
+    Delegate { signature: SynType, signature_info: SynValInfo }
+}
+
+pub enum SynTypeDefnSimpleRepr {
+    Union { accessibility: Option<SynAccess>, union_cases: Vec<SynUnionCase>, range: util.Range }
+    Enum { cases: Vec<SynEnumCase>, range: util.Range }
+    Record { accessibility: Option<SynAccess>, record_fields_and_spreads: Vec<SynFieldOrSpread>, range: util.Range }
+    General {
+        kind: SynTypeDefnKind
+        inherits: Vec<(SynType, util.Range, Option<Ident>)>
+        slotsigs: Vec<(SynValSig, SynMemberFlags)>
+        fields: Vec<SynField>
+        is_concrete: bool
+        is_incr_class: bool
+        implicit_ctor_syn_pats: Option<SynPat>
+        range: util.Range
+    }
+    LibraryOnlyILAssembly { il_type: ILObject, range: util.Range }
+    TypeAbbrev { detail: ParserDetail, rhs_type: SynType, range: util.Range }
+    None { range: util.Range }
+    Exception { exn_repr: SynExceptionDefnRepr }
+}
+
+pub fn SynTypeDefnSimpleRepr.range(x: SynTypeDefnSimpleRepr) -> util.Range {
+    match x {
+        SynTypeDefnSimpleRepr.Union { range, .. }
+        | SynTypeDefnSimpleRepr.Enum { range, .. }
+        | SynTypeDefnSimpleRepr.Record { range, .. }
+        | SynTypeDefnSimpleRepr.General { range, .. }
+        | SynTypeDefnSimpleRepr.LibraryOnlyILAssembly { range, .. }
+        | SynTypeDefnSimpleRepr.TypeAbbrev { range, .. }
+        | SynTypeDefnSimpleRepr.None { range, .. } => range,
+        SynTypeDefnSimpleRepr.Exception { exn_repr } => SynExceptionDefnRepr.range(exn_repr),
+    }
+}
+
+pub enum SynFieldOrSpread {
+    Field { field: SynField }
+    Spread { spread: SynTypeSpread }
+}
+
+pub enum SynEnumCase {
+    SynEnumCase {
+        attributes: Vec<SynAttributeList>
+        ident: SynIdent
+        value_expr: SynExpr
+        xml_doc: PreXmlDoc
+        range: util.Range
+        trivia: SynEnumCaseTrivia
+    }
+}
+
+pub fn SynEnumCase.range(x: SynEnumCase) -> util.Range {
+    match x {
+        SynEnumCase.SynEnumCase { range, .. } => range
+    }
+}
+
+pub enum SynUnionCase {
+    SynUnionCase {
+        attributes: Vec<SynAttributeList>
+        ident: SynIdent
+        case_type: SynUnionCaseKind
+        xml_doc: PreXmlDoc
+        accessibility: Option<SynAccess>
+        range: util.Range
+        trivia: SynUnionCaseTrivia
+    }
+}
+
+pub fn SynUnionCase.range(x: SynUnionCase) -> util.Range {
+    match x {
+        SynUnionCase.SynUnionCase { range, .. } => range
+    }
+}
+
+pub enum SynUnionCaseKind {
+    Fields { cases: Vec<SynField> }
+    FullType { full_type: SynType, full_type_info: SynValInfo }
+}
+
+pub enum SynTypeDefnSigRepr {
+    ObjectModel { kind: SynTypeDefnKind, member_sigs: Vec<SynMemberSig>, range: util.Range }
+    Simple { repr: SynTypeDefnSimpleRepr, range: util.Range }
+    Exception { repr: SynExceptionDefnRepr }
+}
+
+pub fn SynTypeDefnSigRepr.range(x: SynTypeDefnSigRepr) -> util.Range {
+    match x {
+        SynTypeDefnSigRepr.ObjectModel { range, .. }
+        | SynTypeDefnSigRepr.Simple { range, .. } => range,
+        SynTypeDefnSigRepr.Exception { repr } => SynExceptionDefnRepr.range(repr),
+    }
+}
+
+pub enum SynTypeDefnSig {
+    SynTypeDefnSig {
+        type_info: SynComponentInfo
+        type_repr: SynTypeDefnSigRepr
+        members: Vec<SynMemberSig>
+        range: util.Range
+        trivia: SynTypeDefnSigTrivia
+    }
+}
+
+pub fn SynTypeDefnSig.range(x: SynTypeDefnSig) -> util.Range {
+    match x {
+        SynTypeDefnSig.SynTypeDefnSig { range, .. } => range
+    }
+}
+
+pub enum SynField {
+    SynField {
+        attributes: Vec<SynAttributeList>
+        is_static: bool
+        id_opt: Option<Ident>
+        field_type: SynType
+        is_mutable: bool
+        xml_doc: PreXmlDoc
+        accessibility: Option<SynAccess>
+        range: util.Range
+        trivia: SynFieldTrivia
+    }
+}
+
+pub fn SynField.range(x: SynField) -> util.Range {
+    match x {
+        SynField.SynField { range, .. } => range
+    }
+}
+
+pub enum SynComponentInfo {
+    SynComponentInfo {
+        attributes: Vec<SynAttributeList>
+        type_params: Option<SynTyparDecls>
+        constraints: Vec<SynTypeConstraint>
+        syn_type: Option<SynType>
+        xml_doc: PreXmlDoc
+        prefer_postfix: bool
+        accessibility: Option<SynAccess>
+        range: util.Range
+    }
+}
+
+pub fn SynComponentInfo.range(x: SynComponentInfo) -> util.Range {
+    match x {
+        SynComponentInfo.SynComponentInfo { range, .. } => range
+    }
+}
+
+pub fn SynComponentInfo.long_ident(x: SynComponentInfo) -> Vec<Ident> {
+    match x {
+        SynComponentInfo.SynComponentInfo { syn_type, .. } => match syn_type {
+            .Some(t) => match t {
+                SynType.LongIdent { long_dot_id } => match long_dot_id {
+                    SynLongIdent.SynLongIdent { id, .. } => id.clone()
+                }
+                _ => Vec.new<Ident>(),
+            }
+            .None => Vec.new<Ident>(),
+        }
+    }
+}
+
+pub enum SynValSigAccess {
+    Single { accessibility: Option<SynAccess> }
+    GetSet {
+        accessibility: Option<SynAccess>
+        getter_accessibility: Option<SynAccess>
+        setter_accessibility: Option<SynAccess>
+    }
+}
+
+pub fn SynValSigAccess.single_access(x: SynValSigAccess) -> Option<SynAccess> {
+    match x {
+        SynValSigAccess.Single { accessibility } => accessibility.clone(),
+        SynValSigAccess.GetSet { accessibility, .. } => accessibility.clone(),
+    }
+}
+
+pub fn SynValSigAccess.get_set_access_no_check(x: SynValSigAccess) -> (Option<SynAccess>, Option<SynAccess>) {
+    match x {
+        SynValSigAccess.Single { accessibility } => (accessibility.clone(), accessibility.clone()),
+        SynValSigAccess.GetSet { accessibility, getter_accessibility, setter_accessibility } => {
+            let getter: Option<SynAccess> = match getter_accessibility {
+                .Some(g) => Option.Some(g.clone()),
+                .None => accessibility.clone(),
+            }
+            let setter: Option<SynAccess> = match setter_accessibility {
+                .Some(s) => Option.Some(s.clone()),
+                .None => accessibility.clone(),
+            }
+            (getter, setter)
+        }
+    }
+}
+
+pub enum SynValSig {
+    SynValSig {
+        attributes: Vec<SynAttributeList>
+        ident: SynIdent
+        explicit_type_params: SynValTyparDecls
+        syn_type: SynType
+        arity: SynValInfo
+        is_inline: bool
+        is_mutable: bool
+        xml_doc: PreXmlDoc
+        accessibility: SynValSigAccess
+        syn_expr: Option<SynExpr>
+        range: util.Range
+        trivia: SynValSigTrivia
+    }
+}
+
+pub fn SynValSig.range_of_id(x: SynValSig) -> util.Range {
+    match x {
+        SynValSig.SynValSig { ident: SynIdent.SynIdent { ident, .. }, .. } => ident.id_range
+    }
+}
+
+pub fn SynValSig.syn_info(x: SynValSig) -> SynValInfo {
+    match x {
+        SynValSig.SynValSig { arity, .. } => arity.clone()
+    }
+}
+
+pub fn SynValSig.syn_type(x: SynValSig) -> SynType {
+    match x {
+        SynValSig.SynValSig { syn_type, .. } => syn_type.clone()
+    }
+}
+
+pub enum SynValInfo {
+    SynValInfo { curried_arg_infos: Vec<Vec<SynArgInfo>>, return_info: SynArgInfo }
+}
+
+pub fn SynValInfo.curried_arg_infos(x: SynValInfo) -> Vec<Vec<SynArgInfo>> {
+    match x {
+        SynValInfo.SynValInfo { curried_arg_infos, .. } => curried_arg_infos.clone()
+    }
+}
+
+pub fn SynValInfo.arg_names(x: SynValInfo) -> Vec<str> {
+    let out = Vec.new<str>()
+    match x {
+        SynValInfo.SynValInfo { curried_arg_infos, .. } => {
+            for group in curried_arg_infos {
+                for info in group {
+                    match SynArgInfo.ident(info) {
+                        .Some(id) => out.push(id.id_text.clone()),
+                        .None => (),
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub enum SynArgInfo {
+    SynArgInfo { attributes: Vec<SynAttributeList>, optional: bool, ident: Option<Ident> }
+}
+
+pub fn SynArgInfo.ident(x: SynArgInfo) -> Option<Ident> {
+    match x {
+        SynArgInfo.SynArgInfo { ident, .. } => ident.clone()
+    }
+}
+
+pub fn SynArgInfo.attributes(x: SynArgInfo) -> Vec<SynAttributeList> {
+    match x {
+        SynArgInfo.SynArgInfo { attributes, .. } => attributes.clone()
+    }
+}
+
+pub enum SynValTyparDecls {
+    SynValTyparDecls { typars: Option<SynTyparDecls>, can_infer: bool }
+}
+
+pub enum SynReturnInfo {
+    SynReturnInfo { return_type: (SynType, SynArgInfo), range: util.Range }
+}
+
+pub fn SynReturnInfo.range(x: SynReturnInfo) -> util.Range {
+    match x {
+        SynReturnInfo.SynReturnInfo { range, .. } => range
+    }
+}
+
+pub enum SynExceptionDefnRepr {
+    SynExceptionDefnRepr {
+        attributes: Vec<SynAttributeList>
+        case_name: SynUnionCase
+        long_id: Option<Vec<Ident>>
+        xml_doc: PreXmlDoc
+        accessibility: Option<SynAccess>
+        range: util.Range
+        trivia: SynExceptionDefnReprTrivia
+    }
+}
+
+pub fn SynExceptionDefnRepr.range(x: SynExceptionDefnRepr) -> util.Range {
+    match x {
+        SynExceptionDefnRepr.SynExceptionDefnRepr { range, .. } => range
+    }
+}
+
+pub enum SynExceptionDefn {
+    SynExceptionDefn {
+        exn_repr: SynExceptionDefnRepr
+        with_keyword: Option<util.Range>
+        members: Vec<SynMemberDefn>
+        range: util.Range
+    }
+}
+
+pub fn SynExceptionDefn.range(x: SynExceptionDefn) -> util.Range {
+    match x {
+        SynExceptionDefn.SynExceptionDefn { range, .. } => range
+    }
+}
+
+pub enum SynTypeDefnRepr {
+    ObjectModel { kind: SynTypeDefnKind, members: Vec<SynMemberDefn>, range: util.Range }
+    Simple { simple_repr: SynTypeDefnSimpleRepr, range: util.Range }
+    Exception { exn_repr: SynExceptionDefnRepr }
+}
+
+pub fn SynTypeDefnRepr.range(x: SynTypeDefnRepr) -> util.Range {
+    match x {
+        SynTypeDefnRepr.ObjectModel { range, .. }
+        | SynTypeDefnRepr.Simple { range, .. } => range,
+        SynTypeDefnRepr.Exception { exn_repr } => SynExceptionDefnRepr.range(exn_repr),
+    }
+}
+
+pub enum SynTypeDefn {
+    SynTypeDefn {
+        type_info: SynComponentInfo
+        type_repr: AstRef<SynTypeDefnRepr>
+        members: Vec<SynMemberDefn>
+        implicit_constructor: Option<SynMemberDefn>
+        range: util.Range
+        trivia: SynTypeDefnTrivia
+    }
+}
+
+pub fn SynTypeDefn.range(x: SynTypeDefn) -> util.Range {
+    match x {
+        SynTypeDefn.SynTypeDefn { range, .. } => range
+    }
+}
+
+pub enum SynMemberDefn {
+    Open { target: SynOpenDeclTarget, range: util.Range }
+    Member { member_defn: AstRef<SynBinding>, range: util.Range }
+    GetSetMember {
+        member_defn_for_get: Option<AstRef<SynBinding>>
+        member_defn_for_set: Option<AstRef<SynBinding>>
+        range: util.Range
+        trivia: SynMemberGetSetTrivia
+    }
+    ImplicitCtor {
+        accessibility: Option<SynAccess>
+        attributes: Vec<SynAttributeList>
+        ctor_args: SynPat
+        self_identifier: Option<Ident>
+        xml_doc: PreXmlDoc
+        range: util.Range
+        trivia: SynMemberDefnImplicitCtorTrivia
+    }
+    ImplicitInherit {
+        inherit_type: SynType
+        inherit_args: SynExpr
+        inherit_alias: Option<Ident>
+        range: util.Range
+        trivia: SynMemberDefnInheritTrivia
+    }
+    LetBindings {
+        bindings: Vec<SynBinding>
+        is_static: bool
+        is_recursive: bool
+        range: util.Range
+        trivia: SynMemberDefnLetBindingsTrivia
+    }
+    AbstractSlot {
+        slot_sig: SynValSig
+        flags: SynMemberFlags
+        range: util.Range
+        trivia: SynMemberDefnAbstractSlotTrivia
+    }
+    Interface {
+        interface_type: SynType
+        with_keyword: Option<util.Range>
+        members: Option<Vec<SynMemberDefn>>
+        range: util.Range
+    }
+    Inherit {
+        base_type: Option<SynType>
+        as_ident: Option<Ident>
+        range: util.Range
+        trivia: SynMemberDefnInheritTrivia
+    }
+    ValField { field_info: SynField, range: util.Range }
+    NestedType { type_defn: AstRef<SynTypeDefn>, accessibility: Option<SynAccess>, range: util.Range }
+    AutoProperty {
+        attributes: Vec<SynAttributeList>
+        is_static: bool
+        ident: Ident
+        type_opt: Option<SynType>
+        prop_kind: SynMemberKind
+        member_flags: SynMemberFlags
+        member_flags_for_set: SynMemberFlags
+        xml_doc: PreXmlDoc
+        accessibility: SynValSigAccess
+        syn_expr: SynExpr
+        range: util.Range
+        trivia: SynMemberDefnAutoPropertyTrivia
+    }
+}
+
+pub fn SynMemberDefn.range(d: SynMemberDefn) -> util.Range {
+    match d {
+        SynMemberDefn.Member { range, .. }
+        | SynMemberDefn.GetSetMember { range, .. }
+        | SynMemberDefn.Interface { range, .. }
+        | SynMemberDefn.Open { range, .. }
+        | SynMemberDefn.LetBindings { range, .. }
+        | SynMemberDefn.ImplicitCtor { range, .. }
+        | SynMemberDefn.ImplicitInherit { range, .. }
+        | SynMemberDefn.AbstractSlot { range, .. }
+        | SynMemberDefn.Inherit { range, .. }
+        | SynMemberDefn.ValField { range, .. }
+        | SynMemberDefn.AutoProperty { range, .. }
+        | SynMemberDefn.NestedType { range, .. } => range
+    }
+}
+
+pub enum SynModuleDecl {
+    ModuleAbbrev { ident: Ident, long_id: Vec<Ident>, range: util.Range }
+    NestedModule {
+        module_info: SynComponentInfo
+        is_recursive: bool
+        decls: Vec<SynModuleDecl>
+        is_continuing: bool
+        range: util.Range
+        trivia: SynModuleDeclNestedModuleTrivia
+    }
+    Let { is_recursive: bool, bindings: Vec<SynBinding>, range: util.Range, trivia: SynModuleDeclLetTrivia }
+    Expr { expr: SynExpr, range: util.Range }
+    Types { type_defns: Vec<AstRef<SynTypeDefn>>, range: util.Range }
+    Exception { exn_defn: AstRef<SynExceptionDefn>, range: util.Range }
+    Open { target: SynOpenDeclTarget, range: util.Range }
+    Attributes { attributes: Vec<SynAttributeList>, range: util.Range }
+    HashDirective { hash_directive: ParsedHashDirective, range: util.Range }
+    NamespaceFragment { fragment: SynModuleOrNamespace }
+}
+
+pub fn SynModuleDecl.range(d: SynModuleDecl) -> util.Range {
+    match d {
+        SynModuleDecl.ModuleAbbrev { range, .. }
+        | SynModuleDecl.NestedModule { range, .. }
+        | SynModuleDecl.Let { range, .. }
+        | SynModuleDecl.Expr { range, .. }
+        | SynModuleDecl.Types { range, .. }
+        | SynModuleDecl.Exception { range, .. }
+        | SynModuleDecl.Open { range, .. }
+        | SynModuleDecl.HashDirective { range, .. }
+        | SynModuleDecl.Attributes { range, .. } => range,
+        SynModuleDecl.NamespaceFragment { fragment } => SynModuleOrNamespace.range(fragment),
+    }
+}
+
+pub enum SynOpenDeclTarget {
+    ModuleOrNamespace { long_id: SynLongIdent, range: util.Range }
+    Type { type_name: SynType, range: util.Range }
+}
+
+pub fn SynOpenDeclTarget.range(x: SynOpenDeclTarget) -> util.Range {
+    match x {
+        SynOpenDeclTarget.ModuleOrNamespace { range, .. }
+        | SynOpenDeclTarget.Type { range, .. } => range
+    }
+}
+
+pub enum SynExceptionSig {
+    SynExceptionSig {
+        exn_repr: SynExceptionDefnRepr
+        with_keyword: Option<util.Range>
+        members: Vec<SynMemberSig>
+        range: util.Range
+    }
+}
+
+pub enum SynModuleSigDecl {
+    ModuleAbbrev { ident: Ident, long_id: Vec<Ident>, range: util.Range }
+    NestedModule {
+        module_info: SynComponentInfo
+        is_recursive: bool
+        module_decls: Vec<SynModuleSigDecl>
+        range: util.Range
+        trivia: SynModuleSigDeclNestedModuleTrivia
+    }
+    Val { val_sig: SynValSig, range: util.Range }
+    Types { types: AstRef<Vec<SynTypeDefnSig>>, range: util.Range }
+    Exception { exn_sig: SynExceptionSig, range: util.Range }
+    Open { target: SynOpenDeclTarget, range: util.Range }
+    HashDirective { hash_directive: ParsedHashDirective, range: util.Range }
+    NamespaceFragment(SynModuleOrNamespaceSig)
+}
+
+pub fn SynModuleSigDecl.range(d: SynModuleSigDecl) -> util.Range {
+    match d {
+        SynModuleSigDecl.ModuleAbbrev { range, .. }
+        | SynModuleSigDecl.NestedModule { range, .. }
+        | SynModuleSigDecl.Val { range, .. }
+        | SynModuleSigDecl.Types { range, .. }
+        | SynModuleSigDecl.Exception { range, .. }
+        | SynModuleSigDecl.Open { range, .. }
+        | SynModuleSigDecl.HashDirective { range, .. } => range,
+        SynModuleSigDecl.NamespaceFragment(fragment) => SynModuleOrNamespaceSig.range(fragment),
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum SynModuleOrNamespaceKind {
+    NamedModule
+    AnonModule
+    DeclaredNamespace
+    GlobalNamespace
+}
+
+pub fn SynModuleOrNamespaceKind.is_module(k: SynModuleOrNamespaceKind) -> bool {
+    match k {
+        .NamedModule => true,
+        .AnonModule => true,
+        _ => false,
+    }
+}
+
+pub enum SynModuleOrNamespace {
+    SynModuleOrNamespace {
+        long_id: Vec<Ident>
+        is_recursive: bool
+        kind: SynModuleOrNamespaceKind
+        decls: AstRef<Vec<SynModuleDecl>>
+        xml_doc: PreXmlDoc
+        attribs: Vec<SynAttributeList>
+        accessibility: Option<SynAccess>
+        range: util.Range
+        trivia: SynModuleOrNamespaceTrivia
+    }
+}
+
+pub fn SynModuleOrNamespace.range(x: SynModuleOrNamespace) -> util.Range {
+    match x {
+        SynModuleOrNamespace.SynModuleOrNamespace { range, .. } => range
+    }
+}
+
+pub enum SynModuleOrNamespaceSig {
+    SynModuleOrNamespaceSig {
+        long_id: Vec<Ident>
+        is_recursive: bool
+        kind: SynModuleOrNamespaceKind
+        decls: AstRef<Vec<SynModuleSigDecl>>
+        xml_doc: PreXmlDoc
+        attribs: Vec<SynAttributeList>
+        accessibility: Option<SynAccess>
+        range: util.Range
+        trivia: SynModuleOrNamespaceSigTrivia
+    }
+}
+
+pub fn SynModuleOrNamespaceSig.range(x: SynModuleOrNamespaceSig) -> util.Range {
+    match x {
+        SynModuleOrNamespaceSig.SynModuleOrNamespaceSig { range, .. } => range
+    }
+}
+
+pub enum ParsedHashDirectiveArgument {
+    Ident { value: Ident, range: util.Range }
+    Int32 { value: i32, range: util.Range }
+    LongIdent { value: SynLongIdent, range: util.Range }
+    String { value: str, string_kind: SynStringKind, range: util.Range }
+    SourceIdentifier { constant: str, value: str, range: util.Range }
+}
+
+pub fn ParsedHashDirectiveArgument.range(x: ParsedHashDirectiveArgument) -> util.Range {
+    match x {
+        ParsedHashDirectiveArgument.Ident { range, .. }
+        | ParsedHashDirectiveArgument.Int32 { range, .. }
+        | ParsedHashDirectiveArgument.LongIdent { range, .. }
+        | ParsedHashDirectiveArgument.String { range, .. }
+        | ParsedHashDirectiveArgument.SourceIdentifier { range, .. } => range
+    }
+}
+
+pub enum ParsedHashDirective {
+    ParsedHashDirective {
+        ident: str
+        args: Vec<ParsedHashDirectiveArgument>
+        range: util.Range
+    }
+}
+
+pub enum ParsedImplFileFragment {
+    AnonModule { decls: Vec<SynModuleDecl>, range: util.Range }
+    NamedModule { named_module: SynModuleOrNamespace }
+    NamespaceFragment {
+        long_id: Vec<Ident>
+        is_recursive: bool
+        kind: SynModuleOrNamespaceKind
+        decls: Vec<SynModuleDecl>
+        xml_doc: PreXmlDoc
+        attributes: Vec<SynAttributeList>
+        range: util.Range
+        trivia: SynModuleOrNamespaceTrivia
+    }
+}
+
+pub enum ParsedSigFileFragment {
+    AnonModule { decls: Vec<SynModuleSigDecl>, range: util.Range }
+    NamedModule { named_module: SynModuleOrNamespaceSig }
+    NamespaceFragment {
+        long_id: Vec<Ident>
+        is_recursive: bool
+        kind: SynModuleOrNamespaceKind
+        decls: Vec<SynModuleSigDecl>
+        xml_doc: PreXmlDoc
+        attributes: Vec<SynAttributeList>
+        range: util.Range
+        trivia: SynModuleOrNamespaceSigTrivia
+    }
+}
+
+pub enum ParsedScriptInteraction {
+    Definitions { defns: Vec<SynModuleDecl>, range: util.Range }
+}
+
+pub enum ParsedImplFile {
+    ParsedImplFile { hash_directives: Vec<ParsedHashDirective>, fragments: Vec<ParsedImplFileFragment> }
+}
+
+pub enum ParsedSigFile {
+    ParsedSigFile { hash_directives: Vec<ParsedHashDirective>, fragments: Vec<ParsedSigFileFragment> }
+}
+
+pub enum QualifiedNameOfFile {
+    QualifiedNameOfFile(Ident)
+}
+
+pub fn QualifiedNameOfFile.text(x: QualifiedNameOfFile) -> str {
+    match x {
+        QualifiedNameOfFile.QualifiedNameOfFile(ident) => ident.id_text.clone()
+    }
+}
+
+pub fn QualifiedNameOfFile.id(x: QualifiedNameOfFile) -> Ident {
+    match x {
+        QualifiedNameOfFile.QualifiedNameOfFile(ident) => ident.clone()
+    }
+}
+
+pub fn QualifiedNameOfFile.range(x: QualifiedNameOfFile) -> util.Range {
+    match x {
+        QualifiedNameOfFile.QualifiedNameOfFile(ident) => ident.id_range
+    }
+}
+
+pub enum ParsedImplFileInput {
+    ParsedImplFileInput {
+        file_name: str
+        is_script: bool
+        qualified_name_of_file: QualifiedNameOfFile
+        hash_directives: Vec<ParsedHashDirective>
+        contents: Vec<SynModuleOrNamespace>
+        flags: (bool, bool)
+        trivia: ParsedInputTrivia
+        identifiers: Set<str>
+    }
+}
+
+pub fn ParsedImplFileInput.qualified_name(x: ParsedImplFileInput) -> QualifiedNameOfFile {
+    match x {
+        ParsedImplFileInput.ParsedImplFileInput { qualified_name_of_file, .. } => qualified_name_of_file.clone()
+    }
+}
+
+pub fn ParsedImplFileInput.hash_directives(x: ParsedImplFileInput) -> Vec<ParsedHashDirective> {
+    match x {
+        ParsedImplFileInput.ParsedImplFileInput { hash_directives, .. } => hash_directives.clone()
+    }
+}
+
+pub fn ParsedImplFileInput.file_name(x: ParsedImplFileInput) -> str {
+    match x {
+        ParsedImplFileInput.ParsedImplFileInput { file_name, .. } => file_name.clone()
+    }
+}
+
+pub fn ParsedImplFileInput.is_script(x: ParsedImplFileInput) -> bool {
+    match x {
+        ParsedImplFileInput.ParsedImplFileInput { is_script, .. } => is_script
+    }
+}
+
+pub fn ParsedImplFileInput.is_last_compiland(x: ParsedImplFileInput) -> bool {
+    match x {
+        ParsedImplFileInput.ParsedImplFileInput { flags, .. } => match flags {
+            (is_last_compiland, _) => is_last_compiland
+        }
+    }
+}
+
+pub fn ParsedImplFileInput.is_exe(x: ParsedImplFileInput) -> bool {
+    match x {
+        ParsedImplFileInput.ParsedImplFileInput { flags, .. } => match flags {
+            (_, is_exe) => is_exe
+        }
+    }
+}
+
+pub fn ParsedImplFileInput.trivia(x: ParsedImplFileInput) -> ParsedInputTrivia {
+    match x {
+        ParsedImplFileInput.ParsedImplFileInput { trivia, .. } => trivia.clone()
+    }
+}
+
+pub enum ParsedSigFileInput {
+    ParsedSigFileInput {
+        file_name: str
+        qualified_name_of_file: QualifiedNameOfFile
+        hash_directives: Vec<ParsedHashDirective>
+        contents: Vec<SynModuleOrNamespaceSig>
+        trivia: ParsedInputTrivia
+        identifiers: Set<str>
+    }
+}
+
+pub fn ParsedSigFileInput.qualified_name(x: ParsedSigFileInput) -> QualifiedNameOfFile {
+    match x {
+        ParsedSigFileInput.ParsedSigFileInput { qualified_name_of_file, .. } => qualified_name_of_file.clone()
+    }
+}
+
+pub fn ParsedSigFileInput.hash_directives(x: ParsedSigFileInput) -> Vec<ParsedHashDirective> {
+    match x {
+        ParsedSigFileInput.ParsedSigFileInput { hash_directives, .. } => hash_directives.clone()
+    }
+}
+
+pub fn ParsedSigFileInput.file_name(x: ParsedSigFileInput) -> str {
+    match x {
+        ParsedSigFileInput.ParsedSigFileInput { file_name, .. } => file_name.clone()
+    }
+}
+
+pub fn ParsedSigFileInput.trivia(x: ParsedSigFileInput) -> ParsedInputTrivia {
+    match x {
+        ParsedSigFileInput.ParsedSigFileInput { trivia, .. } => trivia.clone()
+    }
+}
+
+pub enum ParsedInput {
+    ImplFile(ParsedImplFileInput)
+    SigFile(ParsedSigFileInput)
+}
+
+pub fn ParsedInput.file_name(inp: ParsedInput) -> str {
+    match inp {
+        ParsedInput.ImplFile(file) => match file {
+            ParsedImplFileInput.ParsedImplFileInput { file_name, .. } => file_name.clone()
+        }
+        ParsedInput.SigFile(file) => match file {
+            ParsedSigFileInput.ParsedSigFileInput { file_name, .. } => file_name.clone()
+        }
+    }
+}
+
+pub fn ParsedInput.qualified_name(inp: ParsedInput) -> QualifiedNameOfFile {
+    match inp {
+        ParsedInput.ImplFile(file) => match file {
+            ParsedImplFileInput.ParsedImplFileInput { qualified_name_of_file, .. } => qualified_name_of_file.clone()
+        }
+        ParsedInput.SigFile(file) => match file {
+            ParsedSigFileInput.ParsedSigFileInput { qualified_name_of_file, .. } => qualified_name_of_file.clone()
+        }
+    }
+}
+
+pub fn ParsedInput.range(inp: ParsedInput) -> util.Range {
+    match inp {
+        ParsedInput.ImplFile(file) => match file {
+            ParsedImplFileInput.ParsedImplFileInput { contents, file_name, .. } => {
+                if contents.len() > 0u64 {
+                    SynModuleOrNamespace.range(contents[0u64])
+                } else {
+                    // Reference `rangeN inp.FileName 0`; the driver FileTable is not threaded
+                    // here, so use file index 0 with line/column 0.
+                    let _ = file_name
+                    util.Range.make(0u32, 0, 0, 0, 0)
+                }
+            }
+        }
+        ParsedInput.SigFile(file) => match file {
+            ParsedSigFileInput.ParsedSigFileInput { contents, file_name, .. } => {
+                if contents.len() > 0u64 {
+                    SynModuleOrNamespaceSig.range(contents[0u64])
+                } else {
+                    let _ = file_name
+                    util.Range.make(0u32, 0, 0, 0, 0)
+                }
+            }
+        }
+    }
+}
+
+pub fn ParsedInput.identifiers(inp: ParsedInput) -> Set<str> {
+    match inp {
+        ParsedInput.ImplFile(file) => match file {
+            ParsedImplFileInput.ParsedImplFileInput { identifiers, .. } => identifiers.clone()
+        }
+        ParsedInput.SigFile(file) => match file {
+            ParsedSigFileInput.ParsedSigFileInput { identifiers, .. } => identifiers.clone()
+        }
+    }
+}

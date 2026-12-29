@@ -1,0 +1,26 @@
+namespace typedroundtrip
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, typed.tt.PickleError } {
+    let argv = std.os.args()
+    if argv.len() < 2u64 {
+        std.sys.Stdio.eprintln("usage: typedroundtrip INPUT.dll OUTPUT.dll")
+        return 2u8
+    }
+    let input = argv[0u64].clone()
+    let output = argv[1u64].clone()
+    let bytes = std.sys.Fs.read_regular_bounded(input.clone(), std.u64.MAX)?
+    let v = std.bytes.Bytes.into_vec(move bytes)
+    let patched = typed.tt.rewrite_fsharp_core_assembly_roundtrip(move v)?
+    std.sys.Fs.write(output, patched)?
+    std.sys.Stdio.eprintln("wrote $output")
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        run()?
+    } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("typedroundtrip: io error"); 1u8 }
+        typed.tt.PickleError { message } => { std.sys.Stdio.eprintln("typedroundtrip: $message"); 3u8 }
+    }
+}

@@ -1,0 +1,226 @@
+/// Loading and re-encoding the F# signature/optimization resources on disk.
+namespace typed.tt
+
+pub struct FSharpCoreResourceSet {
+    pub signature_a_name: str
+    pub signature_a_data: Vec<u8>
+    pub signature_a_compressed: bool
+    pub signature_b_name: str
+    pub signature_b_data: Vec<u8>
+    pub signature_b_compressed: bool
+    pub optimization_a_name: str
+    pub optimization_a_data: Vec<u8>
+    pub optimization_a_compressed: bool
+    pub optimization_b_name: str
+    pub optimization_b_data: Vec<u8>
+    pub optimization_b_compressed: bool
+    pub scope: il.ILScopeRef
+    pub primary_assembly_ref: Option<il.ILAssemblyRef>
+    pub assembly_name: str
+}
+
+fn inflate_resource(raw: [u8]) -> Vec<u8> fails { PickleError } {
+    let max_out: u64 = 536870912u64
+    try {
+        std.compress.deflate.inflate_raw(raw, max_out)?
+    } catch {
+        _ => fail PickleError { message: "deflate error in F# metadata resource" }
+    }
+}
+
+fn maybe_inflate(move bytes: Vec<u8>, compressed: bool) -> Vec<u8> fails { PickleError } {
+    if compressed { inflate_resource(bytes)? } else { bytes }
+}
+
+pub fn deflate_resource(data: [u8]) -> Vec<u8> {
+    std.compress.deflate.deflate(data)
+}
+
+pub fn assembly_ref_from_manifest(m: il.ILAssemblyManifest) -> il.ILAssemblyRef {
+    let public_key: Option<il.PublicKey> = match m.public_key {
+        .None => Option.None
+        .Some(bytes) => {
+            let digest = std.crypto.sha1(bytes)
+            let tok = Vec.with_capacity<u8>(8u64)
+            let i = 0u64
+            while i < 8u64 {
+                tok.push(digest[20u64 - 1u64 - i])
+                i += 1u64
+            }
+            Option.Some(il.PublicKey.Token { bytes: tok })
+        }
+    }
+    il.ILAssemblyRef {
+        name: m.name.clone()
+        hash: Option.None
+        public_key
+        retargetable: m.retargetable
+        version: m.version.clone()
+        locale: m.locale.clone()
+    }
+}
+
+pub struct FoundResource {
+    pub name: str
+    pub bytes: Vec<u8>
+    pub compressed: bool
+}
+
+fn find_resource(resources: Vec<il.ILResource>, prefixes: Vec<(str, bool)>) -> Option<FoundResource> {
+    for r in resources {
+        for p in prefixes {
+            if r.name.starts_with(p.0) {
+                match r.location {
+                    .Local { bytes } => {
+                        return Option.Some(FoundResource { name: r.name.clone(), bytes: bytes.clone(), compressed: p.1 })
+                    }
+                    _ => ()
+                }
+            }
+        }
+    }
+    Option.None
+}
+
+pub fn load_fsharp_core_resources(move bytes: Vec<u8>, file_name: str) -> FSharpCoreResourceSet fails { PickleError } {
+    let res = try {
+        il.read_il_module_from_bytes(move bytes, file_name)?
+    } catch {
+        std.Malformed { .. } => fail PickleError { message: "invalid IL assembly while reading F# metadata" }
+    }
+    let mod_ = res.module
+    let manifest = match mod_.manifest {
+        .Some(m) => m
+        .None => fail PickleError { message: "assembly has no manifest" }
+    }
+    let assembly_ref = assembly_ref_from_manifest(manifest)
+    let scope = il.ILScopeRef.Assembly { assembly_ref: assembly_ref.clone() }
+    let assembly_name = assembly_ref.name.clone()
+    let resources = mod_.resources
+    let sig_prefixes = Vec.with_capacity<(str, bool)>(3u64)
+    sig_prefixes.push(("FSharpSignatureCompressedData.".clone(), true))
+    sig_prefixes.push(("FSharpSignatureData.".clone(), false))
+    sig_prefixes.push(("FSharpSignatureInfo.".clone(), false))
+    let sig_b_prefixes = Vec.with_capacity<(str, bool)>(2u64)
+    sig_b_prefixes.push(("FSharpSignatureCompressedDataB.".clone(), true))
+    sig_b_prefixes.push(("FSharpSignatureDataB.".clone(), false))
+    let opt_prefixes = Vec.with_capacity<(str, bool)>(3u64)
+    opt_prefixes.push(("FSharpOptimizationCompressedData.".clone(), true))
+    opt_prefixes.push(("FSharpOptimizationData.".clone(), false))
+    opt_prefixes.push(("FSharpOptimizationInfo.".clone(), false))
+    let opt_b_prefixes = Vec.with_capacity<(str, bool)>(2u64)
+    opt_b_prefixes.push(("FSharpOptimizationCompressedDataB.".clone(), true))
+    opt_b_prefixes.push(("FSharpOptimizationDataB.".clone(), false))
+    let sig_a = find_resource(resources, sig_prefixes) ?? fail PickleError { message: "missing F# signature data resource" }
+    let sig_b = find_resource(resources, sig_b_prefixes) ?? fail PickleError { message: "missing F# signature B resource" }
+    let opt_a = find_resource(resources, opt_prefixes) ?? fail PickleError { message: "missing F# optimization data resource" }
+    let opt_b = find_resource(resources, opt_b_prefixes) ?? fail PickleError { message: "missing F# optimization B resource" }
+    let sig_a_data = maybe_inflate(move sig_a.bytes, sig_a.compressed)?
+    let sig_b_data = maybe_inflate(move sig_b.bytes, sig_b.compressed)?
+    let opt_a_data = maybe_inflate(move opt_a.bytes, opt_a.compressed)?
+    let opt_b_data = maybe_inflate(move opt_b.bytes, opt_b.compressed)?
+    FSharpCoreResourceSet {
+        signature_a_name: sig_a.name
+        signature_a_data: sig_a_data
+        signature_a_compressed: sig_a.compressed
+        signature_b_name: sig_b.name
+        signature_b_data: sig_b_data
+        signature_b_compressed: sig_b.compressed
+        optimization_a_name: opt_a.name
+        optimization_a_data: opt_a_data
+        optimization_a_compressed: opt_a.compressed
+        optimization_b_name: opt_b.name
+        optimization_b_data: opt_b_data
+        optimization_b_compressed: opt_b.compressed
+        scope
+        primary_assembly_ref: Option.None
+        assembly_name
+    }
+}
+
+pub fn unpack_signature(r: FSharpCoreResourceSet) -> UnpickledCcuInfo fails { PickleError } {
+    unpickle_ccu_info_from_parts_owned(
+        r.signature_a_data.clone(),
+        r.signature_b_data.clone(),
+        r.scope.clone(),
+        false,
+        true
+    )?
+}
+
+pub fn unpack_optimization(r: FSharpCoreResourceSet) -> UnpickledOptimization fails { PickleError } {
+    unpickle_ccu_optimization_info_from_parts_owned(
+        r.optimization_a_data.clone(),
+        r.optimization_b_data.clone(),
+        r.scope.clone(),
+        false,
+        true
+    )?
+}
+
+pub fn repickle_signature(move u: UnpickledCcuInfo, scope: il.ILScopeRef, primary: Option<il.ILAssemblyRef>) -> PickledBlob {
+    pickle_ccu_info(move u.model, u.info, scope, false, true, false, primary)
+}
+
+pub fn repickle_optimization(move u: UnpickledOptimization, scope: il.ILScopeRef, primary: Option<il.ILAssemblyRef>) -> PickledBlob {
+    pickle_ccu_optimization_info(move u.model, u.info, scope, false, true, false, primary)
+}
+
+pub fn signature_data_bytes(r: FSharpCoreResourceSet) -> Vec<u8> {
+    if r.signature_a_compressed { deflate_resource(r.signature_a_data) } else { r.signature_a_data.clone() }
+}
+
+pub fn rewrite_fsharp_core_assembly(
+    move original: Vec<u8>,
+    r: FSharpCoreResourceSet,
+    move sig_blob: PickledBlob,
+    move opt_blob: PickledBlob,
+) -> Vec<u8> fails { PickleError } {
+    let read_bytes = original.clone()
+    let mod_res = try {
+        il.read_il_module_from_bytes(move read_bytes, "FSharp.Core.dll")?
+    } catch {
+        std.Malformed { .. } => fail PickleError { message: "invalid IL assembly while rewriting resources" }
+    }
+    let sig_a_bytes = if r.signature_a_compressed { deflate_resource(sig_blob.phase2) } else { sig_blob.phase2 }
+    let sig_b_bytes = if r.signature_b_compressed { deflate_resource(sig_blob.b) } else { sig_blob.b }
+    let opt_a_bytes = if r.optimization_a_compressed { deflate_resource(opt_blob.phase2) } else { opt_blob.phase2 }
+    let opt_b_bytes = if r.optimization_b_compressed { deflate_resource(opt_blob.b) } else { opt_blob.b }
+    let edits = Vec.with_capacity<il.ILResourceEdit>(4u64)
+    let found_sig_a = false
+    let found_sig_b = false
+    let found_opt_a = false
+    let found_opt_b = false
+    for resource in mod_res.module.resources {
+        if resource.name == r.signature_a_name {
+            edits.push(il.ILResourceEdit { metadata_index: resource.metadata_index.to_u32(), bytes: sig_a_bytes.clone() })
+            found_sig_a = true
+        } else if resource.name == r.signature_b_name {
+            edits.push(il.ILResourceEdit { metadata_index: resource.metadata_index.to_u32(), bytes: sig_b_bytes.clone() })
+            found_sig_b = true
+        } else if resource.name == r.optimization_a_name {
+            edits.push(il.ILResourceEdit { metadata_index: resource.metadata_index.to_u32(), bytes: opt_a_bytes.clone() })
+            found_opt_a = true
+        } else if resource.name == r.optimization_b_name {
+            edits.push(il.ILResourceEdit { metadata_index: resource.metadata_index.to_u32(), bytes: opt_b_bytes.clone() })
+            found_opt_b = true
+        }
+    }
+    if !found_sig_a || !found_sig_b || !found_opt_a || !found_opt_b {
+        fail PickleError { message: "expected F# metadata resources missing while rewriting" }
+    }
+    try {
+        il.replace_manifest_resources(move original, edits)?
+    } catch {
+        std.Malformed { .. } => fail PickleError { message: "failed to rewrite PE resources" }
+    }
+}
+
+pub fn rewrite_fsharp_core_assembly_roundtrip(move original: Vec<u8>) -> Vec<u8> fails { PickleError } {
+    let res = load_fsharp_core_resources(original.clone(), "FSharp.Core.dll")?
+    let sig_u = unpack_signature(res)?
+    let opt_u = unpack_optimization(res)?
+    let sig_blob = repickle_signature(sig_u, res.scope, res.primary_assembly_ref)
+    let opt_blob = repickle_optimization(opt_u, res.scope, res.primary_assembly_ref)
+    rewrite_fsharp_core_assembly(move original, res, move sig_blob, move opt_blob)?
+}

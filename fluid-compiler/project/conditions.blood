@@ -1,0 +1,361 @@
+/// MSBuild-subset condition parser and evaluator.
+namespace project
+
+pub struct ConditionError {
+    pub message: str
+}
+
+@derive(Eq, Show)
+enum CondTok {
+    Word { text: str, quoted: bool }
+    LParen
+    RParen
+    Comma
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+    Bang
+    And
+    Or
+    End
+}
+
+struct CondParser {
+    toks: Vec<CondTok>
+    at: u64
+    project_dir: str
+}
+
+fn cond_is_space(b: u8) -> bool {
+    b == 0x20u8 || b == 0x09u8 || b == 0x0Au8 || b == 0x0Du8
+}
+
+fn cond_word_ci(w: str) -> str {
+    std.text.ascii_lower_str(w)
+}
+
+fn cond_tokenize(src: str) -> Result<Vec<CondTok>, ConditionError> {
+    let out = Vec.new<CondTok>()
+    let i = 0u64
+    while i < src.len() {
+        let b = src.byte(i)
+        if cond_is_space(b) { i += 1u64; continue }
+        if b == 0x28u8 { out.push(CondTok.LParen); i += 1u64; continue }
+        if b == 0x29u8 { out.push(CondTok.RParen); i += 1u64; continue }
+        if b == 0x2Cu8 { out.push(CondTok.Comma); i += 1u64; continue }
+        if b == 0x21u8 {
+            if i + 1u64 < src.len() && src.byte(i + 1u64) == 0x3Du8 {
+                out.push(CondTok.Ne); i += 2u64
+            } else {
+                out.push(CondTok.Bang); i += 1u64
+            }
+            continue
+        }
+        if b == 0x3Du8 {
+            if i + 1u64 < src.len() && src.byte(i + 1u64) == 0x3Du8 {
+                out.push(CondTok.Eq); i += 2u64; continue
+            }
+            return .Err(ConditionError { message: "expected '==' in condition" })
+        }
+        if b == 0x3Cu8 {
+            if i + 1u64 < src.len() && src.byte(i + 1u64) == 0x3Du8 {
+                out.push(CondTok.Le); i += 2u64
+            } else {
+                out.push(CondTok.Lt); i += 1u64
+            }
+            continue
+        }
+        if b == 0x3Eu8 {
+            if i + 1u64 < src.len() && src.byte(i + 1u64) == 0x3Du8 {
+                out.push(CondTok.Ge); i += 2u64
+            } else {
+                out.push(CondTok.Gt); i += 1u64
+            }
+            continue
+        }
+        if b == 0x27u8 || b == 0x22u8 {
+            let q = b
+            i += 1u64
+            let text = ""
+            let closed = false
+            while i < src.len() {
+                if src.byte(i) == q {
+                    out.push(CondTok.Word { text: text.clone(), quoted: true })
+                    i += 1u64
+                    closed = true
+                    break
+                }
+                let b = src.byte(i)
+                if b < 0x80u8 {
+                    std.text.push_byte(mut text, b)
+                    i += 1u64
+                } else {
+                    let d = std.text.decode_char(src, i)
+                    std.text.push_scalar(mut text, d.c)
+                    i += d.len
+                }
+            }
+            if !closed {
+                return .Err(ConditionError { message: "unterminated quoted string in condition" })
+            }
+            continue
+        }
+        // Bare word up to whitespace or operator punctuation.
+        let start = i
+        while i < src.len() {
+            let c = src.byte(i)
+            if cond_is_space(c) || c == 0x28u8 || c == 0x29u8 || c == 0x2Cu8 || c == 0x21u8
+                || c == 0x3Du8 || c == 0x3Cu8 || c == 0x3Eu8 || c == 0x27u8 || c == 0x22u8
+            {
+                break
+            }
+            i += 1u64
+        }
+        let word = src[start..i].clone()
+        if word.is_empty() {
+            return .Err(ConditionError { message: "unexpected character in condition" })
+        }
+        let lw = cond_word_ci(word.clone())
+        if lw == "and" {
+            out.push(CondTok.And)
+        } else if lw == "or" {
+            out.push(CondTok.Or)
+        } else {
+            out.push(CondTok.Word { text: word, quoted: false })
+        }
+    }
+    out.push(CondTok.End)
+    .Ok(out)
+}
+
+fn cond_peek(p: CondParser) -> CondTok {
+    if p.at >= p.toks.len() { return CondTok.End }
+    p.toks[p.at].clone()
+}
+
+fn cond_advance(mut p: CondParser) -> CondTok {
+    let t = cond_peek(p)
+    if p.at < p.toks.len() { p.at += 1u64 }
+    t
+}
+
+fn cond_expect(mut p: CondParser, want: CondTok) fails { ConditionError } {
+    let got = cond_advance(mut p)
+    let same = match got {
+        CondTok.LParen => want is .LParen
+        CondTok.RParen => want is .RParen
+        CondTok.Comma => want is .Comma
+        CondTok.End => want is .End
+        CondTok.Word { text: a, quoted: aq } => match want {
+            .Word { text: b, quoted: bq } => aq == bq && a == b
+            _ => false
+        }
+        _ => false
+    }
+    if !same {
+        fail ConditionError { message: "unexpected token in condition" }
+    }
+}
+
+fn cond_parse_f64(s: str) -> Option<f64> {
+    let t = s.trim()
+    if t.is_empty() { return .None }
+    // Reject bare text like "true" before asking the number parser.
+    let i = 0u64
+    if t.byte(0u64) == 0x2Du8 || t.byte(0u64) == 0x2Bu8 { i = 1u64 }
+    if i >= t.len() { return .None }
+    let saw_digit = false
+    while i < t.len() {
+        let b = t.byte(i)
+        let ok = (b >= 0x30u8 && b <= 0x39u8) || b == 0x2Eu8 || b == 0x65u8 || b == 0x45u8 || b == 0x2Bu8 || b == 0x2Du8
+        if !ok { return .None }
+        if b >= 0x30u8 && b <= 0x39u8 { saw_digit = true }
+        i += 1u64
+    }
+    if !saw_digit { return .None }
+    try {
+        .Some(std.num.parse_f64(t)?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+}
+
+fn cond_take_value(mut p: CondParser) -> str {
+    match cond_peek(p) {
+        .Word { text, quoted: _ } => {
+            let _ = cond_advance(mut p)
+            text
+        }
+        _ => "".clone()
+    }
+}
+
+fn cond_eval_comparison(lhs: str, op: CondTok, rhs: str) -> Result<bool, ConditionError> {
+    let is_eq = match op {
+        .Eq => true
+        .Ne => false
+        .Lt | .Le | .Gt | .Ge => {
+            let a = cond_parse_f64(lhs)
+            let b = cond_parse_f64(rhs)
+            if a.is_none() || b.is_none() {
+                return .Err(ConditionError { message: "relational condition operands must be numbers" })
+            }
+            let x = a ?? 0.0
+            let y = b ?? 0.0
+            return .Ok(match op {
+                .Lt => x < y
+                .Le => x <= y
+                .Gt => x > y
+                .Ge => x >= y
+                _ => false
+            })
+        }
+        _ => return .Err(ConditionError { message: "invalid comparison operator in condition" })
+    }
+    let a = cond_parse_f64(lhs)
+    let b = cond_parse_f64(rhs)
+    let equal = if a.is_some() && b.is_some() {
+        let x = a ?? 0.0
+        let y = b ?? 0.0
+        x == y
+    } else {
+        x_str_eq_ci(lhs.trim(), rhs.trim())
+    }
+    if is_eq { .Ok(equal) } else { .Ok(!equal) }
+}
+
+fn cond_is_compare_op(t: CondTok) -> bool {
+    match t {
+        .Eq | .Ne | .Lt | .Le | .Gt | .Ge => true
+        _ => false
+    }
+}
+
+fn cond_parse_or(mut p: CondParser) -> bool needs { std.sys.Fs } fails { ConditionError } {
+    let left = cond_parse_and(mut p)?
+    let result = left
+    if cond_peek(p) is .Or {
+        let _ = cond_advance(mut p)
+        let right = cond_parse_or(mut p)?
+        result = result || right
+    }
+    result
+}
+
+fn cond_parse_and(mut p: CondParser) -> bool needs { std.sys.Fs } fails { ConditionError } {
+    let left = cond_parse_not(mut p)?
+    let result = left
+    if cond_peek(p) is .And {
+        let _ = cond_advance(mut p)
+        let right = cond_parse_and(mut p)?
+        result = result && right
+    }
+    result
+}
+
+fn cond_parse_not(mut p: CondParser) -> bool needs { std.sys.Fs } fails { ConditionError } {
+    if cond_peek(p) is .Bang {
+        let _ = cond_advance(mut p)
+        return !cond_parse_not(mut p)?
+    }
+    cond_parse_bool_primary(mut p)?
+}
+
+fn cond_parse_function(mut p: CondParser, name: str) -> bool needs { std.sys.Fs } fails { ConditionError } {
+    let _ = cond_advance(mut p) // function name
+    cond_expect(mut p, CondTok.LParen)?
+    let arg = cond_take_value(mut p)
+    // Skip additional comma-separated arguments if present.
+    while cond_peek(p) is .Comma {
+        let _ = cond_advance(mut p)
+        let _extra = cond_take_value(mut p)
+    }
+    cond_expect(mut p, CondTok.RParen)?
+    let lname = cond_word_ci(name)
+    if lname == "exists" {
+        let path = if x_is_abs(arg.clone()) { arg } else { x_join_path(p.project_dir.clone(), arg) }
+        return x_safe_exists(path)
+    }
+    if lname == "hastrailingslash" {
+        if arg.is_empty() { return false }
+        let last = arg.byte(arg.len() - 1u64)
+        return last == 0x2Fu8 || last == 0x5Cu8
+    }
+    fail ConditionError { message: "unknown condition function '$name'" }
+}
+
+fn cond_parse_bool_primary(mut p: CondParser) -> bool needs { std.sys.Fs } fails { ConditionError } {
+    match cond_peek(p) {
+        .LParen => {
+            let _ = cond_advance(mut p)
+            let v = cond_parse_or(mut p)?
+            cond_expect(mut p, CondTok.RParen)?
+            return v
+        }
+        .Word { text, quoted: q } => {
+            if !q {
+                let lw = cond_word_ci(text.clone())
+                if lw == "exists" || lw == "hastrailingslash" {
+                    if p.at + 1u64 < p.toks.len() && p.toks[p.at + 1u64] is .LParen {
+                        return cond_parse_function(mut p, text)?
+                    }
+                }
+            }
+            let lhs = cond_take_value(mut p)
+            let op = cond_peek(p)
+            if cond_is_compare_op(op) {
+                let _ = cond_advance(mut p)
+                let rhs = match cond_peek(p) {
+                    .Word { text, quoted: _ } => {
+                        let _ = cond_advance(mut p)
+                        text
+                    }
+                    _ => fail ConditionError { message: "expected a value after comparison operator" }
+                }
+                match cond_eval_comparison(lhs, op, rhs) {
+                    .Ok(v) => return v
+                    .Err(e) => fail e
+                }
+            }
+            let tl = cond_word_ci(lhs.trim())
+            if tl == "true" { return true }
+            if tl == "false" || tl == "" { return false }
+            fail ConditionError { message: "condition '$lhs' evaluates to a non-boolean value" }
+        }
+        _ => fail ConditionError { message: "expected a value in condition" }
+    }
+}
+
+fn cond_eval_raw(src: str, project_dir: str) -> Result<bool, ConditionError> needs { std.sys.Fs } {
+    let toks = match cond_tokenize(src) {
+        .Ok(t) => t
+        .Err(e) => return .Err(e)
+    }
+    let p = CondParser { toks, at: 0u64, project_dir: project_dir.clone() }
+    try {
+        let v = cond_parse_or(mut p)?
+        if !(cond_peek(p) is .End) {
+            fail ConditionError { message: "unexpected trailing tokens in condition" }
+        }
+        .Ok(v)
+    } catch {
+        e => .Err(e)
+    }
+}
+
+pub fn eval_condition(
+    expr: str,
+    props: PropertyMap,
+    items: Vec<EvalItem>,
+    base_dir: str,
+    project_dir: str,
+) -> Result<bool, str> needs { std.sys.Fs } {
+    let expanded = expand_with_items(expr, props, items, base_dir, project_dir, Option.None)
+    match cond_eval_raw(expanded, project_dir) {
+        .Ok(v) => .Ok(v)
+        .Err(e) => .Err(e.message.clone())
+    }
+}

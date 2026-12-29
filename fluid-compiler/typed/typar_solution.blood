@@ -1,0 +1,166 @@
+/// Typar solution selection for free-choice/inference variables (port slice of
+/// `Checking/TypeRelations.fs`: ChooseTyparSolutionAndRange, ChooseTyparSolution,
+/// IterativelySubstituteTyparSolutions).
+namespace typed.tt
+
+fn ts_core_name(w: ImportWorld, name: str) -> EntityRef {
+    let asm = match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path } }
+}
+
+fn ts_primary_name(w: ImportWorld, name: str) -> EntityRef {
+    let asm = match w.primary_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => {
+            let found = "System.Runtime".clone()
+            let i = 0u64
+            while i < w.assemblies.len() {
+                if !w.assemblies[i].is_fsharp {
+                    found = w.assemblies[i].name.clone()
+                    break
+                }
+                i += 1u64
+            }
+            found
+        }
+    }
+    let path = Vec.with_capacity<str>(2u64)
+    path.push("System".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path } }
+}
+
+fn ts_obj_ty_no_nulls(w: ImportWorld) -> TType {
+    TType.App {
+        tcref: ts_core_name(w, "obj")
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+}
+
+fn ts_int_ty(w: ImportWorld) -> TType {
+    TType.App {
+        tcref: ts_core_name(w, "int")
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+}
+
+fn ts_comparable_ty(w: ImportWorld) -> TType {
+    TType.App {
+        tcref: ts_primary_name(w, "IComparable")
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+}
+
+fn ts_typar_is_solved(tp: TyparData) -> bool {
+    tp.solution.is_some()
+}
+
+fn ts_join(
+    w: ImportWorld,
+    max_ty: TType,
+    is_refined: bool,
+    x: TType,
+) -> (TType, bool) fails { ImportError } {
+    if type_feasibly_subsumes_type(0i64, w, x.clone(), .CanCoerce, max_ty.clone())? {
+        (max_ty.clone(), is_refined)
+    } else if type_feasibly_subsumes_type(0i64, w, max_ty.clone(), .CanCoerce, x.clone())? {
+        (x.clone(), true)
+    } else {
+        (max_ty.clone(), is_refined)
+    }
+}
+
+/// Choose a solution for an inference variable from its constraints. Returns the
+/// chosen type and whether it was refined away from the top initial choice.
+pub fn choose_typar_solution_and_range(
+    w: ImportWorld,
+    tp: TyparData,
+) -> (TType, bool) fails { ImportError } {
+    let is_measure = (tp.flags & 0x100u32) != 0u32
+    let cur = if is_measure {
+        TType.Measure { measure: Measure.One }
+    } else {
+        ts_obj_ty_no_nulls(w)
+    }
+    let refined = false
+    let i = 0u64
+    while i < tp.constraints.len() {
+        if ts_typar_is_solved(tp.clone()) {
+            // Reference stops consulting constraints once the typar is solved.
+        } else {
+            match tp.constraints[i.clone()].clone() {
+                .CoercesTo { ty } => {
+                    let pair = ts_join(w, cur, refined, ty)?
+                    cur = pair.0
+                    refined = pair.1
+                }
+                .SupportsNull => {
+                    cur = add_nullness_to_ty(w, cur, .WithNull)
+                }
+                .SupportsComparison => {
+                    let pair = ts_join(w, cur, refined, ts_comparable_ty(w))?
+                    cur = pair.0
+                    refined = pair.1
+                }
+                .IsNonNullableStruct => {
+                    let pair = ts_join(w, cur, refined, ts_int_ty(w))?
+                    cur = pair.0
+                    refined = pair.1
+                }
+                // Remaining constraints do not change the chosen type in this slice.
+                _ => ()
+            }
+        }
+        i += 1u64
+    }
+    (cur, refined)
+}
+
+pub fn choose_typar_solution(w: ImportWorld, tp: TyparData) -> TType fails { ImportError } {
+    let pair = choose_typar_solution_and_range(w, tp)?
+    pair.0
+}
+
+/// Repeatedly apply a typar solution set until stable (bounded at 40 rounds).
+pub fn iteratively_substitute_typar_solutions(
+    mut w: ImportWorld,
+    tps: Vec<u32>,
+    solutions: Vec<TType>,
+) -> Vec<TType> {
+    let tpenv = mk_typar_inst(tps, solutions.clone())
+    let cur = solutions.clone()
+    let n = 0i64
+    let done = false
+    while !done && n <= 40i64 {
+        let next = inst_types(mut w, tpenv.clone(), cur.clone())
+        let eq = next.len() == cur.len() && {
+            let same = true
+            let j = 0u64
+            while j < next.len() {
+                if !type_equiv(w, cur[j].clone(), next[j].clone()) {
+                    same = false
+                    break
+                }
+                j += 1u64
+            }
+            same
+        }
+        if eq {
+            return cur
+        }
+        cur = next
+        n += 1i64
+    }
+    cur
+}

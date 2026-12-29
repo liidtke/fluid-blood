@@ -1,0 +1,233 @@
+/// Output layout for a net10.0 F# project (`bin/Release/net10.0/` and `obj/...`).
+namespace project
+
+@derive(Eq, Show)
+pub struct CopyEntry {
+    pub source_path: str
+    pub target_rel: str
+    pub mode: str
+    pub item_kind: str
+}
+
+@derive(Eq, Show)
+pub struct ProjectLayout {
+    pub project_path: str
+    pub output_dir: str
+    pub intermediate_dir: str
+    pub ref_dir: str
+    pub assembly_path: str
+    pub xml_doc_path: Option<str>
+    pub deps_json_path: str
+    pub runtime_config_path: Option<str>
+    pub apphost_path: Option<str>
+    pub ref_assembly_path: Option<str>
+    pub copies: Vec<CopyEntry>
+}
+
+fn layout_prop_true(ev: ProjectEval, name: str) -> bool {
+    let v = std.text.ascii_lower_str(ev.property(name).trim())
+    v == "true"
+}
+
+fn layout_is_exe(ev: ProjectEval) -> bool {
+    let t = std.text.ascii_lower_str(ev.property("OutputType").trim())
+    t == "exe" || t == "winexe"
+}
+
+fn layout_clean_target(identity: str, link: Option<str>) -> str {
+    let raw = match link {
+        .Some(l) => {
+            if l.trim().is_empty() { identity.clone() } else { l.trim().clone() }
+        }
+        .None => identity.clone()
+    };
+    let p = x_slashes(raw)
+    let mut_plain = p
+    while mut_plain.starts_with("./") { mut_plain = mut_plain[2u64..mut_plain.len()].clone() }
+    let dangerous = mut_plain.starts_with("/") || mut_plain.starts_with("../") || mut_plain.contains("/../")
+    if dangerous {
+        return x_basename(mut_plain)
+    }
+    mut_plain
+}
+
+fn layout_copy_mode(value: Option<str>) -> Option<str> {
+    match value {
+        .None => Option.None
+        .Some(raw) => {
+            let low = std.text.ascii_lower_str(raw.trim())
+            if low == "preservenewest" { Option.Some("PreserveNewest".clone()) }
+            else if low == "always" { Option.Some("Always".clone()) }
+            else { Option.None }
+        }
+    }
+}
+
+pub fn compute_layout(ev: ProjectEval) -> ProjectLayout {
+    let dir = ev.dir.clone()
+    let config = ev.property("Configuration")
+    let out_prop = ev.property("OutputPath")
+    let out_rel = if out_prop.trim().is_empty() { "bin\\$config/net10.0/".clone() } else { out_prop }
+    let obj_prop = ev.property("IntermediateOutputPath")
+    let obj_rel = if obj_prop.trim().is_empty() { "obj\\$config/net10.0/".clone() } else { obj_prop }
+    let output_dir = x_ensure_trailing_slash(x_full_path(dir.clone(), out_rel))
+    let intermediate_dir = x_ensure_trailing_slash(x_full_path(dir.clone(), obj_rel))
+    let ref_dir = "${intermediate_dir}ref/"
+    let asm = ev.property("AssemblyName")
+    let assembly_path = "${output_dir}$asm.dll"
+    let xml_doc_path: Option<str> = if layout_prop_true(ev.clone(), "GenerateDocumentationFile") { Option.Some("${output_dir}$asm.xml") } else { Option.None }
+    let deps_json_path = "${output_dir}$asm.deps.json"
+    let is_exe = layout_is_exe(ev.clone())
+    let runtime_config_path: Option<str> = if is_exe { Option.Some("${output_dir}$asm.runtimeconfig.json") } else { Option.None }
+    let apphost_path: Option<str> = if is_exe { Option.Some("${output_dir}$asm") } else { Option.None }
+    let ref_assembly_path: Option<str> = if layout_prop_true(ev.clone(), "ProduceReferenceAssembly") { Option.Some("${ref_dir}$asm.dll") } else { Option.None }
+    let copies = Vec.new<CopyEntry>()
+    for kind in ["Content", "None"] {
+        for item in ev.items_of_kind(kind) {
+            let mode = layout_copy_mode(item.meta("CopyToOutputDirectory"))
+            if mode.is_none() { continue }
+            let link = item.meta("Link")
+            let target_rel = layout_clean_target(item.identity.clone(), link)
+            let source_path = x_item_full_path(dir.clone(), item.identity.clone())
+            copies.push(CopyEntry {
+                source_path
+                target_rel
+                mode: mode ?? "PreserveNewest"
+                item_kind: kind.clone()
+            })
+        }
+    }
+    ProjectLayout {
+        project_path: ev.path.clone()
+        output_dir
+        intermediate_dir
+        ref_dir
+        assembly_path
+        xml_doc_path
+        deps_json_path
+        runtime_config_path
+        apphost_path
+        ref_assembly_path
+        copies
+    }
+}
+
+/// Materialize CopyToOutputDirectory files. Build-product files and apphost patching
+/// arrive with the compiler driver; this slice verifies the layout and copy rules.
+pub fn materialize_copies(layout: ProjectLayout) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(layout.output_dir.clone())?
+    for c in layout.copies {
+        let dest = "${layout.output_dir}${c.target_rel}"
+        let parent = x_dirname(dest.clone())
+        if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+        let bytes = std.sys.Fs.read(c.source_path.clone())?
+        std.sys.Fs.write(dest, bytes)?
+    }
+}
+
+/// Whole-solution output layout: each project's own layout plus copies of referenced
+/// project assemblies/docs and their transitive copy-to-output content.
+pub struct SolutionLayout {
+    pub projects: Vec<ProjectLayout>
+    pub ref_copies: Vec<Vec<CopyEntry>>
+}
+
+fn layout_has_target(copies: Vec<CopyEntry>, rel: str) -> bool {
+    for c in copies {
+        if c.target_rel == rel { return true }
+    }
+    false
+}
+
+fn layout_collect_ref_copies(
+    sol: SolutionEval,
+    layouts: Vec<ProjectLayout>,
+    ref_idx: u32,
+    out_arg: Vec<CopyEntry>,
+    seen_arg: Vec<u32>,
+) -> Vec<CopyEntry> {
+    let out = out_arg.clone()
+    let seen = seen_arg.clone()
+    if seen.contains(ref_idx) { return out }
+    seen.push(ref_idx)
+    let lay = layouts[ref_idx.to_u64()].clone()
+    let asm_rel = x_basename(lay.assembly_path.clone())
+    if !layout_has_target(out.clone(), asm_rel.clone()) {
+        out.push(CopyEntry {
+            source_path: lay.assembly_path.clone()
+            target_rel: asm_rel
+            mode: "Always".clone()
+            item_kind: "ProjectReferenceOutput".clone()
+        })
+    }
+    match lay.xml_doc_path.clone() {
+        .Some(xml) => {
+            let rel = x_basename(xml.clone())
+            if !layout_has_target(out.clone(), rel.clone()) {
+                out.push(CopyEntry {
+                    source_path: xml
+                    target_rel: rel
+                    mode: "Always".clone()
+                    item_kind: "ProjectReferenceXmlDoc".clone()
+                })
+            }
+        }
+        .None => ()
+    }
+    for c in lay.copies {
+        if !layout_has_target(out.clone(), c.target_rel.clone()) {
+            out.push(CopyEntry {
+                source_path: c.source_path.clone()
+                target_rel: c.target_rel.clone()
+                mode: c.mode.clone()
+                item_kind: "ProjectReferenceContent".clone()
+            })
+        }
+    }
+    let refs = sol.project_refs(ref_idx)
+    for r in refs {
+        out = layout_collect_ref_copies(sol.clone(), layouts.clone(), r, out.clone(), seen.clone())
+    }
+    out
+}
+
+pub fn compute_solution_layout(sol: SolutionEval) -> SolutionLayout {
+    let layouts = Vec.with_capacity<ProjectLayout>(sol.projects.len())
+    for i in 0..sol.projects.len() {
+        layouts.push(compute_layout(sol.projects[i].clone()))
+    }
+    let ref_copies = Vec.with_capacity<Vec<CopyEntry>>(sol.projects.len())
+    for i in 0..sol.projects.len() {
+        let out = Vec.new<CopyEntry>()
+        let seen = Vec.new<u32>()
+        let refs = sol.project_refs(i.to_u32())
+        let acc = out
+        for r in refs {
+            acc = layout_collect_ref_copies(sol.clone(), layouts.clone(), r, acc.clone(), seen.clone())
+        }
+        ref_copies.push(acc)
+    }
+    SolutionLayout { projects: layouts, ref_copies }
+}
+
+/// Copy own content and project-reference copies into every project's output directory.
+pub fn materialize_solution_copies(sl: SolutionLayout) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for i in 0..sl.projects.len() {
+        let out_dir = sl.projects[i].output_dir.clone()
+        std.sys.Fs.make_dir_all(out_dir.clone())?
+        for c in sl.projects[i].copies {
+            let dest = "${out_dir}${c.target_rel}"
+            let parent = x_dirname(dest.clone())
+            if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+            let bytes = std.sys.Fs.read(c.source_path.clone())?
+            std.sys.Fs.write(dest, bytes)?
+        }
+        for c in sl.ref_copies[i] {
+            let dest = "${out_dir}${c.target_rel}"
+            let parent = x_dirname(dest.clone())
+            if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+            let bytes = std.sys.Fs.read(c.source_path.clone())?
+            std.sys.Fs.write(dest, bytes)?
+        }
+    }
+}

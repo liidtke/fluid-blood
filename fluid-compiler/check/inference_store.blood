@@ -1,0 +1,194 @@
+/// Per-task inference store: mutable type variables owned by the file being checked.
+///
+/// The reference mutates shared `Typar` records with solutions and constraints. Here the
+/// store is an explicit value owned by the check task; after checking, `freeze` publishes
+/// immutable `typed.Typar` values into the file arena. Undo is a trail of inverse edits,
+/// used by `try_unify` so failed overload probes leave no trace.
+namespace check
+
+@derive(Eq, Show)
+pub struct InferTypar {
+    pub id: typed.TyparId
+    pub ident: typed.Ident
+    pub flags: typed.TyparFlags
+    pub stamp: typed.Stamp
+    pub solution: Option<typed.TType>
+    pub constraints: Vec<typed.TyparConstraint>
+}
+
+enum UndoEntry {
+    SetSolution { typar: typed.TyparId, previous: Option<typed.TType> }
+    PushConstraint { typar: typed.TyparId, previous_len: u64 }
+    TruncateTypars { previous_len: u64, previous_stamp: u64 }
+}
+
+pub struct InferStore {
+    pub typars: Vec<InferTypar>
+    trail: Vec<UndoEntry>
+    pub next_stamp: u64
+}
+
+pub fn InferStore.new() -> InferStore {
+    InferStore {
+        typars: Vec.new<InferTypar>()
+        trail: Vec.new<UndoEntry>()
+        next_stamp: 0
+    }
+}
+
+pub fn InferStore.mark(s: InferStore) -> u64 {
+    s.trail.len()
+}
+
+pub fn InferStore.trail_len(s: InferStore) -> u64 {
+    s.trail.len()
+}
+
+pub fn InferStore.count(s: InferStore) -> u64 {
+    s.typars.len()
+}
+
+pub fn InferStore.fresh(mut s: InferStore, name: str, flags: typed.TyparFlags, range: typed.Range) -> typed.TyparId {
+    let id = typed.TyparId { raw: s.typars.len().to_u32() }
+    let stamp = typed.Stamp { raw: s.next_stamp }
+    let previous_len = s.typars.len()
+    let previous_stamp = s.next_stamp
+    s.next_stamp += 1
+    s.trail.push(.TruncateTypars { previous_len, previous_stamp })
+    let tp = InferTypar {
+        id
+        ident: typed.Ident.make(name, range)
+        flags
+        stamp
+        solution: .None
+        constraints: Vec.new<typed.TyparConstraint>()
+    }
+    s.typars.push(move tp)
+    id
+}
+
+pub fn InferStore.fresh_compgen(mut s: InferStore, range: typed.Range) -> typed.TyparId {
+    s.fresh("?", typed.TyparFlags.default_flexible(), range)
+}
+
+pub fn InferStore.fresh_anon(mut s: InferStore, range: typed.Range) -> typed.TyparId {
+    let flags = typed.TyparFlags {
+        kind: .Type
+        rigidity: .Anon
+        is_from_error: false
+        is_comp_gen: true
+        static_req: .None
+        dynamic_req: false
+        equality_depends_on: false
+        comparison_depends_on: false
+        compat_flex: false
+        supports_null_flex: false
+    }
+    s.fresh("_", flags, range)
+}
+
+pub fn InferStore.fresh_error(mut s: InferStore, range: typed.Range) -> typed.TyparId {
+    let flags = typed.TyparFlags {
+        kind: .Type
+        rigidity: .Flexible
+        is_from_error: true
+        is_comp_gen: true
+        static_req: .None
+        dynamic_req: false
+        equality_depends_on: false
+        comparison_depends_on: false
+        compat_flex: false
+        supports_null_flex: false
+    }
+    s.fresh("?", flags, range)
+}
+
+pub fn InferStore.typar(s: InferStore, id: typed.TyparId) -> Option<InferTypar> {
+    s.typars.get_cloned(id.raw.to_u64())
+}
+
+pub fn InferStore.solution(s: InferStore, id: typed.TyparId) -> Option<typed.TType> {
+    match s.typars.get_view(id.raw.to_u64()) {
+        .Some(tp) => tp.solution.clone()
+        .None => .None
+    }
+}
+
+pub fn InferStore.set_solution(mut s: InferStore, id: typed.TyparId, ty: typed.TType) {
+    let idx = id.raw.to_u64()
+    let previous = s.typars[idx].solution.clone()
+    s.trail.push(.SetSolution { typar: id, previous })
+    s.typars[idx].solution = .Some(ty.clone())
+}
+
+pub fn InferStore.add_constraint(mut s: InferStore, id: typed.TyparId, c: typed.TyparConstraint) {
+    let idx = id.raw.to_u64()
+    let previous_len = s.typars[idx].constraints.len()
+    s.trail.push(.PushConstraint { typar: id, previous_len })
+    s.typars[idx].constraints.push(c.clone())
+}
+
+pub fn InferStore.constraints(s: InferStore, id: typed.TyparId) -> Vec<typed.TyparConstraint> {
+    match s.typars.get_view(id.raw.to_u64()) {
+        .Some(tp) => tp.constraints.clone()
+        .None => Vec.new<typed.TyparConstraint>()
+    }
+}
+
+pub fn InferStore.constraint_count(s: InferStore, id: typed.TyparId) -> u64 {
+    match s.typars.get_view(id.raw.to_u64()) {
+        .Some(tp) => tp.constraints.len()
+        .None => 0
+    }
+}
+
+/// Undo every edit made after `mark`. The trail is applied in reverse order so nested
+/// marks work like a stack.
+pub fn InferStore.undo(mut s: InferStore, mark: u64) {
+    while s.trail.len() > mark {
+        let item = match (try s.trail.pop()).ok() {
+            .Some(entry) => entry
+            .None => break
+        }
+        match item {
+            .SetSolution { typar, previous } => {
+                s.typars[typar.raw.to_u64()].solution = previous
+            }
+            .PushConstraint { typar, previous_len } => {
+                s.typars[typar.raw.to_u64()].constraints.truncate(previous_len)
+            }
+            .TruncateTypars { previous_len, previous_stamp } => {
+                s.typars.truncate(previous_len)
+                s.next_stamp = previous_stamp
+            }
+        }
+    }
+}
+
+/// Publish the solved inference state as immutable type parameters for the frozen file arena.
+pub fn InferStore.freeze(move s: InferStore) -> Vec<typed.Typar> {
+    let capacity = s.typars.len()
+    let out = Vec.with_capacity<typed.Typar>(capacity)
+    for tp in move s.typars {
+        out.push(typed.Typar {
+            id: tp.id
+            ident: tp.ident
+            flags: tp.flags
+            stamp: tp.stamp
+            solution: tp.solution
+            constraints: tp.constraints
+        })
+    }
+    out
+}
+
+/// True when every flexible inference variable has a solution (rigid/authorized parameters
+/// and anonymous error variables are allowed to stay unsolved after defaulting).
+pub fn InferStore.all_flexible_solved(s: InferStore) -> bool {
+    for tp in s.typars {
+        if tp.flags.is_flexible() && !tp.flags.is_from_error && tp.solution.is_none() {
+            return false
+        }
+    }
+    true
+}

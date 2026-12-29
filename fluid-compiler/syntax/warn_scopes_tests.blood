@@ -1,0 +1,44 @@
+/// Tests for #nowarn/#warnon directive parsing and scope membership.
+namespace syntax
+
+test "parse warn directives with arguments and comments" {
+    let (d, diags) = parse_warn_directive("  #nowarn \"40\" 41 // comment\n", 0u32, 1, 0)
+    assert diags.len() == 0
+    assert d.cmds.len() == 2
+    assert d.cmds[0].kind is .Nowarn && d.cmds[0].warning_number == 40u32
+    assert d.cmds[1].warning_number == 41u32
+    assert d.directive_range.start_line() == 1
+    assert d.directive_range.start_column() == 2
+    assert d.directive_range.end_column() == 28
+    let (d2, _) = parse_warn_directive("#nowarn FS203\nd", 0u32, 3, 0)
+    assert d2.cmds.len() == 1 && d2.cmds[0].warning_number == 203u32
+    let (d3, diags3) = parse_warn_directive("#nowarn", 0u32, 1, 0)
+    assert diags3.len() == 1 && diags3[0].number == 3875
+    assert !d3.is_warnon()
+}
+
+test "warn scopes apply over line ranges" {
+    let data = WarnScopeData.new()
+    let diags = Vec.new<util.Diagnostic>()
+    let (d1, _) = parse_warn_directive("#nowarn 40", 0u32, 2, 0)
+    data.add_directive(0u32, d1, mut diags)
+    let inside = util.Range.make(0u32, 5, 0, 5, 3)
+    assert data.is_nowarn(0u32, 40u32, .Some(inside))
+    assert !data.is_nowarn(0u32, 41u32, .Some(inside))
+    assert !data.is_nowarn(1u32, 40u32, .Some(inside))
+    let (d2, _) = parse_warn_directive("#warnon 40", 0u32, 8, 0)
+    data.add_directive(0u32, d2, mut diags)
+    let later = util.Range.make(0u32, 10, 0, 10, 1)
+    // #nowarn at 2 then #warnon at 8 closes the off-scope: warnings are off only between lines 2 and 8.
+    assert data.is_nowarn(0u32, 40u32, .Some(inside))
+    assert !data.is_nowarn(0u32, 40u32, .Some(later))
+    assert !data.is_warnon(0u32, 40u32, inside)
+    let data2 = WarnScopeData.new()
+    let (w1, _) = parse_warn_directive("#warnon 50", 0u32, 2, 0)
+    data2.add_directive(0u32, w1, mut diags)
+    assert data2.is_warnon(0u32, 50u32, inside)
+    let (w2, _) = parse_warn_directive("#nowarn 50", 0u32, 8, 0)
+    data2.add_directive(0u32, w2, mut diags)
+    assert data2.is_warnon(0u32, 50u32, inside)
+    assert !data2.is_warnon(0u32, 50u32, later)
+}

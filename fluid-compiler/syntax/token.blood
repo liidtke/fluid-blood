@@ -1,0 +1,628 @@
+/// Token model for the F# lexer.
+///
+/// Ported from the reference compiler's token definitions in `pars.fsy`, the
+/// `FSharpTokenKind` mapping in `Service/ServiceLexing.fs`, and the lexer state
+/// types in `SyntaxTree/ParseHelpers.fs`. Token kinds carry the underlying
+/// lexer/parser token distinction; `token_kind_name` reproduces the
+/// `FSharpTokenKind.ToString()` names emitted by the oracle, including the
+/// reference's mapping quirks (`INT64` displays as `UInt64`, bare `'` displays as
+/// `RightQuote`, tokens without a `FSharpTokenKind` case display as `None`).
+namespace syntax
+
+@derive(Copy, Eq, Hash)
+pub enum TokenKind {
+    // Tokens produced by the lexer without a mapped FSharpTokenKind.
+    Unknown,
+    LexFailure,
+    HashIdent,
+    AndBang,
+    OAndBang,
+    Eof,
+
+    // Directive / trivia tokens.
+    HashIf,
+    HashElse,
+    HashEndIf,
+    HashElif,
+    WarnDirective,
+    CommentTrivia,
+    WhitespaceTrivia,
+    HashLine,
+    InactiveCode,
+    LineCommentTrivia,
+    StringText,
+
+    // String / byte string tokens (all map to String except ByteArray).
+    String,
+    InterpStringBeginEnd,
+    InterpStringBeginPart,
+    InterpStringPart,
+    InterpStringEnd,
+    ByteArray,
+
+    // Keywords.
+    Abstract,
+    And,
+    As,
+    Assert,
+    Base,
+    Begin,
+    Class,
+    Const,
+    Constraint,
+    Default,
+    Delegate,
+    Do,
+    Done,
+    Downcast,
+    DownTo,
+    Elif,
+    Else,
+    End,
+    Exception,
+    Extern,
+    False,
+    Finally,
+    Fixed,
+    For,
+    Fun,
+    Function,
+    Global,
+    If,
+    In,
+    Inherit,
+    Inline,
+    Interface,
+    Internal,
+    Lazy,
+    Let,
+    Match,
+    Member,
+    InfixMod,
+    Module,
+    Mutable,
+    Namespace,
+    New,
+    Null,
+    Of,
+    Open,
+    Or,
+    Override,
+    Private,
+    Public,
+    Rec,
+    Sig,
+    Static,
+    Struct,
+    Then,
+    To,
+    True,
+    Try,
+    Type,
+    Upcast,
+    Val,
+    Void,
+    When,
+    While,
+    With,
+    Yield,
+    Underscore,
+
+    // Bang-suffixed keywords.
+    DoBang,
+    MatchBang,
+    WhileBang,
+    YieldBang,
+
+    // Identifiers and literals.
+    Identifier,
+    KeywordString,
+    Int8,
+    Int16,
+    Int32,
+    Int32DotDot,
+    Int64,
+    UInt8,
+    UInt16,
+    UInt32,
+    UInt64,
+    NativeInt,
+    UNativeInt,
+    Ieee32,
+    Ieee64,
+    Decimal,
+    BigNumber,
+    Char,
+
+    // Punctuation and bracket forms.
+    Hash,
+    Amp,
+    AmpAmp,
+    BarBar,
+    Quote,
+    LParen,
+    RParen,
+    Star,
+    Comma,
+    RArrow,
+    QMark,
+    QMarkQMark,
+    DotDot,
+    DotDotHat,
+    DotDotDot,
+    Dot,
+    Colon,
+    ColonColon,
+    ColonGreater,
+    ColonQMarkGreater,
+    ColonQMark,
+    ColonEquals,
+    Semicolon,
+    SemicolonSemicolon,
+    LArrow,
+    Equals,
+    LBrack,
+    LBrackBar,
+    LBraceBar,
+    Less,
+    Greater,
+    GreaterBarRBrack,
+    GreaterBarRBrace,
+    RQuoteBarRBrace,
+    LBrackLess,
+    RBrack,
+    BarRBrack,
+    BarRBrace,
+    GreaterRBrack,
+    LBrace,
+    RBrace,
+    Bar,
+    Dollar,
+    PercentOp,
+    Minus,
+    LQuote,
+    RQuote,
+    RQuoteDot,
+    Binder,
+    Reserved,
+    FunkyOperatorName,
+    AdjacentPrefixOperator,
+    PlusMinusOperator,
+    InfixAmpersandOperator,
+    InfixStarDivideModuloOperator,
+    PrefixOperator,
+    InfixBarOperator,
+    InfixAtHatOperator,
+    InfixCompareOperator,
+    InfixStarStarOperator,
+    LParenStarRParen,
+
+    // Offside/lex-filter and parser-inserted tokens (for completeness).
+    OffsideInterfaceMember,
+    OffsideBlockEnd,
+    OffsideRightBlockEnd,
+    OffsideDeclEnd,
+    OffsideEnd,
+    OffsideBlockSep,
+    OffsideBlockBegin,
+    OffsideReset,
+    OffsideFun,
+    OffsideFunction,
+    OffsideWith,
+    OffsideElse,
+    OffsideThen,
+    OffsideDoBang,
+    OffsideDo,
+    OffsideBinder,
+    OffsideLet,
+    OffsideLazy,
+    OffsideAssert,
+    HighPrecedenceTypeApp,
+    HighPrecedenceParenthesisApp,
+    HighPrecedenceBracketApp,
+    Instance,
+    JoinIn,
+    Constructor,
+}
+
+/// The `FSharpTokenKind.ToString()` name for a token kind, matching the oracle.
+pub fn token_kind_name(kind: TokenKind) -> str {
+    match kind {
+        .Unknown => "None",
+        .LexFailure => "None",
+        .HashIdent => "None",
+        .AndBang => "None",
+        .OAndBang => "None",
+        .Eof => "None",
+        .HashIf => "HashIf",
+        .HashElse => "HashElse",
+        .HashEndIf => "HashEndIf",
+        .HashElif => "HashElif",
+        .WarnDirective => "WarnDirective",
+        .CommentTrivia => "CommentTrivia",
+        .WhitespaceTrivia => "WhitespaceTrivia",
+        .HashLine => "HashLine",
+        .InactiveCode => "InactiveCode",
+        .LineCommentTrivia => "LineCommentTrivia",
+        .StringText => "StringText",
+        .String => "String",
+        .InterpStringBeginEnd => "String",
+        .InterpStringBeginPart => "String",
+        .InterpStringPart => "String",
+        .InterpStringEnd => "String",
+        .ByteArray => "ByteArray",
+        .Abstract => "Abstract",
+        .And => "And",
+        .As => "As",
+        .Assert => "Assert",
+        .Base => "Base",
+        .Begin => "Begin",
+        .Class => "Class",
+        .Const => "Const",
+        .Constraint => "Constraint",
+        .Default => "Default",
+        .Delegate => "Delegate",
+        .Do => "Do",
+        .Done => "Done",
+        .Downcast => "Downcast",
+        .DownTo => "DownTo",
+        .Elif => "Elif",
+        .Else => "Else",
+        .End => "End",
+        .Exception => "Exception",
+        .Extern => "Extern",
+        .False => "False",
+        .Finally => "Finally",
+        .Fixed => "Fixed",
+        .For => "For",
+        .Fun => "Fun",
+        .Function => "Function",
+        .Global => "Global",
+        .If => "If",
+        .In => "In",
+        .Inherit => "Inherit",
+        .Inline => "Inline",
+        .Interface => "Interface",
+        .Internal => "Internal",
+        .Lazy => "Lazy",
+        .Let => "Let",
+        .Match => "Match",
+        .Member => "Member",
+        .InfixMod => "InfixMod",
+        .Module => "Module",
+        .Mutable => "Mutable",
+        .Namespace => "Namespace",
+        .New => "New",
+        .Null => "Null",
+        .Of => "Of",
+        .Open => "Open",
+        .Or => "Or",
+        .Override => "Override",
+        .Private => "Private",
+        .Public => "Public",
+        .Rec => "Rec",
+        .Sig => "Sig",
+        .Static => "Static",
+        .Struct => "Struct",
+        .Then => "Then",
+        .To => "To",
+        .True => "True",
+        .Try => "Try",
+        .Type => "Type",
+        .Upcast => "Upcast",
+        .Val => "Val",
+        .Void => "Void",
+        .When => "When",
+        .While => "While",
+        .With => "With",
+        .Yield => "Yield",
+        .Underscore => "Underscore",
+        .DoBang => "DoBang",
+        .MatchBang => "MatchBang",
+        .WhileBang => "WhileBang",
+        .YieldBang => "YieldBang",
+        .Identifier => "Identifier",
+        .KeywordString => "KeywordString",
+        .Int8 => "Int8",
+        .Int16 => "Int16",
+        .Int32 => "Int32",
+        .Int32DotDot => "Int32DotDot",
+        // Reference bug: FSharpTokenKind.Int64 exists but the mapping sends INT64 to UInt64.
+        .Int64 => "UInt64",
+        .UInt8 => "UInt8",
+        .UInt16 => "UInt16",
+        .UInt32 => "UInt32",
+        .UInt64 => "UInt64",
+        .NativeInt => "NativeInt",
+        .UNativeInt => "UNativeInt",
+        .Ieee32 => "Ieee32",
+        .Ieee64 => "Ieee64",
+        .Decimal => "Decimal",
+        .BigNumber => "BigNumber",
+        .Char => "Char",
+        .Hash => "Hash",
+        .Amp => "Ampersand",
+        .AmpAmp => "AmpersandAmpersand",
+        .BarBar => "BarBar",
+        .Quote => "RightQuote",
+        .LParen => "LeftParenthesis",
+        .RParen => "RightParenthesis",
+        .Star => "Star",
+        .Comma => "Comma",
+        .RArrow => "RightArrow",
+        .QMark => "QuestionMark",
+        .QMarkQMark => "QuestionMarkQuestionMark",
+        .DotDot => "DotDot",
+        .DotDotHat => "DotDotHat",
+        .DotDotDot => "DotDotDot",
+        .Dot => "Dot",
+        .Colon => "Colon",
+        .ColonColon => "ColonColon",
+        .ColonGreater => "ColonGreater",
+        .ColonQMarkGreater => "ColonQuestionMarkGreater",
+        .ColonQMark => "ColonQuestionMark",
+        .ColonEquals => "ColonEquals",
+        .Semicolon => "Semicolon",
+        .SemicolonSemicolon => "SemicolonSemicolon",
+        .LArrow => "LeftArrow",
+        .Equals => "Equals",
+        .LBrack => "LeftBracket",
+        .LBrackBar => "LeftBracketBar",
+        .LBraceBar => "LeftBraceBar",
+        .Less => "Less",
+        .Greater => "Greater",
+        .GreaterBarRBrack => "GreaterBarRightBracket",
+        .GreaterBarRBrace => "GreaterBarRightBrace",
+        .RQuoteBarRBrace => "RQuoteBarRightBrace",
+        .LBrackLess => "LeftBracketLess",
+        .RBrack => "RightBracket",
+        .BarRBrack => "BarRightBracket",
+        .BarRBrace => "BarRightBrace",
+        .GreaterRBrack => "GreaterRightBracket",
+        .LBrace => "LeftBrace",
+        .RBrace => "RightBrace",
+        .Bar => "Bar",
+        .Dollar => "Dollar",
+        .PercentOp => "PercentOperator",
+        .Minus => "Minus",
+        .LQuote => "LeftQuote",
+        .RQuote => "RightQuote",
+        .RQuoteDot => "RightQuoteDot",
+        .Binder => "Binder",
+        .Reserved => "Reserved",
+        .FunkyOperatorName => "FunkyOperatorName",
+        .AdjacentPrefixOperator => "AdjacentPrefixOperator",
+        .PlusMinusOperator => "PlusMinusOperator",
+        .InfixAmpersandOperator => "InfixAmpersandOperator",
+        .InfixStarDivideModuloOperator => "InfixStarDivideModuloOperator",
+        .PrefixOperator => "PrefixOperator",
+        .InfixBarOperator => "InfixBarOperator",
+        .InfixAtHatOperator => "InfixAtHatOperator",
+        .InfixCompareOperator => "InfixCompareOperator",
+        .InfixStarStarOperator => "InfixStarStarOperator",
+        .LParenStarRParen => "LeftParenthesisStarRightParenthesis",
+        .OffsideInterfaceMember => "OffsideInterfaceMember",
+        .OffsideBlockEnd => "OffsideBlockEnd",
+        .OffsideRightBlockEnd => "OffsideRightBlockEnd",
+        .OffsideDeclEnd => "OffsideDeclEnd",
+        .OffsideEnd => "OffsideEnd",
+        .OffsideBlockSep => "OffsideBlockSep",
+        .OffsideBlockBegin => "OffsideBlockBegin",
+        .OffsideReset => "OffsideReset",
+        .OffsideFun => "OffsideFun",
+        .OffsideFunction => "OffsideFunction",
+        .OffsideWith => "OffsideWith",
+        .OffsideElse => "OffsideElse",
+        .OffsideThen => "OffsideThen",
+        .OffsideDoBang => "OffsideDoBang",
+        .OffsideDo => "OffsideDo",
+        .OffsideBinder => "OffsideBinder",
+        .OffsideLet => "OffsideLet",
+        .OffsideLazy => "OffsideLazy",
+        .OffsideAssert => "OffsideAssert",
+        .HighPrecedenceTypeApp => "HighPrecedenceTypeApp",
+        .HighPrecedenceParenthesisApp => "HighPrecedenceParenthesisApp",
+        .HighPrecedenceBracketApp => "HighPrecedenceBracketApp",
+        .Instance => "Instance",
+        .JoinIn => "JoinIn",
+        .Constructor => "Constructor",
+    }
+}
+
+/// Reference `LexerStringStyle`.
+@derive(Copy, Eq, Hash, Show)
+pub enum StringStyle {
+    Verbatim,
+    TripleQuote,
+    SingleQuote,
+    ExtendedInterpolated,
+}
+
+/// Reference `LexerStringKind`.
+@derive(Copy, Eq, Show)
+pub struct StringKind {
+    pub is_byte_string: bool,
+    pub is_interpolated: bool,
+    pub is_interpolated_first: bool,
+}
+
+pub fn StringKind.string() -> StringKind {
+    StringKind { is_byte_string: false, is_interpolated: false, is_interpolated_first: false }
+}
+
+pub fn StringKind.byte_string() -> StringKind {
+    StringKind { is_byte_string: true, is_interpolated: false, is_interpolated_first: false }
+}
+
+pub fn StringKind.interpolated_first() -> StringKind {
+    StringKind { is_byte_string: false, is_interpolated: true, is_interpolated_first: true }
+}
+
+pub fn StringKind.interpolated_part() -> StringKind {
+    StringKind { is_byte_string: false, is_interpolated: true, is_interpolated_first: false }
+}
+
+/// Reference `LexerIfdefStackEntry`.
+@derive(Copy, Eq, Show)
+pub enum IfDefKind {
+    If,
+    Else,
+    Elif,
+}
+
+@derive(Copy, Eq, Show)
+pub struct IfDefStackEntry {
+    pub kind: IfDefKind,
+    pub range: util.Range,
+}
+
+/// One entry of `LexerInterpolatedStringNesting`. The `alt_range` is the original
+/// `}` range used to widen the next string-part token after a multi-brace `}}`
+/// sequence in extended interpolation.
+@derive(Copy, Eq, Show)
+pub struct StringNestEntry {
+    pub counter: i32,
+    pub style: StringStyle,
+    pub delim_len: i32,
+    pub has_alt_range: bool,
+    pub alt_range: util.Range,
+    pub start_range: util.Range,
+}
+
+/// Reference `LexerEndlineContinuation`.
+@derive(Copy, Eq, Show)
+pub enum EndLineContinuation {
+    Token,
+    IfDefSkip { n: i32, range: util.Range },
+}
+
+/// Reference `LexerContinuation`: lexer mode state attached to trivia/string tokens.
+pub enum LexContinuation {
+    Token { ifdef: Vec<IfDefStackEntry>, nesting: Vec<StringNestEntry> },
+    IfDefSkip { ifdef: Vec<IfDefStackEntry>, nesting: Vec<StringNestEntry>, n: i32, range: util.Range },
+    String {
+        ifdef: Vec<IfDefStackEntry>,
+        nesting: Vec<StringNestEntry>,
+        style: StringStyle,
+        kind: StringKind,
+        delim_len: i32,
+        range: util.Range,
+    },
+    Comment {
+        ifdef: Vec<IfDefStackEntry>,
+        nesting: Vec<StringNestEntry>,
+        n: i32,
+        range: util.Range,
+    },
+    SingleLineComment {
+        ifdef: Vec<IfDefStackEntry>,
+        nesting: Vec<StringNestEntry>,
+        n: i32,
+        range: util.Range,
+    },
+    StringInComment {
+        ifdef: Vec<IfDefStackEntry>,
+        nesting: Vec<StringNestEntry>,
+        style: StringStyle,
+        n: i32,
+        range: util.Range,
+    },
+    EndLine {
+        ifdef: Vec<IfDefStackEntry>,
+        nesting: Vec<StringNestEntry>,
+        cont: EndLineContinuation,
+    },
+}
+
+/// Literal/identifier/directive payload carried by a `Token`. The raw source text
+/// of the token is always available in `Token.text`; payloads add the parsed
+/// value or distinctions the parser/LexFilter need.
+pub enum TokenPayload {
+    None,
+    RangeBool { range: util.Range, flag: bool },
+    Bool(bool),
+    Text(str),
+    KeywordString { name: str, value: str },
+    Int8 { value: i8, bad_max: bool },
+    Int16 { value: i16, bad_max: bool },
+    Int32 { value: i32, bad_max: bool },
+    Int64 { value: i64, bad_max: bool },
+    NativeInt { value: i64, bad_max: bool },
+    UInt8(u8),
+    UInt16(u16),
+    UInt32(u32),
+    UInt64(u64),
+    UNativeInt(u64),
+    Ieee32(u32),
+    Ieee64(u64),
+    Decimal(util.Decimal),
+    Char(u32),
+    BigNum { digits: str, suffix: str },
+    StringPart {
+        value: util.Utf16,
+        style: StringStyle,
+        kind: StringKind,
+        delimiter_len: i32,
+    },
+    ByteArrayPart {
+        bytes: Vec<u8>,
+        style: StringStyle,
+    },
+    StringOpen {
+        style: StringStyle,
+        kind: StringKind,
+        delimiter_len: i32,
+    },
+}
+
+/// A lexed token: exact reference range (file index 0 until a driver maps files),
+/// source text, kind, payload and optional continuation state.
+pub struct Token {
+    pub range: util.Range,
+    pub kind: TokenKind,
+    pub text: str,
+    pub payload: TokenPayload,
+    pub cont: Option<LexContinuation>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum LexSeverity {
+    Error,
+    Warning,
+    Info,
+}
+
+/// A lexer diagnostic using the generated FSComp message text and error number.
+pub struct LexDiagnostic {
+    pub number: u32,
+    pub severity: LexSeverity,
+    pub message: str,
+    pub range: util.Range,
+}
+
+/// Lexer configuration. `skip_trivia = false` reproduces the raw token stream of
+/// `FSharpLexer` without `SkipTrivia` (and without LexFilter); `skip_trivia = true`
+/// suppresses whitespace/comments/directives and produces consolidated string
+/// tokens like the compiler's lexer.
+pub struct LexOptions {
+    pub defines: Vec<str>,
+    pub lang_version: str,
+    pub file_name: str,
+    pub skip_trivia: bool,
+    pub file_index: u32,
+}
+
+pub fn LexOptions.default() -> LexOptions {
+    LexOptions {
+        defines: Vec.new<str>(),
+        lang_version: "latestmajor",
+        file_name: "",
+        skip_trivia: false,
+        file_index: 0u32,
+    }
+}
+
+pub struct LexResult {
+    pub tokens: Vec<Token>,
+    pub diagnostics: Vec<LexDiagnostic>,
+}

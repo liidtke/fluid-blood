@@ -1,0 +1,4 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/wellformedness/E_Clashing_Values_in_AbstractClass04.fsx(16,21): error FS0041: A unique overload for method 'M' could not be determined based on type information prior to this program point. A type annotation may be needed.Known type of argument: intCandidates: - abstract D.M: 'T -> int - abstract D.M: 'U -> string
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/wellformedness/E_Clashing_Values_in_AbstractClass04.fsx(17,21): error FS0041: A unique overload for method 'M' could not be determined based on type information prior to this program point. A type annotation may be needed.Known type of argument: intCandidates: - abstract D.M: 'T -> int - abstract D.M: 'U -> string

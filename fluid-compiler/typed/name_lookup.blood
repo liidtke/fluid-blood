@@ -1,0 +1,195 @@
+/// Typed name lookup helpers over a `NameResolutionEnv`: type/entity resolution by
+/// arity, value/member identifier resolution and field-label lookup.
+namespace typed.tt
+
+fn nl_is_type_entity(e: EntityData) -> bool {
+    (e.flags & 1u64) == 0u64
+}
+
+fn nl_entity_typar_count(w: ImportWorld, eref: EntityRef) -> Option<u64> {
+    match resolve_entity_ref_id(w, eref, 0i64) {
+        .Some(id) => Option.Some(w.model.entity(id).typars.len())
+        .None => Option.None
+    }
+}
+
+/// Resolve a type identifier (possibly with generic arity). Filters out modules and
+/// enforces the requested type-parameter count when supplied.
+pub fn resolve_type_long_ident(
+    w: ImportWorld,
+    nenv: NameResolutionEnv,
+    segments: Vec<str>,
+    expected_arity: Option<u64>,
+) -> Vec<EntityRef> {
+    let entities = NameResolutionEnv.resolve_long_ident(w, nenv, segments)
+    let out = Vec.new<EntityRef>()
+    for e in entities {
+        match resolve_entity_ref_id(w, e.clone(), 0i64) {
+            .Some(id) => {
+                let data = w.model.entity(id)
+                if !nl_is_type_entity(data.clone()) { continue }
+                match expected_arity.clone() {
+                    .None => out.push(e.clone()),
+                    .Some(n) => {
+                        if data.typars.len() == n { out.push(e.clone()) }
+                    }
+                }
+            }
+            .None => ()
+        }
+    }
+    out
+}
+
+/// Resolve an unqualified type name from the environment with optional arity.
+pub fn resolve_unqualified_type_name(
+    w: ImportWorld,
+    nenv: NameResolutionEnv,
+    name: str,
+    expected_arity: Option<u64>,
+) -> Vec<EntityRef> {
+    let out = Vec.new<EntityRef>()
+    for e in nenv.lookup_entities(name.clone()) {
+        match resolve_entity_ref_id(w, e.clone(), 0i64) {
+            .Some(id) => {
+                let data = w.model.entity(id)
+                if !nl_is_type_entity(data.clone()) { continue }
+                let ok = match expected_arity.clone() {
+                    .None => true,
+                    .Some(n) => data.typars.len() == n
+                }
+                if ok {
+                    let dup = false
+                    for x in out.clone() {
+                        if remap_entity_ref_eq(x.clone(), e.clone()) { dup = true }
+                    }
+                    if !dup { out.push(e.clone()) }
+                }
+            }
+            .None => ()
+        }
+    }
+    out
+}
+
+fn nl_add_val_ref_unique(mut out: Vec<ValRef>, vref: ValRef) {
+    match vref.clone() {
+        .Local { id } => {
+            for x in out.clone() {
+                match x {
+                    .Local { id: id2 } => if id2 == id { return }
+                    _ => ()
+                }
+            }
+            out.push(vref.clone())
+        }
+        .NonLocal { .. } => out.push(vref.clone())
+    }
+}
+
+fn nl_find_vals_in_entity(w: ImportWorld, parent: EntityRef, name: str, mut out: Vec<ValRef>) {
+    match resolve_entity_ref_id(w, parent.clone(), 0i64) {
+        .Some(id) => {
+            let e = w.model.entity(id)
+            // Module-level values.
+            for vid in e.modul_type.vals.clone() {
+                let vd = w.model.val_(vid)
+                if vd.logical_name == name || vd.compiled_name == Option.Some(name.clone()) {
+                    nl_add_val_ref_unique(mut out, ValRef.Local { id: vid })
+                }
+            }
+            // F# member values in the augmentation.
+            for pair in e.tcaug.adhoc.clone() {
+                if pair.0 == name {
+                    nl_add_val_ref_unique(mut out, pair.1)
+                }
+            }
+            // Values in the current entity's own module-or-namespace if it is a type
+            // (e.g. static abstract members stored in modul_type.vals).
+            if e.flags & 1u64 == 0u64 {
+                for vid in e.modul_type.vals.clone() {
+                    let vd = w.model.val_(vid)
+                    if vd.logical_name == name || vd.compiled_name == Option.Some(name.clone()) {
+                        nl_add_val_ref_unique(mut out, ValRef.Local { id: vid })
+                    }
+                }
+            }
+        }
+        .None => ()
+    }
+}
+
+/// Resolve a long identifier to value/member references. A single segment consults
+/// unqualified values; multiple segments resolve the parent as an entity path and
+/// find module values or F# ad-hoc members named by the last segment.
+pub fn resolve_val_long_ident(
+    w: ImportWorld,
+    nenv: NameResolutionEnv,
+    segments: Vec<str>,
+) -> Vec<ValRef> {
+    let out = Vec.new<ValRef>()
+    if segments.len() == 0u64 { return out }
+    if segments.len() == 1u64 {
+        for v in nenv.lookup_vals(segments[0u64].clone()) {
+            nl_add_val_ref_unique(mut out, v)
+        }
+        return out
+    }
+    let parent_segs = Vec.with_capacity<str>(segments.len() - 1u64)
+    let i = 0u64
+    while i < segments.len() - 1u64 {
+        parent_segs.push(segments[i].clone())
+        i += 1u64
+    }
+    let parents = NameResolutionEnv.resolve_long_ident(w, nenv, parent_segs)
+    let last = segments[segments.len() - 1u64].clone()
+    for parent in parents {
+        nl_find_vals_in_entity(w, parent, last.clone(), mut out)
+    }
+    out
+}
+
+/// Resolve a value name with optional type arity? (arity does not apply; kept for
+/// symmetry with type lookup, returning the same list).
+pub fn resolve_unqualified_val_name(
+    w: ImportWorld,
+    nenv: NameResolutionEnv,
+    name: str,
+) -> Vec<ValRef> {
+    let out = Vec.new<ValRef>()
+    let _ = w;
+    for v in nenv.lookup_vals(name) {
+        nl_add_val_ref_unique(mut out, v)
+    }
+    out
+}
+
+/// Look up record field labels by unqualified name, restricted to labels whose
+/// declaring type has the given field arity/name match.
+pub fn resolve_field_label_name(
+    nenv: NameResolutionEnv,
+    name: str,
+) -> Vec<RecdFieldRef> {
+    nenv.lookup_field_labels(name)
+}
+
+/// Resolve an entity path to a single unique entity when unambiguous.
+pub fn resolve_unique_entity(
+    w: ImportWorld,
+    nenv: NameResolutionEnv,
+    segments: Vec<str>,
+) -> Option<EntityRef> {
+    let es = NameResolutionEnv.resolve_long_ident(w, nenv, segments)
+    if es.len() == 1u64 { Option.Some(es[0u64].clone()) } else { Option.None }
+}
+
+/// Resolve an unqualified type name to a unique type with optional arity.
+pub fn resolve_unique_type_name(
+    w: ImportWorld,
+    nenv: NameResolutionEnv,
+    name: str,
+    expected_arity: Option<u64>,
+) -> Option<EntityRef> {
+    let es = resolve_unqualified_type_name(w, nenv, name, expected_arity)
+    if es.len() == 1u64 { Option.Some(es[0u64].clone()) } else { Option.None }
+}

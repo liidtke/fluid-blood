@@ -1,0 +1,370 @@
+/// Tests for optional/caller/reflected parameter attribute analysis.
+namespace typed.tt
+
+fn pa_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn pa_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn pa_test_il_tref(asm: str, name: str) -> il.ILTypeRef {
+    il.ILTypeRef {
+        scope: il.ILScopeRef.Assembly {
+            assembly_ref: il.ILAssemblyRef {
+                name: asm.clone()
+                hash: Option.None
+                public_key: Option.None
+                retargetable: false
+                version: Option.None
+                locale: Option.None
+            }
+        }
+        enclosing: Vec.new<str>()
+        name: name.clone()
+    }
+}
+
+fn pa_test_world() -> ImportWorld needs { std.sys.Host } fails { std.sys.IoError, PickleError, ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = unpack_signature(res)?
+    let w = ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    w
+}
+
+fn pa_test_il_type(asm: str, name: str, boxed: bool) -> il.ILType {
+    let spec = il.ILTypeSpec { type_ref: pa_test_il_tref(asm.clone(), name.clone()), generic_args: Vec.new<il.ILType>() }
+    if boxed { il.ILType.Boxed { spec } } else { il.ILType.Value { spec } }
+}
+
+fn pa_test_core_ty(w: ImportWorld, name: str, nullness: NullnessInfo) -> TType {
+    let asm = match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    TType.App {
+        tcref: EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path } }
+        tinst: Vec.new<TType>()
+        nullness
+    }
+}
+
+fn pa_test_const_expr(c: Const, ty: TType) -> Expr {
+    Expr.Const { value: c.clone(), ty: ty.clone() }
+}
+
+fn pa_test_arg(c: Const, ty: TType) -> AttribExpr {
+    let e = pa_test_const_expr(c, ty)
+    AttribExpr.AttribExpr { source: e.clone(), evaluated: e }
+}
+
+fn pa_test_attrib(asm: str, path: Vec<str>, args: Vec<AttribExpr>) -> Attrib {
+    Attrib.Attrib {
+        tycon_ref: EntityRef.NonLocal { nlr: NonLocalName { assembly: asm.clone(), path: path.clone() } }
+        kind: AttribKind.FsAttrib { vref: ValRef.Local { id: 0u32 } }
+        unnamed_args: args.clone()
+        prop_val: Vec.new<AttribNamedArg>()
+        applied_to_getter_or_setter: false
+        range: PRange.dummy()
+    }
+}
+
+fn pa_test_fs_path(name: str) -> Vec<str> {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    path
+}
+
+fn pa_test_sys_path(a: str, b: str, name: str) -> Vec<str> {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("System".clone())
+    path.push(a.clone())
+    path.push(b.clone())
+    path.push(name.clone())
+    path
+}
+
+fn pa_test_attr_bool(name: str, value: bool) -> Attrib {
+    pa_test_attrib(
+        "FSharp.Core".clone(),
+        pa_test_fs_path(name),
+        pa_test_vec1(pa_test_arg(.Bool { value }, TType.Measure { measure: Measure.One }))
+    )
+}
+
+fn pa_test_arg_info(attribs: Vec<Attrib>) -> ArgReprInfo {
+    ArgReprInfo { attribs: attribs.clone(), name: Option.Some(PIdent { text: "arg".clone(), range: PRange.dummy() }) }
+}
+
+fn pa_test_param(ty: il.ILType) -> il.ILParameter {
+    il.ILParameter {
+        name: Option.Some("p".clone())
+        ty: ty.clone()
+        default: Option.None
+        marshal: Option.None
+        is_in: false
+        is_out: false
+        is_optional: false
+        custom_attrs: Vec.new<il.ILAttribute>()
+        metadata_index: -1
+    }
+}
+
+fn pa_test_il_attr(name: str) -> il.ILAttribute {
+    let tref = il.ILTypeRef { scope: .PrimaryAssembly, enclosing: Vec.new<str>(), name: name.clone() }
+    let mref = il.ILMethodRef {
+        declaring_type_ref: tref.clone()
+        calling_conv: il.ILCallingConv.instance()
+        name: ".ctor".clone()
+        generic_arity: 0
+        arg_types: Vec.new<il.ILType>()
+        return_type: il.ILType.Void
+    }
+    il.ILAttribute.Encoded {
+        method: il.ILMethodSpec {
+            declaring_type: il.ILType.Boxed { spec: il.ILTypeSpec { type_ref: tref, generic_args: Vec.new<il.ILType>() } }
+            method_ref: mref
+            generic_args: Vec.new<il.ILType>()
+        }
+        data: pa_test_vec2(1u8, 0u8)
+        elements: Vec.new<il.ILAttribElem>()
+    }
+}
+
+fn pa_test_il_attr_data(name: str, data: Vec<u8>) -> il.ILAttribute {
+    let tref = il.ILTypeRef { scope: .PrimaryAssembly, enclosing: Vec.new<str>(), name: name.clone() }
+    let mref = il.ILMethodRef {
+        declaring_type_ref: tref.clone()
+        calling_conv: il.ILCallingConv.instance()
+        name: ".ctor".clone()
+        generic_arity: 0
+        arg_types: Vec.new<il.ILType>()
+        return_type: il.ILType.Void
+    }
+    il.ILAttribute.Encoded {
+        method: il.ILMethodSpec {
+            declaring_type: il.ILType.Boxed { spec: il.ILTypeSpec { type_ref: tref, generic_args: Vec.new<il.ILType>() } }
+            method_ref: mref
+            generic_args: Vec.new<il.ILType>()
+        }
+        data: data.clone()
+        elements: Vec.new<il.ILAttribElem>()
+    }
+}
+
+test "optional arg info from IL parameters" {
+    provide { std.sys.Host } {
+        let w = pa_test_world()?
+        let scope = w.assemblies[1u64].scope
+        let int_il = pa_test_il_type("System.Runtime", "System.Int32", false)
+        let obj_il = pa_test_il_type("System.Runtime", "System.Object", true)
+
+        let p_not = pa_test_param(int_il.clone())
+        assert optional_arg_info_from_il_parameter(w, scope.clone(), Vec.new<TType>(), p_not)? is .NotOptional
+
+        let p_def = pa_test_param(int_il.clone())
+        p_def.is_optional = true
+        p_def.default = Option.Some(.Int32 { value: 5i32 })
+        match optional_arg_info_from_il_parameter(w, scope.clone(), Vec.new<TType>(), p_def.clone())? {
+            .CallerSide { value: .Constant { value: .Int32 { value } } } => assert value == 5i32
+            _ => assert false
+        }
+        assert is_optional_arg_info(optional_arg_info_from_il_parameter(w, scope.clone(), Vec.new<TType>(), p_def)?)
+
+        let p_opt_int = pa_test_param(int_il.clone())
+        p_opt_int.is_optional = true
+        match optional_arg_info_from_il_parameter(w, scope.clone(), Vec.new<TType>(), p_opt_int)? {
+            .CallerSide { value: .DefaultValue } => ()
+            _ => assert false
+        }
+
+        let p_opt_obj = pa_test_param(obj_il.clone())
+        p_opt_obj.is_optional = true
+        match optional_arg_info_from_il_parameter(w, scope.clone(), Vec.new<TType>(), p_opt_obj.clone())? {
+            .CallerSide { value: .MissingValue } => ()
+            _ => assert false
+        }
+
+        let p_dispatch = pa_test_param(obj_il.clone())
+        p_dispatch.is_optional = true
+        p_dispatch.marshal = Option.Some(.IDispatch)
+        match optional_arg_info_from_il_parameter(w, scope.clone(), Vec.new<TType>(), p_dispatch)? {
+            .CallerSide { value: .Constant { value: .Null } } => ()
+            _ => assert false
+        }
+
+        let p_unknown = pa_test_param(obj_il.clone())
+        p_unknown.is_optional = true
+        p_unknown.marshal = Option.Some(.IUnknown)
+        match optional_arg_info_from_il_parameter(w, scope.clone(), Vec.new<TType>(), p_unknown)? {
+            .CallerSide { value: .Constant { value: .Null } } => ()
+            _ => assert false
+        }
+
+        let p_iunk_attr = pa_test_param(obj_il.clone())
+        p_iunk_attr.is_optional = true
+        p_iunk_attr.custom_attrs = pa_test_vec1(pa_test_il_attr_data(
+            "System.Runtime.CompilerServices.IUnknownConstantAttribute".clone(),
+            pa_test_vec2(1u8, 0u8)
+        ))
+        match optional_arg_info_from_il_parameter(w, scope.clone(), Vec.new<TType>(), p_iunk_attr)? {
+            .CallerSide { value: .WrapperForIUnknown } => ()
+            _ => assert false
+        }
+        let p_idisp_attr = pa_test_param(obj_il)
+        p_idisp_attr.is_optional = true
+        p_idisp_attr.custom_attrs = pa_test_vec1(pa_test_il_attr_data(
+            "System.Runtime.CompilerServices.IDispatchConstantAttribute".clone(),
+            pa_test_vec2(1u8, 0u8)
+        ))
+        match optional_arg_info_from_il_parameter(w, scope.clone(), Vec.new<TType>(), p_idisp_attr)? {
+            .CallerSide { value: .WrapperForIDispatch } => ()
+            _ => assert false
+        }
+
+        // Byref optional parameter wraps the inner analysis.
+        let byref_int = pa_test_param(il.ILType.Byref { ty: int_il })
+        byref_int.is_optional = true
+        match optional_arg_info_from_il_parameter(w, scope, Vec.new<TType>(), byref_int)? {
+            .CallerSide { value: .PassByRef { ty, inner } } => {
+                let int_ty = pa_test_core_ty(w, "int", .WithoutNull)
+                assert type_equiv(w, ty, int_ty)
+                match inner.get().clone() {
+                    .DefaultValue => ()
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+    }
+}
+
+test "crack parameter attribs info" {
+    provide { std.sys.Host } {
+        let w = pa_test_world()?
+        let int_ty = pa_test_core_ty(w, "int", .WithoutNull)
+        let obj_ty = pa_test_core_ty(w, "obj", .Ambivalent)
+        let byref_int = mk_byref_type(w, int_ty.clone())
+        let misc_ty = TType.Measure { measure: Measure.One }
+
+        // Plain argument.
+        let plain = crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(Vec.new<Attrib>()))
+        assert !plain.is_param_array
+        assert !plain.is_in_arg && !plain.is_out_arg
+        assert plain.opt_arg_info is .NotOptional
+        assert plain.caller_info is .NoCallerInfo
+        assert plain.refl_arg_info is .None
+
+        // ParamArray / ReflectedDefinition true/false.
+        let pa_path = pa_test_vec2("System".clone(), "ParamArrayAttribute".clone())
+        let pa_attr = pa_test_attrib("System.Runtime".clone(), pa_path, Vec.new<AttribExpr>())
+        let r = crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(pa_test_vec1(pa_attr)))
+        assert r.is_param_array
+        let rd_true = pa_test_attr_bool("ReflectedDefinitionAttribute".clone(), true)
+        let r2 = crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(pa_test_vec1(rd_true)))
+        match r2.refl_arg_info {
+            .Quote { value } => assert value
+            _ => assert false
+        }
+        let rd_false = pa_test_attr_bool("ReflectedDefinitionAttribute".clone(), false)
+        let r3 = crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(pa_test_vec1(rd_false)))
+        match r3.refl_arg_info {
+            .Quote { value } => assert !value
+            _ => assert false
+        }
+        assert reflected_arg_auto_quote(r2.refl_arg_info)
+        assert reflected_arg_auto_quote(r3.refl_arg_info)
+
+        // In/Out attributes only affect byref parameters.
+        let out_attr = pa_test_attrib("System.Runtime".clone(), pa_test_sys_path("Runtime".clone(), "InteropServices".clone(), "OutAttribute".clone()), Vec.new<AttribExpr>())
+        let in_attr = pa_test_attrib("System.Runtime".clone(), pa_test_sys_path("Runtime".clone(), "InteropServices".clone(), "InAttribute".clone()), Vec.new<AttribExpr>())
+        let r_out = crack_param_attribs_info(w, byref_int.clone(), pa_test_arg_info(pa_test_vec1(out_attr.clone())))
+        assert r_out.is_out_arg && !r_out.is_in_arg
+        let r_out_nonbyref = crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(pa_test_vec1(out_attr)))
+        assert !r_out_nonbyref.is_out_arg
+        let r_in = crack_param_attribs_info(w, byref_int.clone(), pa_test_arg_info(pa_test_vec1(in_attr.clone())))
+        assert r_in.is_in_arg && !r_in.is_out_arg
+        let r_in_nonbyref = crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(pa_test_vec1(in_attr)))
+        assert !r_in_nonbyref.is_in_arg
+
+        // OptionalArgument (F# callee-side) and Optional (caller-side).
+        let optarg_attr = pa_test_attrib("FSharp.Core".clone(), pa_test_fs_path("OptionalArgumentAttribute".clone()), Vec.new<AttribExpr>())
+        let r_optarg = crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(pa_test_vec1(optarg_attr)))
+        assert r_optarg.opt_arg_info is .CalleeSide
+        let opt_attr = pa_test_attrib("System.Runtime".clone(), pa_test_sys_path("Runtime".clone(), "InteropServices".clone(), "OptionalAttribute".clone()), Vec.new<AttribExpr>())
+        let r_opt_int = crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(pa_test_vec1(opt_attr.clone())))
+        match r_opt_int.opt_arg_info {
+            .CallerSide { value: .DefaultValue } => ()
+            _ => assert false
+        }
+        let r_opt_obj = crack_param_attribs_info(w, obj_ty.clone(), pa_test_arg_info(pa_test_vec1(opt_attr.clone())))
+        match r_opt_obj.opt_arg_info {
+            .CallerSide { value: .MissingValue } => ()
+            _ => assert false
+        }
+
+        // Optional + DefaultParameterValue with matching constant type.
+        let dpv_path = pa_test_sys_path("Runtime".clone(), "InteropServices".clone(), "DefaultParameterValueAttribute".clone())
+        let dpv_ok = pa_test_attrib("System.Runtime".clone(), dpv_path.clone(), pa_test_vec1(pa_test_arg(.Int32 { value: 9i32 }, int_ty.clone())))
+        let opt_attrs = pa_test_vec2(opt_attr.clone(), dpv_ok)
+        let r_dpv_ok = crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(opt_attrs))
+        match r_dpv_ok.opt_arg_info {
+            .CallerSide { value: .Constant { value: .Int32 { value } } } => assert value == 9i32
+            _ => assert false
+        }
+        // Mismatched default value type => NotOptional.
+        let dpv_bad = pa_test_attrib("System.Runtime".clone(), dpv_path.clone(), pa_test_vec1(pa_test_arg(.String { value: "x".clone() }, obj_ty.clone())))
+        let r_dpv_bad = crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(pa_test_vec2(opt_attr.clone(), dpv_bad)))
+        assert r_dpv_bad.opt_arg_info is .NotOptional
+        // Non-constant default value => NotOptional.
+        let nonconst = Expr.Val { val_ref: ValRef.Local { id: 0u32 }, flags: .NormalValUse }
+        let ae_nc = AttribExpr.AttribExpr { source: nonconst.clone(), evaluated: nonconst }
+        let dpv_nc = pa_test_attrib("System.Runtime".clone(), dpv_path, pa_test_vec1(ae_nc))
+        let r_dpv_nc = crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(pa_test_vec2(opt_attr, dpv_nc)))
+        assert r_dpv_nc.opt_arg_info is .NotOptional
+        assert optional_arg_value_of_default_parameter_value_attrib(pa_test_attrib(
+            "System.Runtime".clone(),
+            pa_test_sys_path("Runtime".clone(), "InteropServices".clone(), "DefaultParameterValueAttribute".clone()),
+            pa_test_vec1(pa_test_arg(.Int16 { value: 4i16 }, misc_ty))
+        )).is_some()
+        assert optional_arg_field_init_for_default_parameter_value_attrib(pa_test_attrib(
+            "System.Runtime".clone(),
+            pa_test_sys_path("Runtime".clone(), "InteropServices".clone(), "DefaultParameterValueAttribute".clone()),
+            pa_test_vec1(pa_test_arg(.Int16 { value: 4i16 }, misc_ty))
+        )).is_some()
+
+        // Caller info attributes.
+        let cln = pa_test_attrib("System.Runtime".clone(), pa_test_sys_path("Runtime".clone(), "CompilerServices".clone(), "CallerLineNumberAttribute".clone()), Vec.new<AttribExpr>())
+        let cfp = pa_test_attrib("System.Runtime".clone(), pa_test_sys_path("Runtime".clone(), "CompilerServices".clone(), "CallerFilePathAttribute".clone()), Vec.new<AttribExpr>())
+        let cmn = pa_test_attrib("System.Runtime".clone(), pa_test_sys_path("Runtime".clone(), "CompilerServices".clone(), "CallerMemberNameAttribute".clone()), Vec.new<AttribExpr>())
+        assert (crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(pa_test_vec1(cln.clone()))).caller_info is .CallerLineNumber)
+        assert (crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(pa_test_vec1(cfp.clone()))).caller_info is .CallerFilePath)
+        assert (crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(pa_test_vec1(cmn.clone()))).caller_info is .CallerMemberName)
+        // File + member selects FilePath; line + file selects LineNumber unless option<int>.
+        assert (crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(pa_test_vec2(cln.clone(), cfp.clone()))).caller_info is .CallerLineNumber)
+        assert (crack_param_attribs_info(w, int_ty.clone(), pa_test_arg_info(pa_test_vec2(cfp.clone(), cmn.clone()))).caller_info is .CallerFilePath)
+        let opt_int = TType.App {
+            tcref: EntityRef.NonLocal { nlr: NonLocalName { assembly: "FSharp.Core".clone(), path: pa_test_fs_path("option`1") } }
+            tinst: pa_test_vec1(int_ty.clone())
+            nullness: .Ambivalent
+        }
+        assert (crack_param_attribs_info(w, opt_int, pa_test_arg_info(pa_test_vec2(cln, cfp))).caller_info is .CallerFilePath)
+    }
+}

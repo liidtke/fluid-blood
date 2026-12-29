@@ -1,0 +1,929 @@
+/// Typed-tree data model used by the reference pickled signature/optimization format.
+/// This is deliberately separate from the earlier arena spike in `typed/core.blood`
+/// while M4 establishes the full pickling surface. Graph nodes are addressed by table
+/// indices (the wire format's node ids), and recursive value types are Blood enums.
+namespace typed.tt
+
+@derive(Eq)
+pub struct PRange {
+    pub file: str
+    pub start_line: i32
+    pub start_col: i32
+    pub end_line: i32
+    pub end_col: i32
+}
+
+pub fn PRange.dummy() -> PRange {
+    PRange { file: "", start_line: 1, start_col: 0, end_line: 1, end_col: 0 }
+}
+
+pub struct PIdent {
+    pub text: str
+    pub range: PRange
+}
+
+pub struct PXmlDoc {
+    pub lines: Vec<str>
+}
+
+pub fn PXmlDoc.empty() -> PXmlDoc {
+    PXmlDoc { lines: Vec.new<str>() }
+}
+
+/// Type parameter kind.
+@derive(Copy, Eq)
+pub enum TyparKind { Type, Measure }
+
+/// Nullness as recorded in stream B.
+@derive(Copy, Eq)
+pub enum NullnessInfo { WithNull, WithoutNull, Ambivalent }
+
+/// A reduced rational exponent, as stored in measure rational powers.
+@derive(Copy, Eq)
+pub struct Rat {
+    pub numerator: i64
+    pub denominator: i64
+}
+
+pub fn Rat.make(num: i64, den: i64) -> Rat {
+    if den == 0 { return Rat { numerator: 0, denominator: 1 } }
+    let mut_a = if num < 0 { -num } else { num }
+    let mut_b = if den < 0 { -den } else { den }
+    while mut_b != 0 {
+        let t = mut_a % mut_b
+        mut_a = mut_b
+        mut_b = t
+    }
+    let g = if mut_a == 0 { 1 } else { mut_a }
+    let n = num / g
+    let d = den / g
+    if d < 0 { Rat { numerator: -n, denominator: -d } } else { Rat { numerator: n, denominator: d } }
+}
+
+pub fn Rat.zero() -> Rat { Rat { numerator: 0, denominator: 1 } }
+pub fn Rat.one() -> Rat { Rat { numerator: 1, denominator: 1 } }
+pub fn Rat.add(a: Rat, b: Rat) -> Rat {
+    Rat.make(a.numerator * b.denominator + b.numerator * a.denominator, a.denominator * b.denominator)
+}
+pub fn Rat.neg(a: Rat) -> Rat { Rat { numerator: -a.numerator, denominator: a.denominator } }
+pub fn Rat.mul(a: Rat, b: Rat) -> Rat {
+    Rat.make(a.numerator * b.numerator, a.denominator * b.denominator)
+}
+pub fn Rat.div(a: Rat, b: Rat) -> Rat {
+    Rat.make(a.numerator * b.denominator, a.denominator * b.numerator)
+}
+pub fn Rat.eq(a: Rat, b: Rat) -> bool {
+    a.numerator == b.numerator && a.denominator == b.denominator
+}
+
+/// Non-local reference target: assembly name and mangled module path.
+pub struct NonLocalName {
+    pub assembly: str
+    pub path: Vec<str>
+}
+
+pub enum EntityRef {
+    Local { id: u32 }
+    NonLocal { nlr: NonLocalName }
+}
+
+pub enum ParentRef {
+    ParentNone
+    Parent { entity: EntityRef }
+}
+
+pub struct ValLinkageFullKey {
+    pub member_parent_mangled_name: Option<str>
+    pub member_is_override: bool
+    pub logical_name: str
+    pub total_arg_count: i32
+    pub type_for_linkage: Option<TType>
+}
+
+pub struct NonLocalValRef {
+    pub enclosing_entity: EntityRef
+    pub item_key: ValLinkageFullKey
+}
+
+pub enum ValRef {
+    Local { id: u32 }
+    NonLocal { nlr: NonLocalValRef }
+}
+
+pub struct UnionCaseRef {
+    pub tycon: EntityRef
+    pub case_name: str
+}
+
+pub struct RecdFieldRef {
+    pub tycon: EntityRef
+    pub field_name: str
+}
+
+/// A type parameter constraint.
+pub enum TyparConstraint {
+    CoercesTo { ty: TType }
+    DefaultsTo { priority: i64, ty: TType }
+    SupportsNull
+    NotSupportsNull
+    MayResolveMember { info: TraitConstraintInfo }
+    IsNonNullableStruct
+    IsReferenceType
+    SimpleChoice { tys: Vec<TType> }
+    RequiresDefaultConstructor
+    IsEnum { ty: TType }
+    SupportsComparison
+    SupportsEquality
+    IsDelegate { aty: TType, bty: TType }
+    IsUnmanaged
+    AllowsRefStruct
+}
+
+@derive(Copy, Eq)
+pub enum MemberKind {
+    Member
+    PropertyGet
+    PropertySet
+    Constructor
+    ClassConstructor
+    PropertyGetSet
+}
+
+pub struct SynMemberFlags {
+    pub is_instance: bool
+    pub is_dispatch_slot: bool
+    pub is_override_or_explicit_impl: bool
+    pub is_final: bool
+    pub member_kind: MemberKind
+}
+
+pub struct TraitWitnessInfo {
+    pub tys: Vec<TType>
+    pub member_name: str
+    pub member_flags: SynMemberFlags
+    pub obj_and_arg_tys: Vec<TType>
+    pub return_ty: Option<TType>
+}
+
+pub enum TraitConstraintSln {
+    IlMethSln {
+        ty: TType
+        ext_opt: Option<il.ILTypeRef>
+        il_method_ref: il.ILMethodRef
+        minst: Vec<TType>
+        static_ty_opt: Option<TType>
+    }
+    FsMethSln {
+        ty: TType
+        vref: ValRef
+        minst: Vec<TType>
+        static_ty_opt: Option<TType>
+    }
+    BuiltInSln
+    ClosedExprSln { expr: Box<Expr> }
+    FsRecdFieldSln { tinst: Vec<TType>, rfref: RecdFieldRef, is_set_prop: bool }
+    FsAnonRecdFieldSln { anon_info: u32, tinst: Vec<TType>, index: i32 }
+}
+
+pub struct TraitConstraintInfo {
+    pub support_tys: Vec<TType>
+    pub member_name: str
+    pub member_flags: SynMemberFlags
+    pub obj_and_arg_tys: Vec<TType>
+    pub return_ty: Option<TType>
+    pub solution: Option<TraitConstraintSln>
+}
+
+pub enum Measure {
+    Const { entity: EntityRef }
+    Inv { arg: Box<Measure> }
+    Prod { left: Box<Measure>, right: Box<Measure> }
+    Var { typar: u32 }
+    One
+    RationalPower { arg: Box<Measure>, power: Rat }
+}
+
+/// Typed tree types.
+pub enum TType {
+    Forall { typars: Vec<u32>, body: Box<TType> }
+    App { tcref: EntityRef, tinst: Vec<TType>, nullness: NullnessInfo }
+    Anon { anon_info: u32, tys: Vec<TType> }
+    Tuple { is_struct: bool, tys: Vec<TType> }
+    Fun { domain: Box<TType>, range: Box<TType>, nullness: NullnessInfo }
+    Ucase { ucref: UnionCaseRef, tinst: Vec<TType> }
+    Var { typar: u32, nullness: NullnessInfo }
+    Measure { measure: Measure }
+}
+
+pub struct CompiledTypeReprPlaceholder {}
+
+pub enum AttribExpr {
+    AttribExpr { source: Expr, evaluated: Expr }
+}
+
+pub struct AttribNamedArg {
+    pub name: str
+    pub ty: TType
+    pub is_field: bool
+    pub value: AttribExpr
+}
+
+pub enum AttribKind {
+    IlAttrib { method: il.ILMethodRef }
+    FsAttrib { vref: ValRef }
+}
+
+pub enum Attrib {
+    Attrib {
+        tycon_ref: EntityRef
+        kind: AttribKind
+        unnamed_args: Vec<AttribExpr>
+        prop_val: Vec<AttribNamedArg>
+        applied_to_getter_or_setter: bool
+        range: PRange
+    }
+}
+
+pub enum Const {
+    Bool { value: bool }
+    SByte { value: i8 }
+    Byte { value: u8 }
+    Int16 { value: i16 }
+    UInt16 { value: u16 }
+    Int32 { value: i32 }
+    UInt32 { value: u32 }
+    Int64 { value: i64 }
+    UInt64 { value: u64 }
+    IntPtr { value: i64 }
+    UIntPtr { value: u64 }
+    Single { bits: u32 }
+    Double { bits: u64 }
+    Char { value: u16 }
+    String { value: str }
+    Decimal { bits: Vec<i32> }
+    Unit
+    Zero
+}
+
+pub enum ValUseFlag {
+    NormalValUse
+    CtorValUsedAsSuperInit
+    CtorValUsedAsSelfInit
+    PossibleConstrainedCall { ty: TType }
+    VSlotDirectCall
+}
+
+@derive(Copy, Eq)
+pub enum SequentialOpKind { NormalSeq, ThenDoSeq }
+
+@derive(Copy, Eq)
+pub enum DebugPointAtBinding { NoneAtSticky }
+
+pub enum RecordConstructionInfo { RecdExpr, RecdExprIsObjInit }
+
+@derive(Copy, Eq)
+pub enum ForLoopStyle { FSharpForLoopUp, CSharpForLoopUp, FSharpForLoopDown }
+
+pub enum LValueOperation {
+    LAddrOf { readonly: bool }
+    LByrefGet
+    LSet
+    LByrefSet
+}
+
+pub enum SpecialWhileLoopMarker { NoSpecialWhileLoopMarker, WhileLoopForCompiledForEachExprMarker }
+
+pub enum DecisionTreeTest {
+    UnionCase { ucref: UnionCaseRef, tinst: Vec<TType> }
+    ArrayLength { length: i32, ty: TType }
+    Const { value: Const }
+    IsNull
+    IsInst { source: TType, target: TType }
+}
+
+pub struct DecisionTreeCase {
+    pub discriminator: DecisionTreeTest
+    pub case_tree: DecisionTree
+}
+
+pub enum DecisionTree {
+    Switch { input: Expr, cases: Vec<DecisionTreeCase>, default_opt: Option<Box<DecisionTree>>, range: PRange }
+    Success { results: Vec<Expr>, target_num: i32 }
+    Bind { binding: Binding, body: Box<DecisionTree> }
+}
+
+pub struct Binding {
+    pub var: u32
+    pub expr: Expr
+    pub debug_point: DebugPointAtBinding
+}
+
+pub struct DecisionTreeTarget {
+    pub bound_vals: Vec<u32>
+    pub target_expr: Expr
+}
+
+pub enum StaticOptimization {
+    TTyconEqualsTycon { ty1: TType, ty2: TType }
+    TTyconIsStruct { ty: TType }
+}
+
+pub struct SlotParam {
+    pub param_name: Option<str>
+    pub param_type: TType
+    pub is_in: bool
+    pub is_out: bool
+    pub is_optional: bool
+    pub attributes: Vec<Attrib>
+}
+
+pub struct SlotSig {
+    pub method_name: str
+    pub declaring_type: TType
+    pub class_typars: Vec<u32>
+    pub method_typars: Vec<u32>
+    pub formal_params: Vec<Vec<SlotParam>>
+    pub formal_return: Option<TType>
+}
+
+pub struct ObjExprMethod {
+    pub slot_sig: SlotSig
+    pub attribs: Vec<Attrib>
+    pub meth_typars: Vec<u32>
+    pub method_params: Vec<Vec<u32>>
+    pub method_body: Expr
+}
+
+pub struct ILBasicTypeValue { pub ty: PickleBasicType }
+
+@derive(Copy, Eq)
+pub enum PickleBasicType {
+    DT_R
+    DT_I1
+    DT_U1
+    DT_I2
+    DT_U2
+    DT_I4
+    DT_U4
+    DT_I8
+    DT_U8
+    DT_R4
+    DT_R8
+    DT_I
+    DT_U
+    DT_REF
+}
+
+@derive(Copy, Eq)
+pub enum PickleVolatility { Volatile, Nonvolatile }
+
+@derive(Copy, Eq)
+pub enum PickleReadonly { ReadonlyAddress, NormalAddress }
+
+pub enum PickleILInstr {
+    Add
+    AddOvf
+    AddOvfUn
+    And
+    Div
+    DivUn
+    Ceq
+    Cgt
+    CgtUn
+    Clt
+    CltUn
+    Mul
+    MulOvf
+    MulOvfUn
+    Rem
+    RemUn
+    Shl
+    Shr
+    ShrUn
+    Sub
+    SubOvf
+    SubOvfUn
+    Xor
+    Or
+    Neg
+    Not
+    Ldnull
+    Ckfinite
+    Nop
+    Localloc
+    Throw
+    Ldlen
+    Rethrow
+    Initblk
+    Cpblk
+    Ldarg { value: u16 }
+    Call { spec: il.ILMethodSpec }
+    Callvirt { spec: il.ILMethodSpec }
+    Ldvirtftn { spec: il.ILMethodSpec }
+    Conv { ty: PickleBasicType }
+    ConvOvf { ty: PickleBasicType }
+    ConvOvfUn { ty: PickleBasicType }
+    Ldfld { volatility: PickleVolatility, spec: il.ILFieldSpec }
+    Ldflda { spec: il.ILFieldSpec }
+    Ldsfld { volatility: PickleVolatility, spec: il.ILFieldSpec }
+    Ldsflda { spec: il.ILFieldSpec }
+    Stfld { volatility: PickleVolatility, spec: il.ILFieldSpec }
+    Stsfld { volatility: PickleVolatility, spec: il.ILFieldSpec }
+    Ldtoken { ty: il.ILType }
+    Ldstr { value: str }
+    Box { ty: il.ILType }
+    Unbox { ty: il.ILType }
+    UnboxAny { ty: il.ILType }
+    Newarr { shape: il.ILArrayShape, ty: il.ILType }
+    StelemAny { shape: il.ILArrayShape, ty: il.ILType }
+    LdelemAny { shape: il.ILArrayShape, ty: il.ILType }
+    Ldelema { readonly: PickleReadonly, shape: il.ILArrayShape, ty: il.ILType }
+    Castclass { ty: il.ILType }
+    Isinst { ty: il.ILType }
+    Ldobj { ty: il.ILType }
+    Stobj { ty: il.ILType }
+    Sizeof { ty: il.ILType }
+    LdlenMulti { n: i32, m: i32 }
+    Ilzero { ty: il.ILType }
+    Initobj { ty: il.ILType }
+    Cpobj { ty: il.ILType }
+}
+
+pub enum TOp {
+    UnionCase { ucref: UnionCaseRef }
+    ExnConstr { tcref: EntityRef }
+    Tuple { is_struct: bool }
+    Recd { is_obj_init: bool, tcref: EntityRef }
+    ValFieldSet { rfref: RecdFieldRef }
+    ValFieldGet { rfref: RecdFieldRef }
+    UnionCaseTagGet { tcref: EntityRef }
+    UnionCaseFieldGet { ucref: UnionCaseRef, index: i32 }
+    UnionCaseFieldSet { ucref: UnionCaseRef, index: i32 }
+    ExnFieldGet { tcref: EntityRef, index: i32 }
+    ExnFieldSet { tcref: EntityRef, index: i32 }
+    TupleFieldGet { is_struct: bool, index: i32 }
+    ILAsm { instrs: Vec<PickleILInstr>, ret_types: Vec<TType> }
+    RefAddrGet
+    UnionCaseProof { ucref: UnionCaseRef }
+    Coerce
+    TraitCall { info: TraitConstraintInfo }
+    LValueOp { op: LValueOperation, vref: ValRef }
+    ILCall {
+        is_virtual: bool
+        is_protected: bool
+        is_struct: bool
+        is_ctor: bool
+        val_use_flag: ValUseFlag
+        is_property: bool
+        no_tail_call: bool
+        il_meth_ref: il.ILMethodRef
+        encl_type_inst: Vec<TType>
+        meth_inst: Vec<TType>
+        ret_types: Vec<TType>
+    }
+    Array
+    While
+    IntegerForLoop { style: ForLoopStyle }
+    Bytes { bytes: Vec<u8> }
+    TryWith
+    TryFinally
+    ValFieldGetAddr { rfref: RecdFieldRef }
+    UInt16s { values: Vec<u16> }
+    Reraise
+    UnionCaseFieldGetAddr { ucref: UnionCaseRef, index: i32 }
+    AnonRecd { anon_info: u32 }
+    AnonRecdGet { anon_info: u32, index: i32 }
+}
+
+pub enum Expr {
+    Const { value: Const, ty: TType }
+    Val { val_ref: ValRef, flags: ValUseFlag }
+    Op { op: TOp, type_args: Vec<TType>, args: Vec<Expr> }
+    Sequential { e1: Expr, e2: Expr, kind: SequentialOpKind }
+    Lambda { ctor_this: Option<u32>, base_val: Option<u32>, val_params: Vec<u32>, body: Expr, ty: TType }
+    TyLambda { type_params: Vec<u32>, body: Expr, ty: TType }
+    App { func: Expr, formal_type: TType, type_args: Vec<TType>, args: Vec<Expr> }
+    LetRec { bindings: Vec<Binding>, body: Expr }
+    Let { binding: Binding, body: Expr }
+    Match { decision: DecisionTree, targets: Vec<DecisionTreeTarget>, ty: TType }
+    Obj { ty: TType, base_val: Option<u32>, ctor_call: Expr, overrides: Vec<ObjExprMethod>, interfaces: Vec<(TType, Vec<ObjExprMethod>)> }
+    StaticOptimization { constraints: Vec<StaticOptimization>, expr: Expr, alt_expr: Expr }
+    TyChoose { type_params: Vec<u32>, body: Expr }
+    Quote { expr: Expr, ty: TType }
+    WitnessArg { trait_info: TraitConstraintInfo }
+}
+
+pub enum ExceptionInfo {
+    TExnAbbrevRepr { entity: EntityRef }
+    TExnAsmRepr { typeref: il.ILTypeRef }
+    TExnFresh { fields: Vec<RecdField> }
+    TExnNone
+}
+
+pub enum TyconRepresentation {
+    NoRepr
+    FSharp {
+        kind: FSharpTyconKind
+        cases: Vec<UnionCase>
+        vslots: Vec<ValRef>
+        rfields: Vec<RecdField>
+    }
+    AsmRepr { il_type: il.ILType }
+    MeasureableRepr { ty: TType }
+    IlObjectRepr { il_type: il.ILType }
+}
+
+pub enum FSharpTyconKind {
+    Record
+    Union
+    Class
+    Interface
+    Struct
+    Delegate { slot_sig: SlotSig }
+    Enum
+}
+
+pub struct UnionCase {
+    pub fields: Vec<RecdField>
+    pub return_type: TType
+    pub id: PIdent
+    pub attribs: Vec<Attrib>
+    pub own_xmldoc: PXmlDoc
+    pub xmldocsig: str
+    pub accessibility: Vec<CompilationPath>
+}
+
+pub struct RecdField {
+    pub mutable_: bool
+    pub volatile: bool
+    pub ty: TType
+    pub static_: bool
+    pub secret: bool
+    pub const_: Option<Const>
+    pub id: PIdent
+    pub pattribs: Vec<Attrib>
+    pub fattribs: Vec<Attrib>
+    pub xmldocsig: str
+    pub access: Vec<CompilationPath>
+    pub xmldoc: PXmlDoc
+}
+
+@derive(Copy, Eq)
+pub enum SyntaxAccess { Public, Internal, Private, Unknown }
+
+pub struct CompilationPath {
+    pub scope: il.ILScopeRef
+    pub access: Vec<(str, ModuleOrNamespaceKind)>
+}
+
+@derive(Copy, Eq)
+pub enum ModuleOrNamespaceKind {
+    FSharpModuleWithSuffix
+    ModuleOrType
+    Namespace
+}
+
+pub struct TyconAugmentation {
+    pub compare: Option<(ValRef, ValRef)>
+    pub compare_withc: Option<ValRef>
+    pub hash_and_equals_withc: Option<(ValRef, ValRef, ValRef)>
+    pub equals: Option<(ValRef, ValRef)>
+    pub adhoc: Vec<(str, ValRef)>
+    pub interfaces: Vec<(TType, bool)>
+    pub super: Option<TType>
+    pub is_abstract: bool
+}
+
+pub struct TyparData {
+    pub id: PIdent
+    pub attribs: Vec<Attrib>
+    pub flags: u32
+    pub constraints: Vec<TyparConstraint>
+    pub xmldoc: PXmlDoc
+    pub stamp: i64
+    pub is_contravariant: bool
+    pub solution: Option<TType>
+}
+
+pub struct ModuleOrNamespaceType {
+    pub kind: ModuleOrNamespaceKind
+    pub vals: Vec<u32>
+    pub entities: Vec<u32>
+}
+
+pub struct EntityData {
+    pub typars: Vec<u32>
+    pub logical_name: str
+    pub compiled_name: Option<str>
+    pub range: PRange
+    pub accessibility: Vec<CompilationPath>
+    pub repr_accessibility: Vec<CompilationPath>
+    pub attribs: Vec<Attrib>
+    pub tycon_repr: TyconRepresentation
+    pub type_abbrev: Option<TType>
+    pub tcaug: TyconAugmentation
+    pub kind: TyparKind
+    pub flags: u64
+    pub cpath: Option<CompilationPath>
+    pub modul_type: ModuleOrNamespaceType
+    pub exn_info: ExceptionInfo
+    pub xmldoc: PXmlDoc
+    pub stamp: i64
+    /// Optional IL definition for imported .NET metadata entities (not pickled).
+    pub il_def: Option<il.ILTypeDef>
+}
+
+pub struct AnonInfoData {
+    pub assembly: str
+    pub is_struct: bool
+    pub names: Vec<PIdent>
+    pub stamp: i64
+}
+
+pub struct ValMemberInfo {
+    pub apparent_enclosing_entity: EntityRef
+    pub member_flags: SynMemberFlags
+    pub implemented_slot_sigs: Vec<SlotSig>
+    pub is_implemented: bool
+}
+
+pub struct ArgReprInfo {
+    pub attribs: Vec<Attrib>
+    pub name: Option<PIdent>
+}
+
+pub struct TyparReprInfo {
+    pub ident: PIdent
+    pub kind: TyparKind
+}
+
+pub struct ValReprInfo {
+    pub typars: Vec<TyparReprInfo>
+    pub args: Vec<Vec<ArgReprInfo>>
+    pub result: ArgReprInfo
+}
+
+pub struct ValData {
+    pub logical_name: str
+    pub compiled_name: Option<str>
+    pub range: PRange
+    pub other_range: Option<(PRange, bool)>
+    pub ty: TType
+    pub flags: u64
+    pub member_info: Option<ValMemberInfo>
+    pub attribs: Vec<Attrib>
+    pub val_repr_info: Option<ValReprInfo>
+    pub xmldocsig: str
+    pub access: Vec<CompilationPath>
+    pub declaring_entity: ParentRef
+    pub const_: Option<Const>
+    pub xmldoc: PXmlDoc
+    pub stamp: i64
+}
+
+/// Optimization data.
+pub enum ExprValueInfo {
+    ConstValue { value: Const, ty: TType }
+    UnknownValue
+    ValValue { vref: ValRef, value: Box<ExprValueInfo> }
+    TupleValue { values: Vec<ExprValueInfo> }
+    UnionCaseValue { ucref: UnionCaseRef, values: Vec<ExprValueInfo> }
+    CurriedLambdaValue { arity: i32, size: i32, expr: Expr, ty: TType }
+    ConstExprValue { size: i32, expr: Expr }
+    RecdValue { tcref: EntityRef, values: Vec<ExprValueInfo> }
+}
+
+pub struct ValInfo {
+    pub expr_info: ExprValueInfo
+    pub makes_no_critical_tailcalls: bool
+}
+
+pub struct ModuleInfo {
+    pub val_infos: Vec<(ValRef, ValInfo)>
+    pub module_infos: Vec<(str, ModuleInfo)>
+}
+
+pub struct LazyModuleInfo {
+    pub value: ModuleInfo
+    pub header: Vec<i32>
+}
+
+pub struct PickledCcuInfo {
+    pub mspec_id: u32
+    pub mspec: EntityData
+    pub compile_time_working_dir: str
+    pub uses_quotations: bool
+}
+
+pub struct PickleModel {
+    pub entities: Vec<Option<EntityData>>
+    pub typars: Vec<Option<TyparData>>
+    pub vals: Vec<Option<ValData>>
+    pub anon_infos: Vec<Option<AnonInfoData>>
+    pub next_stamp: i64
+}
+
+pub fn PickleModel.new(ntc: u32, ntp: u32, nv: u32, na: u32) -> PickleModel {
+    PickleModel {
+        entities: Vec.filled<Option<EntityData>>(ntc.to_u64(), .None)
+        typars: Vec.filled<Option<TyparData>>(ntp.to_u64(), .None)
+        vals: Vec.filled<Option<ValData>>(nv.to_u64(), .None)
+        anon_infos: Vec.filled<Option<AnonInfoData>>(na.to_u64(), .None)
+        next_stamp: 0
+    }
+}
+
+pub fn PickleModel.new_stamp(mut m: PickleModel) -> i64 {
+    let s = m.next_stamp
+    m.next_stamp += 1
+    s
+}
+
+pub fn PickleModel.set_entity(mut m: PickleModel, idx: u32, move e: EntityData) {
+    if idx.to_u64() >= m.entities.len() {
+        while m.entities.len() <= idx.to_u64() { m.entities.push(.None) }
+    }
+    m.entities[idx.to_u64()] = .Some(e)
+}
+
+pub fn PickleModel.set_typar(mut m: PickleModel, idx: u32, move t: TyparData) {
+    if idx.to_u64() >= m.typars.len() {
+        while m.typars.len() <= idx.to_u64() { m.typars.push(.None) }
+    }
+    m.typars[idx.to_u64()] = .Some(t)
+}
+
+pub fn PickleModel.set_val(mut m: PickleModel, idx: u32, move v: ValData) {
+    if idx.to_u64() >= m.vals.len() {
+        while m.vals.len() <= idx.to_u64() { m.vals.push(.None) }
+    }
+    m.vals[idx.to_u64()] = .Some(v)
+}
+
+pub fn PickleModel.set_anon(mut m: PickleModel, idx: u32, move a: AnonInfoData) {
+    if idx.to_u64() >= m.anon_infos.len() {
+        while m.anon_infos.len() <= idx.to_u64() { m.anon_infos.push(.None) }
+    }
+    m.anon_infos[idx.to_u64()] = .Some(a)
+}
+
+pub fn PickleModel.entity(m: PickleModel, id: u32) -> EntityData {
+    match m.entities.get_view(id.to_u64()) {
+        .Some(.Some(e)) => e.clone()
+        _ => default_entity()
+    }
+}
+
+pub fn PickleModel.val_(m: PickleModel, id: u32) -> ValData {
+    match m.vals.get_view(id.to_u64()) {
+        .Some(.Some(v)) => v.clone()
+        _ => default_val()
+    }
+}
+
+pub fn PickleModel.typar(m: PickleModel, id: u32) -> TyparData {
+    match m.typars.get_view(id.to_u64()) {
+        .Some(.Some(t)) => t.clone()
+        _ => default_typar()
+    }
+}
+
+pub fn PickleModel.anon(m: PickleModel, id: u32) -> AnonInfoData {
+    match m.anon_infos.get_view(id.to_u64()) {
+        .Some(.Some(a)) => a.clone()
+        _ => AnonInfoData { assembly: "".clone(), is_struct: false, names: Vec.new<PIdent>(), stamp: 0 }
+    }
+}
+
+pub fn default_entity() -> EntityData {
+    EntityData {
+        typars: Vec.new<u32>()
+        logical_name: ""
+        compiled_name: .None
+        range: PRange.dummy()
+        accessibility: Vec.new<CompilationPath>()
+        repr_accessibility: Vec.new<CompilationPath>()
+        attribs: Vec.new<Attrib>()
+        tycon_repr: .NoRepr
+        type_abbrev: .None
+        tcaug: TyconAugmentation {
+            compare: .None
+            compare_withc: .None
+            hash_and_equals_withc: .None
+            equals: .None
+            adhoc: Vec.new<(str, ValRef)>()
+            interfaces: Vec.new<(TType, bool)>()
+            super: .None
+            is_abstract: false
+        }
+        kind: .Type
+        flags: 0u64
+        cpath: .None
+        modul_type: ModuleOrNamespaceType {
+            kind: .FSharpModuleWithSuffix
+            vals: Vec.new<u32>()
+            entities: Vec.new<u32>()
+        }
+        exn_info: .TExnNone
+        xmldoc: PXmlDoc.empty()
+        stamp: 0
+        il_def: .None
+    }
+}
+
+pub fn default_typar() -> TyparData {
+    TyparData {
+        id: PIdent { text: "", range: PRange.dummy() }
+        attribs: Vec.new<Attrib>()
+        flags: 0u32
+        constraints: Vec.new<TyparConstraint>()
+        xmldoc: PXmlDoc.empty()
+        stamp: 0
+        is_contravariant: false
+        solution: Option.None
+    }
+}
+
+pub fn default_val() -> ValData {
+    ValData {
+        logical_name: ""
+        compiled_name: .None
+        range: PRange.dummy()
+        other_range: .None
+        ty: .Tuple { is_struct: false, tys: Vec.new<TType>() }
+        flags: 0u64
+        member_info: .None
+        attribs: Vec.new<Attrib>()
+        val_repr_info: .None
+        xmldocsig: ""
+        access: Vec.new<CompilationPath>()
+        declaring_entity: .ParentNone
+        const_: .None
+        xmldoc: PXmlDoc.empty()
+        stamp: 0
+    }
+}
+
+pub fn EntityRef.fields(e: EntityRef) -> (bool, u32, str, Vec<str>) {
+    match e {
+        .Local { id } => (true, id, "".clone(), Vec.new<str>())
+        .NonLocal { nlr } => (false, 0u32, nlr.assembly.clone(), nlr.path.clone())
+    }
+}
+
+pub fn EntityRef.assembly_name(e: EntityRef) -> str {
+    match e {
+        .Local { .. } => ""
+        .NonLocal { nlr } => nlr.assembly.clone()
+    }
+}
+
+pub fn EntityRef.logical_name_in(m: PickleModel, e: EntityRef) -> str {
+    match e {
+        .Local { id } => m.entity(id).logical_name.clone()
+        .NonLocal { nlr } => {
+            if nlr.path.len() == 0 { "" } else { nlr.path[nlr.path.len() - 1u64].clone() }
+        }
+    }
+}
+
+pub fn EntityRef.eq(m: PickleModel, a: EntityRef, b: EntityRef) -> bool {
+    match (a, b) {
+        (.Local { id: ai }, .Local { id: bi }) => ai == bi
+        (.NonLocal { nlr: an }, .NonLocal { nlr: bn }) => {
+            an.assembly == bn.assembly && str_vec_eq(an.path, bn.path)
+        }
+        _ => false
+    }
+}
+
+pub fn str_vec_eq(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    let i = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn ValRef.is_local(v: ValRef) -> bool {
+    match v {
+        .Local { .. } => true
+        .NonLocal { .. } => false
+    }
+}
+
+pub fn EntityData.full_path(e: EntityData) -> Vec<str> {
+    let out = Vec.new<str>()
+    match e.cpath {
+        .Some(cp) => {
+            for p in cp.access {
+                out.push(p.0.clone())
+            }
+        }
+        .None => ()
+    }
+    out.push(e.logical_name.clone())
+    out
+}

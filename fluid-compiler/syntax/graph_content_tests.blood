@@ -1,0 +1,357 @@
+/// Tests for GraphChecking AST content extraction and ExposedNames.
+namespace syntax.graph
+
+priv fn gct_parse_source(src: str, file_name: str) -> syntax.ParsedInput {
+    let opts = syntax.ParseOptions.new(file_name)
+    let out = syntax.parse_input(src, opts)
+    assert out.diagnostics.len() == 0u64
+    match out.input {
+        .Some(inp) => inp
+        .None => {
+            assert false
+            gct_parse_source("module Fallback\n", "Fallback.fs")
+        }
+    }
+}
+
+priv fn gct_file(src: str, file_name: str, idx: u32) -> FileInProject {
+    FileInProject {
+        idx
+        file_name: file_name.clone()
+        parsed_input: gct_parse_source(src, file_name)
+    }
+}
+
+priv fn gct_content(src: str, file_name: str, idx: u32) -> Vec<FileContentEntry> {
+    mk_file_content(gct_file(src, file_name, idx))
+}
+
+priv fn gct_tag(entry: FileContentEntry) -> str {
+    match entry {
+        FileContentEntry.TopLevelNamespace { .. } => "TopLevelNamespace".clone()
+        FileContentEntry.OpenStatement { .. } => "OpenStatement".clone()
+        FileContentEntry.PrefixedIdentifier { .. } => "PrefixedIdentifier".clone()
+        FileContentEntry.NestedModule { .. } => "NestedModule".clone()
+        FileContentEntry.ModuleName { .. } => "ModuleName".clone()
+        FileContentEntry.TypeDeclaration { .. } => "TypeDeclaration".clone()
+    }
+}
+
+priv fn gct_path_text(path: Vec<str>) -> str {
+    std.text.join(path.clone(), ".")
+}
+
+priv fn gct_assert_path(actual: Vec<str>, expected: Vec<str>) {
+    assert actual.len() == expected.len()
+    for i in 0u64..actual.len() {
+        assert actual[i] == expected[i]
+    }
+}
+
+priv fn gct_assert_names(actual: Vec<str>, expected: Vec<str>) {
+    assert actual.len() == expected.len()
+    for i in 0u64..actual.len() {
+        assert actual[i] == expected[i]
+    }
+}
+
+priv fn gct_has_tag(entries: Vec<FileContentEntry>, tag: str) -> bool {
+    for e in entries {
+        if gct_tag(e) == tag {
+            return true
+        }
+    }
+    false
+}
+
+priv fn gct_open_path(entry: FileContentEntry) -> Option<Vec<str>> {
+    match entry {
+        FileContentEntry.OpenStatement { path } => .Some(path.clone())
+        _ => .None
+    }
+}
+
+priv fn gct_prefixed_path(entry: FileContentEntry) -> Option<Vec<str>> {
+    match entry {
+        FileContentEntry.PrefixedIdentifier { path } => .Some(path.clone())
+        _ => .None
+    }
+}
+
+priv fn gct_module_name(entry: FileContentEntry) -> Option<str> {
+    match entry {
+        FileContentEntry.ModuleName { name } => .Some(name.clone())
+        _ => .None
+    }
+}
+
+priv fn gct_nested_name(entry: FileContentEntry) -> Option<str> {
+    match entry {
+        FileContentEntry.NestedModule { name, .. } => .Some(name.clone())
+        _ => .None
+    }
+}
+
+test "mk_file_content named module open and prefixed identifier" {
+    let source = "module X.Y.Z\n\nopen A.B.C\n\nlet fn (a: A.B.CType) = ()\n"
+    let entries = gct_content(source, "Test.fs", 0u32)
+    assert entries.len() == 1u64
+    match entries[0u64].clone() {
+        FileContentEntry.TopLevelNamespace { path, content } => {
+            // Named modules keep their full identifier path for graph_trie module nodes.
+            gct_assert_path(path, ["X", "Y", "Z"])
+            // First entry is the synthetic module/type-exposure marker.
+            assert gct_tag(content[0u64].clone()) == "TypeDeclaration"
+            assert gct_tag(content[1u64].clone()) == "OpenStatement"
+            match gct_open_path(content[1u64].clone()) {
+                .Some(p) => gct_assert_path(p, ["A", "B", "C"])
+                .None => assert false
+            }
+            assert gct_tag(content[2u64].clone()) == "PrefixedIdentifier"
+            match gct_prefixed_path(content[2u64].clone()) {
+                .Some(p) => gct_assert_path(p, ["A", "B"])
+                .None => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "mk_file_content namespace nested module and type abbreviation" {
+    let source = "namespace X.Y\n\nopen A.B.C\n\nmodule Z =\n    type A = A.B.C\n"
+    let entries = gct_content(source, "Test.fs", 0u32)
+    assert entries.len() == 1u64
+    match entries[0u64].clone() {
+        FileContentEntry.TopLevelNamespace { path, content } => {
+            gct_assert_path(path, ["X", "Y"])
+            assert content.len() == 2u64
+            assert gct_tag(content[0u64].clone()) == "OpenStatement"
+            assert gct_tag(content[1u64].clone()) == "NestedModule"
+            match gct_nested_name(content[1u64].clone()) {
+                .Some(n) => assert n == "Z"
+                .None => assert false
+            }
+            match content[1u64].clone() {
+                FileContentEntry.NestedModule { nested_content, .. } => {
+                    assert nested_content.len() == 1u64
+                    assert gct_tag(nested_content[0u64].clone()) == "PrefixedIdentifier"
+                    match gct_prefixed_path(nested_content[0u64].clone()) {
+                        .Some(p) => gct_assert_path(p, ["A", "B"])
+                        .None => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "mk_file_content signature and implementation files" {
+    let sig_source = "module X.Y\n\nopen A.B.C\n\ntype T =\n    | A\n    | B of int\n\nval f : A.B.CType -> int\n"
+    let sig_entries = gct_content(sig_source, "Test.fsi", 0u32)
+    assert sig_entries.len() == 1u64
+    match sig_entries[0u64].clone() {
+        FileContentEntry.TopLevelNamespace { path, content } => {
+            // Sig NamedModule paths are also full paths in this port.
+            gct_assert_path(path, ["X", "Y"])
+            // Marker for type T, open statement, val type A.B.
+            assert gct_has_tag(content.clone(), "TypeDeclaration")
+            assert gct_has_tag(content.clone(), "OpenStatement")
+            assert gct_has_tag(content.clone(), "PrefixedIdentifier")
+            let has_ab = false
+            for e in content.clone() {
+                match gct_prefixed_path(e) {
+                    .Some(p) => {
+                        if gct_path_text(p) == "A.B" { has_ab = true }
+                    }
+                    .None => ()
+                }
+            }
+            assert has_ab
+        }
+        _ => assert false
+    }
+
+    let impl_source = "namespace N\n\ntype Abbrev = A.B.C\n\ntype Rec = { x: D.E.T; y: int }\n"
+    let impl_entries = gct_content(impl_source, "Test.fs", 0u32)
+    match impl_entries[0u64].clone() {
+        FileContentEntry.TopLevelNamespace { path, content } => {
+            gct_assert_path(path, ["N"])
+            let has_ab = false
+            let has_de = false
+            let type_decls = 0u64
+            for e in content.clone() {
+                if gct_tag(e.clone()) == "TypeDeclaration" { type_decls += 1u64 }
+                match gct_prefixed_path(e) {
+                    .Some(p) => {
+                        let text = gct_path_text(p)
+                        if text == "A.B" { has_ab = true }
+                        if text == "D.E" { has_de = true }
+                    }
+                    .None => ()
+                }
+            }
+            assert has_ab
+            assert has_de
+            assert type_decls == 2u64
+        }
+        _ => assert false
+    }
+}
+
+test "mk_file_content type marker enables namespace exposure in trie" {
+    let source = "namespace Demo\n\ntype Thing = { X: int }\n"
+    let entries = gct_content(source, "Test.fs", 0u32)
+    match entries[0u64].clone() {
+        FileContentEntry.TopLevelNamespace { content, .. } => {
+            match content[0u64].clone() {
+                FileContentEntry.TypeDeclaration { name } => assert name == "Thing"
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "graph content end to end dependency resolution sorted" {
+    let fa = gct_file("namespace LibA\n\ntype ThingA = int\n", "A.fs", 0u32)
+    let fb = gct_file("namespace LibB\n\ntype ThingB = int\n", "B.fs", 1u32)
+    let fc = gct_file(
+        "namespace User\n\nopen LibB\nopen LibA\n\ntype ThingC = int\n",
+        "C.fs",
+        2u32,
+    )
+    let fd = gct_file("namespace Independent\n\ntype ThingD = int\n", "D.fs", 3u32)
+
+    let ca = FileContent { file_name: "A.fs".clone(), idx: 0u32, content: mk_file_content(fa) }
+    let cb = FileContent { file_name: "B.fs".clone(), idx: 1u32, content: mk_file_content(fb) }
+    let cc = FileContent { file_name: "C.fs".clone(), idx: 2u32, content: mk_file_content(fc.clone()) }
+    let cd = FileContent { file_name: "D.fs".clone(), idx: 3u32, content: mk_file_content(fd) }
+
+    let files = Vec.with_capacity<FileContent>(4u64)
+    files.push(cd.clone())
+    files.push(cc.clone())
+    files.push(cb.clone())
+    files.push(ca.clone())
+    let trie = mk_trie_for_file_content(files)
+
+    let deps_c = get_dependent_files(trie.clone(), cc)
+    assert deps_c.len() == 2u64
+    assert deps_c[0u64] == 0u32
+    assert deps_c[1u64] == 1u32
+    assert get_dependent_files(trie.clone(), cd).len() == 0u64
+    assert get_dependent_files(trie, ca).len() == 0u64
+}
+
+test "graph content end to end module file dependency" {
+    let f0 = gct_file("module M\n\ntype T = int\n", "M.fs", 0u32)
+    let f1 = gct_file("module N\n\nopen M\n\nlet x = 1\n", "N.fs", 1u32)
+    let c0 = FileContent { file_name: "M.fs".clone(), idx: 0u32, content: mk_file_content(f0) }
+    let c1 = FileContent { file_name: "N.fs".clone(), idx: 1u32, content: mk_file_content(f1.clone()) }
+
+    let files = Vec.with_capacity<FileContent>(2u64)
+    files.push(c1.clone())
+    files.push(c0)
+    let trie = mk_trie_for_file_content(files)
+    let deps = get_dependent_files(trie, c1)
+    assert deps.len() == 1u64
+    assert deps[0u64] == 0u32
+}
+
+test "try_get_exposed_names known type names attributes and generic arity" {
+    let source = "namespace N\n\ntype HelperAttribute = int\n\ntype Foo<'T> = { v: 'T }\n"
+    let input = gct_parse_source(source, "Exposed.fs")
+    match try_get_exposed_names(input) {
+        .Some(names) => {
+            gct_assert_names(names, [
+                "Foo",
+                "Foo`1",
+                "Helper",
+                "HelperAttribute",
+                "v",
+            ])
+        }
+        .None => assert false
+    }
+}
+
+test "try_get_exposed_names known signature file" {
+    let input = gct_parse_source("namespace N\n\ntype T = int\n", "Exposed.fsi")
+    match try_get_exposed_names(input) {
+        .Some(names) => gct_assert_names(names, ["T"])
+        .None => assert false
+    }
+}
+
+test "try_get_exposed_names unknown constructs" {
+    // Named modules are treated conservatively by the reference visitor.
+    let named_module = gct_parse_source("module M\n\ntype T = int\n", "Mod.fs")
+    match try_get_exposed_names(named_module) {
+        .None => assert true
+        .Some(_) => assert false
+    }
+
+    // Compiler namespaces are marked unknown.
+    let sys_ns = gct_parse_source("namespace System.N\n\ntype T = int\n", "Sys.fs")
+    match try_get_exposed_names(sys_ns) {
+        .None => assert true
+        .Some(_) => assert false
+    }
+
+    // Signature value declarations fall outside the known-name subset.
+    let sig_val = gct_parse_source("namespace N\n\nval f : int -> int\n", "Val.fsi")
+    match try_get_exposed_names(sig_val) {
+        .None => assert true
+        .Some(_) => assert false
+    }
+
+    // AutoOpen nested modules mark the file as using implicit names.
+    let auto_open = gct_parse_source(
+        "namespace N\n\n[<AutoOpen>]\nmodule M =\n    type T = int\n",
+        "Auto.fs",
+    )
+    match try_get_exposed_names(auto_open) {
+        .None => assert true
+        .Some(_) => assert false
+    }
+
+    // Operator-like names are implicitly used and make the result unknown.
+    let op_name = gct_parse_source("namespace N\n\ntype op_Addition = int\n", "Op.fs")
+    match try_get_exposed_names(op_name) {
+        .None => assert true
+        .Some(_) => assert false
+    }
+
+    // Non-declared module kinds also mark unknown.
+    let unknown_let = gct_parse_source("module M\n\nlet f x = unknownCall x\n", "Let.fs")
+    match try_get_exposed_names(unknown_let) {
+        .None => assert true
+        .Some(_) => assert false
+    }
+}
+
+test "exposed names include exception union cases and nested module names" {
+    let source = "namespace N\n\nmodule Inner =\n    let x = 1\n\nexception Boom of string\n"
+    let input = gct_parse_source(source, "Exn.fs")
+    match try_get_exposed_names(input) {
+        .Some(names) => gct_assert_names(names, ["Boom", "Inner"])
+        .None => assert false
+    }
+}
+
+test "visit_syn_expr captures nameof module names and prefixed identifiers" {
+    // Use an anonymous script so the expression declaration is emitted directly.
+    let file = gct_file("let _ = nameof Foo\n", "Script.fsx", 0u32)
+    let entries = mk_file_content(file)
+    let has_module_name = false
+    for e in entries {
+        match gct_module_name(e) {
+            .Some(n) => {
+                if n == "Foo" { has_module_name = true }
+            }
+            .None => ()
+        }
+    }
+    assert has_module_name
+}

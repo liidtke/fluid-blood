@@ -1,0 +1,468 @@
+cvew0-9rn1 OK
+cvew0-9rn2 OK
+cvew0-9rn3 OK
+cvew0-9rn4 OK
+cvew0-9rn5d OK
+dfhdu34y734 OK
+ft6we56sgfw OK
+5678w6r78w1 OK
+5678w6r78w2 OK
+5678w6r78w3 OK
+5678w6r78w4 OK
+5678w6r78w5 OK
+5678w6r78w6 OK
+5678w6r78w7 OK
+5678w6r78w8 OK
+5678w6r78w9 OK
+5678w6r78w10 OK
+5678w6r78w11 OK
+5678w6r78w12 OK
+5678w6r78w13 OK
+5678w6r78w14 OK
+5678w6r78w15 OK
+5678w6r78w16 OK
+5678w6r78w17 OK
+5678w6r78w18 OK
+5678w6r78w19 OK
+5678w6r78w20 OK
+5678w6r78w21 OK
+5678w6r78w22 OK
+5678w6r78w23 OK
+5678w6r78w24 OK
+5678w6r78w25 OK
+5678w6r78w26 OK
+5678w6r78w27 OK
+5678w6r78w28 OK
+5678w6r78w29 OK
+5678w6r78w30 OK
+5678w6r78w31 OK
+5678w6r78w32 OK
+5678w6r78w33 OK
+5678w6r78w34 OK
+5678w6r78w35 OK
+5678w6r78w36 OK
+5678w6r78w37 OK
+5678w6r78w38 OK
+5678w6r78w39 OK
+5678w6r78w40 OK
+5678w6r78w41 OK
+5678w6r78w42 OK
+5678w6r78w43 OK
+5678w6r78w44 OK
+5678w6r78w45 OK
+5678w6r78w46 OK
+5678w6r78w47 OK
+5678w6r78w48 OK
+5678w6r78w49 OK
+5678w6r78w50 OK
+5678w6r78w51 OK
+5678w6r78w52 OK
+5678w6r78w53 OK
+5678w6r78w54 OK
+5678w6r78w55 OK
+5678w6r78w56 OK
+5678w6r78w57 OK
+5678w6r78w58 OK
+5678w6r78w59 OK
+5678w6r78w60 OK
+5678w6r78w61 OK
+5678w6r78w62 OK
+5678w6r78w63 OK
+5678w6r78w64 OK
+5678w6r78w65 OK
+5678w6r78w66 OK
+5678w6r78w67 OK
+5678w6r78w68 OK
+5678w6r78w69 OK
+5678w6r78w70 OK
+5678w6r78w71 OK
+5678w6r78w72 OK
+5678w6r78w73 OK
+5678w6r78w74 OK
+5678w6r78w75 OK
+5678w6r78w76 OK
+5678w6r78w77 OK
+5678w6r78w78 OK
+5678w6r78w79 OK
+5678w6r78w80 OK
+5678w6r78w81 OK
+5678w6r78w82 OK
+5678w6r78w83 OK
+5678w6r78w84 OK
+5678w6r78w85 OK
+5678w6r78w86 OK
+5678w6r78w87 OK
+5678w6r78w88 OK
+5678w6r78w89 OK
+5678w6r78w90 OK
+5678w6r78w91 OK
+5678w6r78w92 OK
+5678w6r78w93 OK
+5678w6r78w94 OK
+5678w6r78w95 OK
+5678w6r78w96 OK
+5678w6r78w97 OK
+5678w6r78w98 OK
+5678w6r78w99 OK
+5678w6r78w100 OK
+test1 OK
+test2 - OnCancel OK
+test8 - lock OK
+test9 - no lock OK
+test13 OK
+test14 OK
+test10 - Async.Parallel OK
+test12 - Async.Generate OK
+celkner091 OK
+celkner092 OK
+celkner093 OK
+celkner094 OK
+celkner091 OK
+celkner091 OK
+dfgeyrtwq26: Async.Parallel spawning Parallel 1 OK
+dfgeyrtwq26: Async.Parallel spawning Parallel 2 OK
+dfgeyrtwq26: Async.Parallel spawning Parallel 3 OK
+dfgeyrtwq26: Async.Parallel spawning Parallel 4 OK
+dfgeyrtwq26: Async.Parallel spawning Parallel 5 OK
+dfgeyrtwq26: Async.Parallel spawning Parallel 6 OK
+dfgeyrtwq26: Async.Parallel spawning Parallel 7 OK
+dfgeyrtwq26: Async.Parallel spawning Parallel 8 OK
+dfgeyrtwq26: Async.Parallel spawning Parallel 9 OK
+dfgeyrtwq26: Async.Parallel spawning Parallel 10 OK
+4dyeyuiqyhi3 - async OK
+4dyeyuiqyhi3 - async.Delay OK
+ExceptionInAsyncParallelOrHowToInvokeContinuationTwice OK
+BetterStacks1 OK
+BetterStacks2 OK
+Check that cancellation of 'a1' does not trigger the signalling of 's' (Bug391710) OK
+cew23242g OK
+32o8f43k1 OK
+32o8f43k2 OK
+32o8f43k3 OK
+32o8f43k9 OK
+32o8f43kq OK
+32o8f43kw OK
+32o8f43kr OK
+32o8f43kta OK
+32o8f43ktb OK
+32o8f43ktc OK
+32o8f43ktd OK
+32o8f43kt OK
+32o8f43kt OK
+32o8f43kt OK
+32o8f43kt OK
+32o8f43ky OK
+32o8f43ku OK
+32o8f43ki OK
+32o8f43ko OK
+46sdhksdjf OK
+dshfukeryhu8we OK
+gf6dhasdfmkerio57: StartChild cancellation OK
+32o8f43kaI: Spawn OK
+cvew0-9rn1 OK
+cvew0-9rn2 OK
+cvew0-9rn2-state OK
+cvew0-9rn3 OK
+cvew0-9rn3-state OK
+cvew0-9rn4 OK
+cvew0-9rn5c OK
+cvew0-9rn5c-1 OK
+cvew0-9rn5c-1-state OK
+cvew0-9rn5c-2 OK
+cvew0-9rn5c-2-state OK
+cvew0-9rn5c-3 OK
+cvew0-9rn5c-3-state OK
+cvew0-9rn6 OK
+cvew0-9rn7 OK
+cvew0-9rn8 OK
+cvew0-9rn9 OK
+cvew0-9rnA OK
+32o8f43ka1: No cancellation OK
+32o8f43ka2: Async.Generate, n = 0 OK
+32o8f43ka2: Async.Generate, n = 1 OK
+32o8f43ka2: Async.Generate, n = 2 OK
+32o8f43ka2: Async.Generate, n = 3 OK
+32o8f43ka2: Async.Generate, n = 4 OK
+32o8f43ka2: Async.Generate, n = 5 OK
+32o8f43ka2: Async.Generate, n = 6 OK
+32o8f43ka2: Async.Generate, n = 7 OK
+32o8f43ka2: Async.Generate, n = 8 OK
+32o8f43ka2: Async.Generate, n = 9 OK
+32o8f43ka2: Async.Generate, n = 10 OK
+32o8f43ka2: Async.Generate, n = 11 OK
+32o8f43ka2: Async.Generate, n = 12 OK
+32o8f43ka2: Async.Generate, n = 13 OK
+32o8f43ka2: Async.Generate, n = 14 OK
+32o8f43ka2: Async.Generate, n = 15 OK
+32o8f43ka2: Async.Generate, n = 16 OK
+32o8f43ka2: Async.Generate, n = 17 OK
+32o8f43ka2: Async.Generate, n = 18 OK
+32o8f43ka2: Async.Generate, n = 19 OK
+32o8f43ka2: Async.Generate, n = 20 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 0 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 1 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 2 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 3 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 4 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 5 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 6 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 7 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 8 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 9 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 10 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 11 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 12 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 13 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 14 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 15 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 16 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 17 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 18 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 19 OK
+32o8f43ka3: Async.Generate w/- Sleep, n = 20 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 1 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 2 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 3 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 4 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 5 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 6 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 7 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 8 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 9 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 10 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 11 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 12 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 13 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 14 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 15 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 16 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 17 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 18 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 19 OK
+32o8f43ka4: Async.Generate w/- last failure, n = 20 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 1 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 2 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 3 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 4 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 5 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 6 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 7 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 8 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 9 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 10 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 11 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 12 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 13 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 14 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 15 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 16 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 17 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 18 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 19 OK
+32o8f43ka5: Async.Generate w/- all failure, n = 20 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 1 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 2 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 3 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 4 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 5 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 6 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 7 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 8 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 9 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 10 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 11 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 12 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 13 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 14 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 15 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 16 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 17 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 18 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 19 OK
+32o8f43ka6: Async.Parallel w/- last failure, n = 20 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 1 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 2 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 3 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 4 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 5 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 6 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 7 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 8 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 9 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 10 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 11 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 12 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 13 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 14 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 15 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 16 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 17 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 18 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 19 OK
+32o8f43ka7: Async.Parallel w/- last failure and Sleep, n = 20 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 1 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 2 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 3 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 4 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 5 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 6 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 7 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 8 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 9 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 10 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 11 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 12 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 13 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 14 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 15 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 16 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 17 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 18 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 19 OK
+32o8f43ka8: Async.Parallel w/- last failure and force cancellation, n = 20 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 2 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 3 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 4 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 5 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 6 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 7 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 8 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 9 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 10 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 11 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 12 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 13 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 14 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 15 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 16 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 17 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 18 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 19 OK
+32o8f43ka9: Async.Parallel w/- last failure and cancellation with check that cleanup occurs, n = 20 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 1 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 2 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 3 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 4 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 5 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 6 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 7 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 8 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 9 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 10 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 11 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 12 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 13 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 14 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 15 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 16 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 17 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 18 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 19 OK
+32o8f43kaQ: Async.Parallel w/- all failure, n = 20 OK
+32o8f43kaW: Async.Parallel, n = 0 OK
+32o8f43kaW: Async.Parallel, n = 1 OK
+32o8f43kaW: Async.Parallel, n = 2 OK
+32o8f43kaW: Async.Parallel, n = 3 OK
+32o8f43kaW: Async.Parallel, n = 4 OK
+32o8f43kaW: Async.Parallel, n = 5 OK
+32o8f43kaW: Async.Parallel, n = 6 OK
+32o8f43kaW: Async.Parallel, n = 7 OK
+32o8f43kaW: Async.Parallel, n = 8 OK
+32o8f43kaW: Async.Parallel, n = 9 OK
+32o8f43kaW: Async.Parallel, n = 10 OK
+32o8f43kaW: Async.Parallel, n = 11 OK
+32o8f43kaW: Async.Parallel, n = 12 OK
+32o8f43kaW: Async.Parallel, n = 13 OK
+32o8f43kaW: Async.Parallel, n = 14 OK
+32o8f43kaW: Async.Parallel, n = 15 OK
+32o8f43kaW: Async.Parallel, n = 16 OK
+32o8f43kaW: Async.Parallel, n = 17 OK
+32o8f43kaW: Async.Parallel, n = 18 OK
+32o8f43kaW: Async.Parallel, n = 19 OK
+32o8f43kaW: Async.Parallel, n = 20 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 0 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 1 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 2 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 3 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 4 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 5 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 6 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 7 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 8 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 9 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 10 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 11 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 12 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 13 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 14 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 15 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 16 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 17 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 18 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 19 OK
+32o8f43kaE: Async.Parallel with Sleep, n = 20 OK
+328onic4: Async.Parallel2 OK
+328onic4: Async.Parallel3 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 0 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 1 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 2 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 3 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 4 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 5 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 6 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 7 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 8 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 9 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 10 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 11 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 12 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 13 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 14 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 15 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 16 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 17 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 18 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 19 OK
+32o8f43kaR: Async.Parallel with SwitchToNewThread, n = 20 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 0 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 1 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 2 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 3 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 4 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 5 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 6 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 7 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 8 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 9 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 10 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 11 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 12 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 13 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 14 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 15 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 16 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 17 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 18 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 19 OK
+32o8f43kaT: Async.Parallel with SwitchToThreadPool, n = 20 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 0 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 1 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 2 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 3 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 4 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 5 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 6 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 7 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 8 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 9 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 10 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 11 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 12 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 13 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 14 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 15 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 16 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 17 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 18 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 19 OK
+32o8f43kaY: Async.Parallel with FromContinuations, n = 20 OK

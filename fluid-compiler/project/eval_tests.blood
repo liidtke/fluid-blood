@@ -1,0 +1,244 @@
+namespace project
+
+fn ev_project(src: str) -> ProjectEval fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proj")?
+        std.sys.write_text("/proj/App.fsproj", src)?
+        eval_project("/proj/App.fsproj", EvalOptions.default())
+    }
+}
+
+fn ev_project_in(dir: str, src: str) -> ProjectEval fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(dir.clone())?
+        let path = x_join_path(dir, "App.fsproj")
+        std.sys.write_text(path.clone(), src)?
+        eval_project(path, EvalOptions.default())
+    }
+}
+
+test "eval default SDK properties and implicit items" {
+    let src = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <OutputType>Exe</OutputType>\n    <TargetFramework>net10.0</TargetFramework>\n  </PropertyGroup>\n  <ItemGroup><Compile Include=\"Program.fs\" /></ItemGroup>\n</Project>\n"
+    let r = ev_project(src)?
+    assert r.ok()
+    assert r.path == "/proj/App.fsproj"
+    assert r.dir == "/proj"
+    assert r.name == "App"
+    assert r.property("Configuration") == "Release"
+    assert r.property("Platform") == "AnyCPU"
+    assert r.property("AssemblyName") == "App"
+    assert r.property("RootNamespace") == "App"
+    assert r.property("OutputType") == "Exe"
+    assert r.property("TargetFramework") == "net10.0"
+    assert r.property("TargetFrameworkIdentifier") == ".NETCoreApp"
+    assert r.property("TargetFrameworkVersion") == "v10.0"
+    assert r.property("TargetFrameworkMoniker") == ".NETCoreApp,Version=v10.0"
+    assert r.property("Optimize") == "true"
+    assert r.property("DebugSymbols") == "false"
+    assert r.property("DebugType") == "portable"
+    assert r.property("Tailcalls") == "true"
+    assert r.property("Deterministic") == "true"
+    assert r.property("DefineConstants") == "TRACE;RELEASE"
+    assert r.property("WarningLevel") == "3"
+    assert r.property("TreatWarningsAsErrors") == "false"
+    assert r.property("Nullable") == ""
+    assert r.property("LangVersion") == ""
+    assert r.property("CheckForOverflowUnderflow") == "false"
+    assert r.property("GenerateDocumentationFile") == "false"
+    assert r.property("ProduceReferenceAssembly") == "true"
+    assert r.property("GenerateAssemblyInfo") == "true"
+    assert r.property("GenerateTargetFrameworkAttribute") == "true"
+    assert r.property("AppendTargetFrameworkToOutputPath") == "true"
+    assert r.property("EnableDefaultCompileItems") == "false"
+    assert r.property("EnableDefaultNoneItems") == "false"
+    assert r.property("EnableDefaultEmbeddedResourceItems") == "true"
+    assert r.property("DefaultLanguageSourceExtension") == ".fs"
+    assert r.property("BaseOutputPath") == "bin\\"
+    assert r.property("BaseIntermediateOutputPath") == "obj\\"
+    assert r.property("OutputPath") == "bin\\Release/net10.0/"
+    assert r.property("OutDir") == "bin\\Release/net10.0/"
+    assert r.property("IntermediateOutputPath") == "obj\\Release/net10.0/"
+    assert r.property("TargetDir") == "/proj/bin/Release/net10.0/"
+    assert r.property("TargetName") == "App"
+    assert r.property("TargetExt") == ".dll"
+    assert r.property("TargetPath") == "/proj/bin/Release/net10.0/App.dll"
+    assert r.property("Version") == "1.0.0"
+    assert r.property("VersionPrefix") == "1.0.0"
+    assert r.property("Company") == "App"
+    assert r.property("Product") == "App"
+    assert r.property("Authors") == "App"
+    let compiles = r.items_of_kind("Compile")
+    assert compiles.len() == 1u64
+    assert compiles[0u64].identity == "Program.fs"
+    let pkgs = r.items_of_kind("PackageReference")
+    assert pkgs.len() == 1u64
+    assert pkgs[0u64].identity == "FSharp.Core"
+    assert pkgs[0u64].meta("Version") == .Some("10.1.405")
+    let fw = r.items_of_kind("FrameworkReference")
+    assert fw.len() == 1u64
+    assert fw[0u64].identity == "Microsoft.NETCore.App"
+}
+
+test "eval properties, conditions, DefineConstants and OutputPath overrides" {
+    let src = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <OutputType>Library</OutputType>\n    <TargetFramework>net10.0</TargetFramework>\n    <pcase>Upper</pcase>\n    <DefineConstants>FOO;BAR</DefineConstants>\n    <MyBool>true</MyBool>\n    <Cond1 Condition=\"'$(PCase)' == 'upper'\">yes</Cond1>\n    <Cond2 Condition=\"$(MyBool)\">yes</Cond2>\n    <BaseOutputPath>out/</BaseOutputPath>\n    <VersionPrefix>2.3</VersionPrefix>\n    <VersionSuffix>beta</VersionSuffix>\n    <AssemblyName>Renamed</AssemblyName>\n  </PropertyGroup>\n  <PropertyGroup Condition=\"'$(Cond1)' == 'yes'\">\n    <SeenCondition>1</SeenCondition>\n  </PropertyGroup>\n</Project>\n"
+    let r = ev_project(src)?
+    assert r.ok()
+    assert r.property("PCase") == "Upper"
+    assert r.property("DefineConstants") == "FOO;BAR;RELEASE"
+    assert r.property("Cond1") == "yes"
+    assert r.property("Cond2") == "yes"
+    assert r.property("SeenCondition") == "1"
+    assert r.property("OutputPath") == "out/Release/net10.0/"
+    assert r.property("TargetPath") == "/proj/out/Release/net10.0/Renamed.dll"
+    assert r.property("Version") == "2.3-beta"
+    assert r.property("AssemblyName") == "Renamed"
+    assert r.property("Company") == "Renamed"
+}
+
+test "eval items support globs, exclude, update, remove and metadata" {
+    let src = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>\n  <ItemGroup>\n    <Compile Include=\"src/**/*.fs\" Exclude=\"src/Skip.fs\" />\n    <Content Include=\"www/a.txt;www/b.txt\" CopyToOutputDirectory=\"PreserveNewest\" />\n    <Content Update=\"www/b.txt\"><Link>renamed.txt</Link></Content>\n    <Content Remove=\"www/a.txt\" />\n    <PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.3\" />\n  </ItemGroup>\n</Project>\n"
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proj/src/sub")?
+        std.sys.Fs.make_dir_all("/proj/www")?
+        std.sys.write_text("/proj/src/A.fs", "a")?
+        std.sys.write_text("/proj/src/Skip.fs", "s")?
+        std.sys.write_text("/proj/src/sub/B.fs", "b")?
+        std.sys.write_text("/proj/www/a.txt", "a")?
+        std.sys.write_text("/proj/www/b.txt", "b")?
+        std.sys.write_text("/proj/App.fsproj", src)?
+        let r = eval_project("/proj/App.fsproj", EvalOptions.default())
+        assert r.ok()
+        let compiles = r.items_of_kind("Compile")
+        assert compiles.len() == 2u64
+        assert compiles[0u64].identity == "src/A.fs"
+        assert compiles[1u64].identity == "src/sub/B.fs"
+        let contents = r.items_of_kind("Content")
+        assert contents.len() == 1u64
+        assert contents[0u64].identity == "www/b.txt"
+        assert contents[0u64].meta("Link") == .Some("renamed.txt")
+        assert contents[0u64].meta("CopyToOutputDirectory") == .Some("PreserveNewest")
+        let pkgs = r.items_of_kind("PackageReference")
+        assert pkgs.len() == 2u64
+        assert pkgs[1u64].identity == "Newtonsoft.Json"
+        assert pkgs[1u64].meta("Version") == .Some("13.0.3")
+    }
+}
+
+test "eval Directory.Build.props, targets and explicit import ordering" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/root/sub")?
+        std.sys.write_text("/root/Directory.Build.props", "<Project><PropertyGroup><FromProps>yes</FromProps><PropOrder>$(PropOrder)props;</PropOrder></PropertyGroup><ItemGroup><Content Include=\"props.txt\" /></ItemGroup></Project>")?
+        std.sys.write_text("/root/Directory.Build.targets", "<Project><PropertyGroup><FromTargets>$(FromProps)-targets</FromTargets></PropertyGroup></Project>")?
+        std.sys.write_text("/root/sub/extra.props", "<Project><PropertyGroup><Extra>yes</Extra><PropOrder>$(PropOrder)import;</PropOrder></PropertyGroup></Project>")?
+        std.sys.write_text("/root/sub/App.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><Import Project=\"extra.props\" /><PropertyGroup><TargetFramework>net10.0</TargetFramework><PropOrder>$(PropOrder)project;</PropOrder></PropertyGroup><ItemGroup><Content Include=\"app.txt\" /></ItemGroup></Project>")?
+        let r = eval_project("/root/sub/App.fsproj", EvalOptions.default())
+        assert r.ok()
+        assert r.property("FromProps") == "yes"
+        assert r.property("Extra") == "yes"
+        assert r.property("FromTargets") == "yes-targets"
+        assert r.property("PropOrder") == "props;import;project;"
+        let content = r.items_of_kind("Content")
+        assert content.len() == 2u64
+        assert content[0u64].identity == "props.txt"
+        assert content[1u64].identity == "app.txt"
+        assert r.imports.len() == 3u64
+    }
+}
+
+test "eval refuses unsupported targets, tasks, SDKs and target frameworks" {
+    let src = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup><TargetFrameworks>net10.0;net9.0</TargetFrameworks></PropertyGroup>\n  <UsingTask TaskName=\"T\" />\n  <Target Name=\"Build\">\n    <Exec Command=\"echo hi\" />\n  </Target>\n</Project>\n"
+    let r = ev_project(src)?
+    assert !r.ok()
+    assert r.has_error("UsingTask")
+    assert r.has_error("Target")
+    assert r.has_error("Exec")
+    assert r.has_error("TargetFrameworks")
+    let mut_found_target = false
+    for e in r.errors {
+        if e.element == "Target" {
+            mut_found_target = true
+            assert e.file == "/proj/App.fsproj"
+            assert e.line == 4u32
+            assert e.col == 3u32
+        }
+    }
+    assert mut_found_target
+
+    let r2 = ev_project("<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup></Project>")?
+    assert !r2.ok()
+    assert r2.has_error("Sdk")
+    assert r2.has_error("TargetFramework")
+    let r3 = ev_project("<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>")?
+    assert !r3.ok()
+    assert r3.has_error("Project")
+}
+
+test "eval imported target and import cycle are refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proj")?
+        std.sys.write_text("/proj/App.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><Import Project=\"bad.targets\" /><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>")?
+        std.sys.write_text("/proj/bad.targets", "<Project>\n  <Target Name=\"X\" />\n</Project>")?
+        let r = eval_project("/proj/App.fsproj", EvalOptions.default())
+        assert !r.ok()
+        assert r.has_error("Target")
+        for e in r.errors {
+            if e.element == "Target" {
+                assert e.file == "/proj/bad.targets"
+                assert e.line == 2u32
+            }
+        }
+        std.sys.write_text("/proj/Cycle.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><Import Project=\"Cycle.fsproj\" /><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>")?
+        let r2 = eval_project("/proj/Cycle.fsproj", EvalOptions.default())
+        assert !r2.ok()
+        assert r2.has_error("Import")
+    }
+}
+
+test "eval malformed XML reports position and missing project reports error" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proj")?
+        std.sys.write_text("/proj/Bad.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n</Project>")?
+        let r = eval_project("/proj/Bad.fsproj", EvalOptions.default())
+        assert !r.ok()
+        assert r.errors[0u64].line == 3u32
+        let r2 = eval_project("/proj/Missing.fsproj", EvalOptions.default())
+        assert !r2.ok()
+        assert r2.has_error("Project")
+    }
+}
+
+test "eval properties are all evaluated before item groups" {
+    let src = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <ItemGroup Condition=\"'$(LateFlag)' == 'yes'\"><Compile Include=\"$(LateName)\" /></ItemGroup>\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n    <LateFlag>yes</LateFlag>\n    <LateName>Later.fs</LateName>\n  </PropertyGroup>\n</Project>\n"
+    let r = ev_project(src)?
+    assert r.ok()
+    let compiles = r.items_of_kind("Compile")
+    assert compiles.len() == 1u64
+    assert compiles[0u64].identity == "Later.fs"
+}
+
+test "eval implicit SDK items respect Disable flags from Directory.Build.props" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proj")?
+        std.sys.write_text("/proj/Directory.Build.props", "<Project><PropertyGroup><DisableImplicitFSharpCoreReference>true</DisableImplicitFSharpCoreReference><DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences></PropertyGroup></Project>")?
+        std.sys.write_text("/proj/App.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>")?
+        let r = eval_project("/proj/App.fsproj", EvalOptions.default())
+        assert r.ok()
+        assert r.items_of_kind("PackageReference").len() == 0u64
+        assert r.items_of_kind("FrameworkReference").len() == 0u64
+    }
+}
+
+test "eval reads nearest Directory.Packages.props for central versions" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/root/sub")?
+        std.sys.write_text("/root/Directory.Packages.props", "<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include=\"Newtonsoft.Json\" Version=\"13.0.3\" /></ItemGroup></Project>")?
+        std.sys.write_text("/root/sub/App.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include=\"Newtonsoft.Json\" /></ItemGroup></Project>")?
+        let r = eval_project("/root/sub/App.fsproj", EvalOptions.default())
+        assert r.ok()
+        assert r.property("ManagePackageVersionsCentrally") == "true"
+        let pv = r.items_of_kind("PackageVersion")
+        assert pv.len() == 1u64
+        assert pv[0u64].identity == "Newtonsoft.Json"
+        assert pv[0u64].meta("Version") == .Some("13.0.3")
+    }
+}

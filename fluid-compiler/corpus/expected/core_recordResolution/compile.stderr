@@ -1,0 +1,4 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/recordResolution/test.fsx(57,11): warning FS0059: The type 'A2' does not have any proper subtypes and need not be used as the target of a static coercion
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/recordResolution/test.fsx(57,11): warning FS0066: This upcast is unnecessary - the types are identical

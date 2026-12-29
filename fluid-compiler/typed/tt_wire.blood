@@ -1,0 +1,1072 @@
+/// Low-level pickle wire reader/writer plus AbstractIL value codecs for `TypedTreePickle`.
+namespace typed.tt
+
+// ---------------------------------------------------------------------------
+// Basic reader primitives
+// ---------------------------------------------------------------------------
+
+pub fn r_byte(mut r: PickleReader) -> u8 fails { PickleError } {
+    if r.main_pos >= r.main.len() {
+        fail PickleError { message: "unexpected end of pickle stream" }
+    }
+    let b = r.main[r.main_pos]
+    r.main_pos += 1
+    b
+}
+
+pub fn r_byte_at(mut r: PickleReader, at: u64) -> u8 fails { PickleError } {
+    if at >= r.main.len() {
+        fail PickleError { message: "unexpected end of pickle stream" }
+    }
+    r.main[at]
+}
+
+pub fn r_byte_b(mut r: PickleReader) -> u8 {
+    if r.b_pos >= r.b.len() {
+        0u8
+    } else {
+        let b = r.b[r.b_pos]
+        r.b_pos += 1
+        b
+    }
+}
+
+pub fn r_bool(mut r: PickleReader) -> bool fails { PickleError } {
+    r_byte(mut r)? != 0u8
+}
+
+fn r_prim_u32(mut r: PickleReader) -> u32 fails { PickleError } {
+    let b0 = r_byte(mut r)?.to_u32()
+    let b1 = r_byte(mut r)?.to_u32()
+    let b2 = r_byte(mut r)?.to_u32()
+    let b3 = r_byte(mut r)?.to_u32()
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+fn r_prim_u32_b(mut r: PickleReader) -> u32 {
+    let b0 = r_byte_b(mut r).to_u32()
+    let b1 = r_byte_b(mut r).to_u32()
+    let b2 = r_byte_b(mut r).to_u32()
+    let b3 = r_byte_b(mut r).to_u32()
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+pub fn r_int32(mut r: PickleReader) -> i32 fails { PickleError } {
+    let b0 = r_byte(mut r)?
+    if b0 <= 0x7Fu8 {
+        b0.to_i32()
+    } else if b0 <= 0xBFu8 {
+        let b0v = (b0 & 0x7Fu8).to_u32()
+        let b1 = r_byte(mut r)?
+        (b0v << 8u32).to_i32() | b1.to_i32()
+    } else {
+        if b0 != 0xFFu8 {
+            fail PickleError { message: "invalid compressed integer marker" }
+        }
+        r_prim_u32(mut r)?.to_i32()
+    }
+}
+
+pub fn r_int(mut r: PickleReader) -> i32 fails { PickleError } {
+    r_int32(mut r)?
+}
+
+pub fn r_int_b(mut r: PickleReader) -> i32 {
+    let b0 = r_byte_b(mut r)
+    if b0 <= 0x7Fu8 {
+        b0.to_i32()
+    } else if b0 <= 0xBFu8 {
+        let b0v = (b0 & 0x7Fu8).to_u32()
+        let b1 = r_byte_b(mut r)
+        (b0v << 8u32).to_i32() | b1.to_i32()
+    } else {
+        if b0 != 0xFFu8 {
+            return 0
+        }
+        r_prim_u32_b(mut r).to_i32()
+    }
+}
+
+pub fn r_u8(mut r: PickleReader) -> u8 fails { PickleError } {
+    r_byte(mut r)?
+}
+
+pub fn r_i8(mut r: PickleReader) -> i8 fails { PickleError } {
+    r_int32(mut r)?.to_i8()
+}
+
+pub fn r_u16(mut r: PickleReader) -> u16 fails { PickleError } {
+    r_int32(mut r)?.to_u16()
+}
+
+pub fn r_i16(mut r: PickleReader) -> i16 fails { PickleError } {
+    r_int32(mut r)?.to_i16()
+}
+
+pub fn r_u32(mut r: PickleReader) -> u32 fails { PickleError } {
+    r_int32(mut r)?.to_u32()
+}
+
+pub fn r_i64(mut r: PickleReader) -> i64 fails { PickleError } {
+    let lo = r_int32(mut r)?.to_u32().to_u64()
+    let hi = r_int32(mut r)?.to_u32().to_u64()
+    (lo | (hi << 32u64)).to_i64()
+}
+
+pub fn r_u64(mut r: PickleReader) -> u64 fails { PickleError } {
+    r_i64(mut r)?.to_u64()
+}
+
+pub fn r_bytes(mut r: PickleReader) -> Vec<u8> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 {
+        fail PickleError { message: "negative byte array length" }
+    }
+    let len = n.to_u64()
+    if r.main_pos + len > r.main.len() {
+        fail PickleError { message: "byte array exceeds pickle stream" }
+    }
+    let out = Vec.with_capacity<u8>(len)
+    out.push_bytes(r.main[r.main_pos..r.main_pos + len])
+    r.main_pos += len
+    out
+}
+
+pub fn r_prim_string(mut r: PickleReader) -> str fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 {
+        fail PickleError { message: "negative string length" }
+    }
+    let len = n.to_u64()
+    if r.main_pos + len > r.main.len() {
+        fail PickleError { message: "string exceeds pickle stream" }
+    }
+    let slice = r.main[r.main_pos..r.main_pos + len]
+    r.main_pos += len
+    try {
+        std.text.from_utf8_slice(slice)?
+    } catch {
+        std.Malformed { .. } => fail PickleError { message: "invalid UTF-8 in pickled string" }
+    }
+}
+
+pub fn r_string(mut r: PickleReader) -> str fails { PickleError } {
+    let idx = r_int32(mut r)?
+    if idx < 0i32 || idx.to_u64() >= r.tables.strings.len() {
+        fail PickleError { message: "string table index out of range" }
+    }
+    r.tables.strings[idx.to_u64()].clone()
+}
+
+pub fn r_strings(mut r: PickleReader) -> Vec<str> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative string list length" } }
+    let out = Vec.with_capacity<str>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        out.push(r_string(mut r)?)
+        i += 1
+    }
+    out
+}
+
+pub fn r_option_bytes(mut r: PickleReader) -> Option<Vec<u8>> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_bytes(mut r)?) }
+    else { fail PickleError { message: "invalid option tag" } }
+}
+
+pub fn r_option_int32(mut r: PickleReader) -> Option<i32> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_int32(mut r)?) }
+    else { fail PickleError { message: "invalid option tag" } }
+}
+
+pub fn r_option_string(mut r: PickleReader) -> Option<str> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_string(mut r)?) }
+    else { fail PickleError { message: "invalid option tag" } }
+}
+
+pub fn r_option_il_public_key(mut r: PickleReader) -> Option<il.PublicKey> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_il_public_key(mut r)?) }
+    else { fail PickleError { message: "invalid option tag" } }
+}
+
+pub fn r_option_il_version(mut r: PickleReader) -> Option<il.ILVersionInfo> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_il_version(mut r)?) }
+    else { fail PickleError { message: "invalid option tag" } }
+}
+
+pub fn r_used_space1_xmldoc(mut r: PickleReader) -> Option<PXmlDoc> fails { PickleError } {
+    let b = r_byte(mut r)?
+    if b == 0u8 {
+        .None
+    } else if b == 1u8 {
+        let x = r_xmldoc(mut r)?
+        let _skip = r_byte(mut r)?
+        .Some(x)
+    } else {
+        let _skip = r_byte(mut r)?
+        .None
+    }
+}
+
+pub fn r_xmldoc(mut r: PickleReader) -> PXmlDoc fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative xmldoc length" } }
+    let lines = Vec.with_capacity<str>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        lines.push(r_string(mut r)?)
+        i += 1
+    }
+    PXmlDoc { lines }
+}
+
+// ---------------------------------------------------------------------------
+// Basic writer primitives
+// ---------------------------------------------------------------------------
+
+pub fn w_byte(mut w: PickleWriter, b: u8) {
+    w.main.push(b)
+}
+
+pub fn w_byte_b(mut w: PickleWriter, b: u8) {
+    w.b.push(b)
+}
+
+pub fn w_bool(mut w: PickleWriter, b: bool) {
+    w_byte(mut w, if b { 1u8 } else { 0u8 })
+}
+
+fn w_prim_u32(mut w: PickleWriter, v: u32) {
+    w.main.push((v & 0xFFu32).to_u8())
+    w.main.push(((v >> 8u32) & 0xFFu32).to_u8())
+    w.main.push(((v >> 16u32) & 0xFFu32).to_u8())
+    w.main.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+fn w_prim_u32_b(mut w: PickleWriter, v: u32) {
+    w.b.push((v & 0xFFu32).to_u8())
+    w.b.push(((v >> 8u32) & 0xFFu32).to_u8())
+    w.b.push(((v >> 16u32) & 0xFFu32).to_u8())
+    w.b.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+pub fn w_int32(mut w: PickleWriter, n: i32) {
+    let u = n.to_u32()
+    if n >= 0i32 && n <= 0x7Fi32 {
+        w_byte(mut w, (u & 0xFFu32).to_u8())
+    } else if n >= 0x80i32 && n <= 0x3FFFi32 {
+        w_byte(mut w, ((u >> 8u32) | 0x80u32).to_u8())
+        w_byte(mut w, (u & 0xFFu32).to_u8())
+    } else {
+        w_byte(mut w, 0xFFu8)
+        w_prim_u32(mut w, u)
+    }
+}
+
+pub fn w_int(mut w: PickleWriter, n: i32) {
+    w_int32(mut w, n)
+}
+
+pub fn w_int32_b(mut w: PickleWriter, n: i32) {
+    let u = n.to_u32()
+    if n >= 0i32 && n <= 0x7Fi32 {
+        w_byte_b(mut w, (u & 0xFFu32).to_u8())
+    } else if n >= 0x80i32 && n <= 0x3FFFi32 {
+        w_byte_b(mut w, ((u >> 8u32) | 0x80u32).to_u8())
+        w_byte_b(mut w, (u & 0xFFu32).to_u8())
+    } else {
+        w_byte_b(mut w, 0xFFu8)
+        w_prim_u32_b(mut w, u)
+    }
+}
+
+pub fn w_int_b(mut w: PickleWriter, n: i32) {
+    w_int32_b(mut w, n)
+}
+
+pub fn w_int64(mut w: PickleWriter, n: i64) {
+    let u = n.to_u64()
+    w_int32(mut w, (u & 0xFFFFFFFFu64).to_u32().to_i32())
+    w_int32(mut w, ((u >> 32u64) & 0xFFFFFFFFu64).to_u32().to_i32())
+}
+
+pub fn w_u64(mut w: PickleWriter, u: u64) {
+    w_int32(mut w, (u & 0xFFFFFFFFu64).to_u32().to_i32())
+    w_int32(mut w, ((u >> 32u64) & 0xFFFFFFFFu64).to_u32().to_i32())
+}
+
+pub fn w_i8(mut w: PickleWriter, x: i8) { w_int32(mut w, x.to_i32()) }
+pub fn w_u8(mut w: PickleWriter, x: u8) { w_byte(mut w, x) }
+pub fn w_i16(mut w: PickleWriter, x: i16) { w_int32(mut w, x.to_i32()) }
+pub fn w_u16(mut w: PickleWriter, x: u16) { w_int32(mut w, x.to_i32()) }
+pub fn w_u32(mut w: PickleWriter, x: u32) { w_int32(mut w, x.to_i32()) }
+
+pub fn w_bytes(mut w: PickleWriter, bytes: [u8]) {
+    w_int32(mut w, bytes.len().to_i32())
+    w.main.push_bytes(bytes)
+}
+
+pub fn w_prim_string(mut w: PickleWriter, s: str) {
+    let bytes = std.bytes.of_str(s)
+    w_bytes(mut w, bytes)
+}
+
+fn intern_string(mut t: WriteTables, s: str) -> u32 {
+    match t.strings.lookup(s) {
+        .Some(i) => i
+        .None => {
+            let i = t.string_rows.len().to_u32()
+            t.strings.insert(s.clone(), i)
+            t.string_rows.push(s.clone())
+            i
+        }
+    }
+}
+
+pub fn w_string(mut w: PickleWriter, s: str) {
+    let idx = intern_string(mut w.tables, s)
+    w_int32(mut w, idx.to_i32())
+}
+
+pub fn w_strings(mut w: PickleWriter, xs: Vec<str>) {
+    w_int32(mut w, xs.len().to_i32())
+    for s in xs {
+        w_string(mut w, s)
+    }
+}
+
+pub fn w_option_bytes(mut w: PickleWriter, x: Option<Vec<u8>>) {
+    match x {
+        .None => w_byte(mut w, 0u8)
+        .Some(v) => { w_byte(mut w, 1u8); w_bytes(mut w, v) }
+    }
+}
+
+pub fn w_option_int32(mut w: PickleWriter, x: Option<i32>) {
+    match x {
+        .None => w_byte(mut w, 0u8)
+        .Some(v) => { w_byte(mut w, 1u8); w_int32(mut w, v) }
+    }
+}
+
+pub fn w_option_string(mut w: PickleWriter, x: Option<str>) {
+    match x {
+        .None => w_byte(mut w, 0u8)
+        .Some(v) => { w_byte(mut w, 1u8); w_string(mut w, v) }
+    }
+}
+
+pub fn w_option_il_public_key(mut w: PickleWriter, x: Option<il.PublicKey>) {
+    match x {
+        .None => w_byte(mut w, 0u8)
+        .Some(v) => { w_byte(mut w, 1u8); w_il_public_key(mut w, v) }
+    }
+}
+
+pub fn w_option_il_version(mut w: PickleWriter, x: Option<il.ILVersionInfo>) {
+    match x {
+        .None => w_byte(mut w, 0u8)
+        .Some(v) => { w_byte(mut w, 1u8); w_il_version(mut w, v) }
+    }
+}
+
+pub fn w_xmldoc(mut w: PickleWriter, doc: PXmlDoc) {
+    w_int32(mut w, doc.lines.len().to_i32())
+    for l in doc.lines {
+        w_string(mut w, l)
+    }
+}
+
+pub fn w_used_space1(mut w: PickleWriter, in_mem: bool, doc: PXmlDoc) {
+    if in_mem {
+        w_byte(mut w, 1u8)
+        w_xmldoc(mut w, doc)
+        w_byte(mut w, 0u8)
+    } else {
+        w_byte(mut w, 0u8)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// IL value codecs
+// ---------------------------------------------------------------------------
+
+pub fn r_il_public_key(mut r: PickleReader) -> il.PublicKey fails { PickleError } {
+    let tag = r_byte(mut r)?
+    let bytes = r_bytes(mut r)?
+    if tag == 0u8 { il.PublicKey.Key { bytes } }
+    else if tag == 1u8 { il.PublicKey.Token { bytes } }
+    else { fail PickleError { message: "invalid IL public key tag" } }
+}
+
+pub fn w_il_public_key(mut w: PickleWriter, k: il.PublicKey) {
+    match k {
+        .Key { bytes } => {
+            w_byte(mut w, 0u8)
+            w_bytes(mut w, bytes)
+        }
+        .Token { bytes } => {
+            w_byte(mut w, 1u8)
+            w_bytes(mut w, bytes)
+        }
+    }
+}
+
+pub fn r_il_version(mut r: PickleReader) -> il.ILVersionInfo fails { PickleError } {
+    let major = r_u16(mut r)?
+    let minor = r_u16(mut r)?
+    let build = r_u16(mut r)?
+    let revision = r_u16(mut r)?
+    il.ILVersionInfo { major, minor, build, revision }
+}
+
+pub fn w_il_version(mut w: PickleWriter, v: il.ILVersionInfo) {
+    w_u16(mut w, v.major)
+    w_u16(mut w, v.minor)
+    w_u16(mut w, v.build)
+    w_u16(mut w, v.revision)
+}
+
+pub fn r_il_module_ref(mut r: PickleReader) -> il.ILModuleRef fails { PickleError } {
+    let name = r_string(mut r)?
+    let has_metadata = r_bool(mut r)?
+    let hash = r_option_bytes(mut r)?
+    il.ILModuleRef { name, has_metadata, hash }
+}
+
+pub fn w_il_module_ref(mut w: PickleWriter, m: il.ILModuleRef) {
+    w_string(mut w, m.name)
+    w_bool(mut w, m.has_metadata)
+    w_option_bytes(mut w, m.hash)
+}
+
+pub fn r_il_assembly_ref(mut r: PickleReader) -> il.ILAssemblyRef fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag != 0u8 { fail PickleError { message: "invalid IL assembly ref tag" } }
+    let name = r_string(mut r)?
+    let hash = r_option_bytes(mut r)?
+    let public_key = r_option_il_public_key(mut r)?
+    let retargetable = r_bool(mut r)?
+    let version = r_option_il_version(mut r)?
+    let locale = r_option_string(mut r)?
+    il.ILAssemblyRef { name, hash, public_key, retargetable, version, locale }
+}
+
+pub fn w_il_assembly_ref(mut w: PickleWriter, a: il.ILAssemblyRef) {
+    w_byte(mut w, 0u8)
+    w_string(mut w, a.name)
+    w_option_bytes(mut w, a.hash)
+    w_option_il_public_key(mut w, a.public_key)
+    w_bool(mut w, a.retargetable)
+    w_option_il_version(mut w, a.version)
+    w_option_string(mut w, a.locale)
+}
+
+fn rescope_scope(viewed: il.ILScopeRef, raw: il.ILScopeRef) -> il.ILScopeRef {
+    match (viewed, raw) {
+        (_, .Local) => viewed.clone()
+        (.Local, _) => raw
+        (_, .Module { .. }) => viewed.clone()
+        (.Module { .. }, _) => raw
+        _ => raw
+    }
+}
+
+pub fn r_il_scope_ref_raw(mut r: PickleReader) -> il.ILScopeRef fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 {
+        .Local
+    } else if tag == 1u8 {
+        il.ILScopeRef.Module { module_ref: r_il_module_ref(mut r)? }
+    } else if tag == 2u8 {
+        il.ILScopeRef.Assembly { assembly_ref: r_il_assembly_ref(mut r)? }
+    } else {
+        fail PickleError { message: "invalid IL scope ref tag" }
+    }
+}
+
+pub fn r_il_scope_ref(mut r: PickleReader) -> il.ILScopeRef fails { PickleError } {
+    // Preserve the wire scope form. A local scope means "the assembly being read";
+    // keeping it makes read/write round-trips stable and readers rescope it.
+    r_il_scope_ref_raw(mut r)?
+}
+
+pub fn w_il_scope_ref(mut w: PickleWriter, s: il.ILScopeRef, primary: Option<il.ILAssemblyRef>) {
+    match s {
+        .Local => w_byte(mut w, 0u8)
+        .Module { module_ref } => {
+            w_byte(mut w, 1u8)
+            w_il_module_ref(mut w, module_ref)
+        }
+        .Assembly { assembly_ref } => {
+            w_byte(mut w, 2u8)
+            w_il_assembly_ref(mut w, assembly_ref)
+        }
+        .PrimaryAssembly => {
+            w_byte(mut w, 2u8)
+            match primary {
+                .Some(a) => w_il_assembly_ref(mut w, a)
+                .None => w_il_assembly_ref(mut w, il.ILAssemblyRef {
+                    name: "System.Private.CoreLib"
+                    hash: .None
+                    public_key: .None
+                    retargetable: false
+                    version: .Some(il.ILVersionInfo { major: 10u16, minor: 0u16, build: 0u16, revision: 0u16 })
+                    locale: .None
+                })
+            }
+        }
+    }
+}
+
+pub fn r_il_array_shape(mut r: PickleReader) -> il.ILArrayShape fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative array shape" } }
+    let bounds = Vec.with_capacity<il.ILArrayBound>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        let lower = r_option_int32(mut r)?
+        let size = r_option_int32(mut r)?
+        bounds.push(il.ILArrayBound { lower, size })
+        i += 1
+    }
+    il.ILArrayShape { bounds }
+}
+
+pub fn w_il_array_shape(mut w: PickleWriter, s: il.ILArrayShape) {
+    w_int32(mut w, s.bounds.len().to_i32())
+    for b in s.bounds {
+        w_option_int32(mut w, b.lower)
+        w_option_int32(mut w, b.size)
+    }
+}
+
+pub fn r_il_this_conv(mut r: PickleReader) -> il.ILThisConvention fails { PickleError } {
+    match r_byte(mut r)? {
+        0u8 => .Instance
+        1u8 => .InstanceExplicit
+        2u8 => .Static
+        _ => fail PickleError { message: "invalid IL this convention" }
+    }
+}
+
+pub fn r_il_arg_conv(mut r: PickleReader) -> il.ILArgConvention fails { PickleError } {
+    match r_byte(mut r)? {
+        0u8 => .Default
+        1u8 => .CDecl
+        2u8 => .StdCall
+        3u8 => .ThisCall
+        4u8 => .FastCall
+        5u8 => .VarArg
+        _ => fail PickleError { message: "invalid IL arg convention" }
+    }
+}
+
+pub fn w_il_this_conv(mut w: PickleWriter, c: il.ILThisConvention) {
+    match c {
+        .Instance => w_byte(mut w, 0u8)
+        .InstanceExplicit => w_byte(mut w, 1u8)
+        .Static => w_byte(mut w, 2u8)
+    }
+}
+
+pub fn w_il_arg_conv(mut w: PickleWriter, c: il.ILArgConvention) {
+    match c {
+        .Default => w_byte(mut w, 0u8)
+        .CDecl => w_byte(mut w, 1u8)
+        .StdCall => w_byte(mut w, 2u8)
+        .ThisCall => w_byte(mut w, 3u8)
+        .FastCall => w_byte(mut w, 4u8)
+        .VarArg => w_byte(mut w, 5u8)
+    }
+}
+
+pub fn r_il_call_sig(mut r: PickleReader) -> il.ILCallingSignature fails { PickleError } {
+    let this_conv = r_il_this_conv(mut r)?
+    let arg_conv = r_il_arg_conv(mut r)?
+    let calling_conv = il.ILCallingConv { this_conv, arg_conv }
+    let arg_types = r_il_types(mut r)?
+    let return_type = r_il_type(mut r)?
+    il.ILCallingSignature { calling_conv, arg_types, return_type }
+}
+
+pub fn w_il_call_sig(mut w: PickleWriter, s: il.ILCallingSignature) {
+    w_il_this_conv(mut w, s.calling_conv.this_conv)
+    w_il_arg_conv(mut w, s.calling_conv.arg_conv)
+    w_il_types(mut w, s.arg_types)
+    w_il_type(mut w, s.return_type)
+}
+
+pub fn r_il_type_ref(mut r: PickleReader) -> il.ILTypeRef fails { PickleError } {
+    let scope = r_il_scope_ref(mut r)?
+    let enclosing = r_strings(mut r)?
+    let name = r_string(mut r)?
+    il.ILTypeRef { scope, enclosing, name }
+}
+
+pub fn w_il_type_ref(mut w: PickleWriter, t: il.ILTypeRef) {
+    w_il_scope_ref(mut w, t.scope, .None)
+    w_strings(mut w, t.enclosing)
+    w_string(mut w, t.name)
+}
+
+pub fn r_il_type_spec(mut r: PickleReader) -> il.ILTypeSpec fails { PickleError } {
+    let type_ref = r_il_type_ref(mut r)?
+    let generic_args = r_il_types(mut r)?
+    il.ILTypeSpec { type_ref, generic_args }
+}
+
+pub fn w_il_type_spec(mut w: PickleWriter, s: il.ILTypeSpec) {
+    w_il_type_ref(mut w, s.type_ref)
+    w_il_types(mut w, s.generic_args)
+}
+
+pub fn r_il_type(mut r: PickleReader) -> il.ILType fails { PickleError } {
+    let tag = r_byte(mut r)?
+    match tag {
+        0u8 => il.ILType.Void
+        1u8 => {
+            let shape = r_il_array_shape(mut r)?
+            let elem = r_il_type(mut r)?
+            il.ILType.Array { shape, elem }
+        }
+        2u8 => {
+            let spec = r_il_type_spec(mut r)?
+            il.ILType.Value { spec }
+        }
+        3u8 => {
+            let spec = r_il_type_spec(mut r)?
+            il.ILType.Boxed { spec }
+        }
+        4u8 => il.ILType.Ptr { ty: r_il_type(mut r)? }
+        5u8 => il.ILType.Byref { ty: r_il_type(mut r)? }
+        6u8 => il.ILType.FunctionPointer { sig: r_il_call_sig(mut r)? }
+        7u8 => il.ILType.TypeVar { index: r_u16(mut r)? }
+        8u8 => {
+            let required = r_bool(mut r)?
+            let modifier = r_il_type_ref(mut r)?
+            let ty = r_il_type(mut r)?
+            il.ILType.Modified { required, modifier, ty }
+        }
+        _ => fail PickleError { message: "invalid IL type tag" }
+    }
+}
+
+pub fn r_il_types(mut r: PickleReader) -> Vec<il.ILType> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative IL type list" } }
+    let out = Vec.with_capacity<il.ILType>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        out.push(r_il_type(mut r)?)
+        i += 1
+    }
+    out
+}
+
+pub fn w_il_type(mut w: PickleWriter, ty: il.ILType) {
+    match ty {
+        .Void => w_byte(mut w, 0u8)
+        .Array { shape, elem } => {
+            w_byte(mut w, 1u8)
+            w_il_array_shape(mut w, shape)
+            w_il_type(mut w, elem)
+        }
+        .Value { spec } => {
+            w_byte(mut w, 2u8)
+            w_il_type_spec(mut w, spec)
+        }
+        .Boxed { spec } => {
+            w_byte(mut w, 3u8)
+            w_il_type_spec(mut w, spec)
+        }
+        .Ptr { ty } => {
+            w_byte(mut w, 4u8)
+            w_il_type(mut w, ty)
+        }
+        .Byref { ty } => {
+            w_byte(mut w, 5u8)
+            w_il_type(mut w, ty)
+        }
+        .FunctionPointer { sig } => {
+            w_byte(mut w, 6u8)
+            w_il_call_sig(mut w, sig)
+        }
+        .TypeVar { index } => {
+            w_byte(mut w, 7u8)
+            w_u16(mut w, index)
+        }
+        .Modified { required, modifier, ty } => {
+            w_byte(mut w, 8u8)
+            w_bool(mut w, required)
+            w_il_type_ref(mut w, modifier)
+            w_il_type(mut w, ty)
+        }
+    }
+}
+
+pub fn w_il_types(mut w: PickleWriter, tys: Vec<il.ILType>) {
+    w_int32(mut w, tys.len().to_i32())
+    for t in tys {
+        w_il_type(mut w, t)
+    }
+}
+
+pub fn r_il_method_ref(mut r: PickleReader) -> il.ILMethodRef fails { PickleError } {
+    let declaring_type_ref = r_il_type_ref(mut r)?
+    let this_conv = r_il_this_conv(mut r)?
+    let arg_conv = r_il_arg_conv(mut r)?
+    let generic_arity = r_int(mut r)?
+    let name = r_string(mut r)?
+    let arg_types = r_il_types(mut r)?
+    let return_type = r_il_type(mut r)?
+    il.ILMethodRef {
+        declaring_type_ref
+        calling_conv: il.ILCallingConv { this_conv, arg_conv }
+        name
+        generic_arity
+        arg_types
+        return_type
+    }
+}
+
+pub fn w_il_method_ref(mut w: PickleWriter, m: il.ILMethodRef) {
+    w_il_type_ref(mut w, m.declaring_type_ref)
+    w_il_this_conv(mut w, m.calling_conv.this_conv)
+    w_il_arg_conv(mut w, m.calling_conv.arg_conv)
+    w_int32(mut w, m.generic_arity)
+    w_string(mut w, m.name)
+    w_il_types(mut w, m.arg_types)
+    w_il_type(mut w, m.return_type)
+}
+
+pub fn r_il_field_ref(mut r: PickleReader) -> il.ILFieldRef fails { PickleError } {
+    let declaring_type_ref = r_il_type_ref(mut r)?
+    let name = r_string(mut r)?
+    let ty = r_il_type(mut r)?
+    il.ILFieldRef { declaring_type_ref, name, ty }
+}
+
+pub fn w_il_field_ref(mut w: PickleWriter, f: il.ILFieldRef) {
+    w_il_type_ref(mut w, f.declaring_type_ref)
+    w_string(mut w, f.name)
+    w_il_type(mut w, f.ty)
+}
+
+pub fn r_il_method_spec(mut r: PickleReader) -> il.ILMethodSpec fails { PickleError } {
+    let method_ref = r_il_method_ref(mut r)?
+    let declaring_type = r_il_type(mut r)?
+    let generic_args = r_il_types(mut r)?
+    il.ILMethodSpec { method_ref, declaring_type, generic_args }
+}
+
+pub fn w_il_method_spec(mut w: PickleWriter, m: il.ILMethodSpec) {
+    w_il_method_ref(mut w, m.method_ref)
+    w_il_type(mut w, m.declaring_type)
+    w_il_types(mut w, m.generic_args)
+}
+
+pub fn r_il_field_spec(mut r: PickleReader) -> il.ILFieldSpec fails { PickleError } {
+    let field_ref = r_il_field_ref(mut r)?
+    let declaring_type = r_il_type(mut r)?
+    il.ILFieldSpec { field_ref, declaring_type }
+}
+
+pub fn w_il_field_spec(mut w: PickleWriter, f: il.ILFieldSpec) {
+    w_il_field_ref(mut w, f.field_ref)
+    w_il_type(mut w, f.declaring_type)
+}
+
+pub fn r_pickle_basic_type(mut r: PickleReader) -> PickleBasicType fails { PickleError } {
+    match r_int(mut r)? {
+        0 => .DT_R
+        1 => .DT_I1
+        2 => .DT_U1
+        3 => .DT_I2
+        4 => .DT_U2
+        5 => .DT_I4
+        6 => .DT_U4
+        7 => .DT_I8
+        8 => .DT_U8
+        9 => .DT_R4
+        10 => .DT_R8
+        11 => .DT_I
+        12 => .DT_U
+        13 => .DT_REF
+        _ => fail PickleError { message: "invalid IL basic type" }
+    }
+}
+
+pub fn w_pickle_basic_type(mut w: PickleWriter, t: PickleBasicType) {
+    let tag = match t {
+        .DT_R => 0i32
+        .DT_I1 => 1i32
+        .DT_U1 => 2i32
+        .DT_I2 => 3i32
+        .DT_U2 => 4i32
+        .DT_I4 => 5i32
+        .DT_U4 => 6i32
+        .DT_I8 => 7i32
+        .DT_U8 => 8i32
+        .DT_R4 => 9i32
+        .DT_R8 => 10i32
+        .DT_I => 11i32
+        .DT_U => 12i32
+        .DT_REF => 13i32
+    }
+    w_int32(mut w, tag)
+}
+
+pub fn r_pickle_volatility(mut r: PickleReader) -> PickleVolatility fails { PickleError } {
+    match r_int(mut r)? {
+        0 => .Volatile
+        1 => .Nonvolatile
+        _ => fail PickleError { message: "invalid IL volatility" }
+    }
+}
+
+pub fn w_pickle_volatility(mut w: PickleWriter, v: PickleVolatility) {
+    match v {
+        .Volatile => w_int32(mut w, 0i32)
+        .Nonvolatile => w_int32(mut w, 1i32)
+    }
+}
+
+pub fn r_pickle_readonly(mut r: PickleReader) -> PickleReadonly fails { PickleError } {
+    match r_int(mut r)? {
+        0 => .ReadonlyAddress
+        1 => .NormalAddress
+        _ => fail PickleError { message: "invalid IL readonly" }
+    }
+}
+
+pub fn w_pickle_readonly(mut w: PickleWriter, v: PickleReadonly) {
+    match v {
+        .ReadonlyAddress => w_int32(mut w, 0i32)
+        .NormalAddress => w_int32(mut w, 1i32)
+    }
+}
+
+pub fn r_pickle_il_instr(mut r: PickleReader) -> PickleILInstr fails { PickleError } {
+    let tag = r_byte(mut r)?
+    match tag {
+        0u8 => .Nop
+        1u8 => .Ldarg { value: r_u16(mut r)? }
+        2u8 => .Ldnull
+        3u8 => .Ilzero { ty: r_il_type(mut r)? }
+        4u8 => .Call { spec: r_il_method_spec(mut r)? }
+        5u8 => .Add
+        6u8 => .Sub
+        7u8 => .Mul
+        8u8 => .Div
+        9u8 => .DivUn
+        10u8 => .Rem
+        11u8 => .RemUn
+        12u8 => .And
+        13u8 => .Or
+        14u8 => .Xor
+        15u8 => .Shl
+        16u8 => .Shr
+        17u8 => .ShrUn
+        18u8 => .Neg
+        19u8 => .Not
+        20u8 => .Conv { ty: r_pickle_basic_type(mut r)? }
+        22u8 => .ConvOvf { ty: r_pickle_basic_type(mut r)? }
+        23u8 => .ConvOvfUn { ty: r_pickle_basic_type(mut r)? }
+        24u8 => .Callvirt { spec: r_il_method_spec(mut r)? }
+        25u8 => .Ldobj { ty: r_il_type(mut r)? }
+        26u8 => .Ldstr { value: r_string(mut r)? }
+        27u8 => .Castclass { ty: r_il_type(mut r)? }
+        28u8 => .Isinst { ty: r_il_type(mut r)? }
+        29u8 => .Unbox { ty: r_il_type(mut r)? }
+        30u8 => .Throw
+        31u8 => {
+            let v = r_pickle_volatility(mut r)?
+            let spec = r_il_field_spec(mut r)?
+            .Ldfld { volatility: v, spec }
+        }
+        32u8 => .Ldflda { spec: r_il_field_spec(mut r)? }
+        33u8 => {
+            let v = r_pickle_volatility(mut r)?
+            let spec = r_il_field_spec(mut r)?
+            .Stfld { volatility: v, spec }
+        }
+        34u8 => {
+            let v = r_pickle_volatility(mut r)?
+            let spec = r_il_field_spec(mut r)?
+            .Ldsfld { volatility: v, spec }
+        }
+        35u8 => .Ldsflda { spec: r_il_field_spec(mut r)? }
+        36u8 => {
+            let v = r_pickle_volatility(mut r)?
+            let spec = r_il_field_spec(mut r)?
+            .Stsfld { volatility: v, spec }
+        }
+        37u8 => .Stobj { ty: r_il_type(mut r)? }
+        38u8 => .Box { ty: r_il_type(mut r)? }
+        39u8 => {
+            let shape = r_il_array_shape(mut r)?
+            let ty = r_il_type(mut r)?
+            .Newarr { shape, ty }
+        }
+        40u8 => .Ldlen
+        41u8 => {
+            let ro = r_pickle_readonly(mut r)?
+            let shape = r_il_array_shape(mut r)?
+            let ty = r_il_type(mut r)?
+            .Ldelema { readonly: ro, shape, ty }
+        }
+        42u8 => .Ckfinite
+        43u8 => .Ldtoken { ty: r_il_type(mut r)? }
+        44u8 => .AddOvf
+        45u8 => .AddOvfUn
+        46u8 => .MulOvf
+        47u8 => .MulOvfUn
+        48u8 => .SubOvf
+        49u8 => .SubOvfUn
+        50u8 => .Ceq
+        51u8 => .Cgt
+        52u8 => .CgtUn
+        53u8 => .Clt
+        54u8 => .CltUn
+        55u8 => .Ldvirtftn { spec: r_il_method_spec(mut r)? }
+        56u8 => .Localloc
+        57u8 => .Rethrow
+        58u8 => .Sizeof { ty: r_il_type(mut r)? }
+        59u8 => {
+            let shape = r_il_array_shape(mut r)?
+            let ty = r_il_type(mut r)?
+            .LdelemAny { shape, ty }
+        }
+        60u8 => {
+            let shape = r_il_array_shape(mut r)?
+            let ty = r_il_type(mut r)?
+            .StelemAny { shape, ty }
+        }
+        61u8 => .UnboxAny { ty: r_il_type(mut r)? }
+        62u8 => {
+            let n = r_int32(mut r)?
+            let m = r_int32(mut r)?
+            .LdlenMulti { n, m }
+        }
+        63u8 => .Initobj { ty: r_il_type(mut r)? }
+        64u8 => .Initblk
+        65u8 => .Cpobj { ty: r_il_type(mut r)? }
+        66u8 => .Cpblk
+        _ => fail PickleError { message: "invalid pickled IL instruction tag" }
+    }
+}
+
+pub fn w_pickle_il_instr(mut w: PickleWriter, i: PickleILInstr) {
+    match i {
+        .Nop => w_byte(mut w, 0u8)
+        .Ldarg { value } => { w_byte(mut w, 1u8); w_u16(mut w, value) }
+        .Ldnull => w_byte(mut w, 2u8)
+        .Ilzero { ty } => { w_byte(mut w, 3u8); w_il_type(mut w, ty) }
+        .Call { spec } => { w_byte(mut w, 4u8); w_il_method_spec(mut w, spec) }
+        .Add => w_byte(mut w, 5u8)
+        .Sub => w_byte(mut w, 6u8)
+        .Mul => w_byte(mut w, 7u8)
+        .Div => w_byte(mut w, 8u8)
+        .DivUn => w_byte(mut w, 9u8)
+        .Rem => w_byte(mut w, 10u8)
+        .RemUn => w_byte(mut w, 11u8)
+        .And => w_byte(mut w, 12u8)
+        .Or => w_byte(mut w, 13u8)
+        .Xor => w_byte(mut w, 14u8)
+        .Shl => w_byte(mut w, 15u8)
+        .Shr => w_byte(mut w, 16u8)
+        .ShrUn => w_byte(mut w, 17u8)
+        .Neg => w_byte(mut w, 18u8)
+        .Not => w_byte(mut w, 19u8)
+        .Conv { ty } => { w_byte(mut w, 20u8); w_pickle_basic_type(mut w, ty) }
+        .ConvOvf { ty } => { w_byte(mut w, 22u8); w_pickle_basic_type(mut w, ty) }
+        .ConvOvfUn { ty } => { w_byte(mut w, 23u8); w_pickle_basic_type(mut w, ty) }
+        .Callvirt { spec } => { w_byte(mut w, 24u8); w_il_method_spec(mut w, spec) }
+        .Ldobj { ty } => { w_byte(mut w, 25u8); w_il_type(mut w, ty) }
+        .Ldstr { value } => { w_byte(mut w, 26u8); w_string(mut w, value) }
+        .Castclass { ty } => { w_byte(mut w, 27u8); w_il_type(mut w, ty) }
+        .Isinst { ty } => { w_byte(mut w, 28u8); w_il_type(mut w, ty) }
+        .Unbox { ty } => { w_byte(mut w, 29u8); w_il_type(mut w, ty) }
+        .Throw => w_byte(mut w, 30u8)
+        .Ldfld { volatility, spec } => { w_byte(mut w, 31u8); w_pickle_volatility(mut w, volatility); w_il_field_spec(mut w, spec) }
+        .Ldflda { spec } => { w_byte(mut w, 32u8); w_il_field_spec(mut w, spec) }
+        .Stfld { volatility, spec } => { w_byte(mut w, 33u8); w_pickle_volatility(mut w, volatility); w_il_field_spec(mut w, spec) }
+        .Ldsfld { volatility, spec } => { w_byte(mut w, 34u8); w_pickle_volatility(mut w, volatility); w_il_field_spec(mut w, spec) }
+        .Ldsflda { spec } => { w_byte(mut w, 35u8); w_il_field_spec(mut w, spec) }
+        .Stsfld { volatility, spec } => { w_byte(mut w, 36u8); w_pickle_volatility(mut w, volatility); w_il_field_spec(mut w, spec) }
+        .Stobj { ty } => { w_byte(mut w, 37u8); w_il_type(mut w, ty) }
+        .Box { ty } => { w_byte(mut w, 38u8); w_il_type(mut w, ty) }
+        .Newarr { shape, ty } => { w_byte(mut w, 39u8); w_il_array_shape(mut w, shape); w_il_type(mut w, ty) }
+        .Ldlen => w_byte(mut w, 40u8)
+        .Ldelema { readonly, shape, ty } => {
+            w_byte(mut w, 41u8)
+            w_pickle_readonly(mut w, readonly)
+            w_il_array_shape(mut w, shape)
+            w_il_type(mut w, ty)
+        }
+        .Ckfinite => w_byte(mut w, 42u8)
+        .Ldtoken { ty } => { w_byte(mut w, 43u8); w_il_type(mut w, ty) }
+        .AddOvf => w_byte(mut w, 44u8)
+        .AddOvfUn => w_byte(mut w, 45u8)
+        .MulOvf => w_byte(mut w, 46u8)
+        .MulOvfUn => w_byte(mut w, 47u8)
+        .SubOvf => w_byte(mut w, 48u8)
+        .SubOvfUn => w_byte(mut w, 49u8)
+        .Ceq => w_byte(mut w, 50u8)
+        .Cgt => w_byte(mut w, 51u8)
+        .CgtUn => w_byte(mut w, 52u8)
+        .Clt => w_byte(mut w, 53u8)
+        .CltUn => w_byte(mut w, 54u8)
+        .Ldvirtftn { spec } => { w_byte(mut w, 55u8); w_il_method_spec(mut w, spec) }
+        .Localloc => w_byte(mut w, 56u8)
+        .Rethrow => w_byte(mut w, 57u8)
+        .Sizeof { ty } => { w_byte(mut w, 58u8); w_il_type(mut w, ty) }
+        .LdelemAny { shape, ty } => { w_byte(mut w, 59u8); w_il_array_shape(mut w, shape); w_il_type(mut w, ty) }
+        .StelemAny { shape, ty } => { w_byte(mut w, 60u8); w_il_array_shape(mut w, shape); w_il_type(mut w, ty) }
+        .UnboxAny { ty } => { w_byte(mut w, 61u8); w_il_type(mut w, ty) }
+        .LdlenMulti { n, m } => { w_byte(mut w, 62u8); w_int32(mut w, n); w_int32(mut w, m) }
+        .Initobj { ty } => { w_byte(mut w, 63u8); w_il_type(mut w, ty) }
+        .Initblk => w_byte(mut w, 64u8)
+        .Cpobj { ty } => { w_byte(mut w, 65u8); w_il_type(mut w, ty) }
+        .Cpblk => w_byte(mut w, 66u8)
+    }
+}
+
+pub fn r_raw_u32(mut r: PickleReader) -> u32 fails { PickleError } {
+    if r.main_pos + 4u64 > r.main.len() {
+        fail PickleError { message: "unexpected end of raw pickle word" }
+    }
+    let p = r.main_pos
+    let b0 = r.main[p].to_u32()
+    let b1 = r.main[p + 1u64].to_u32()
+    let b2 = r.main[p + 2u64].to_u32()
+    let b3 = r.main[p + 3u64].to_u32()
+    r.main_pos += 4
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+pub fn w_raw_u32(mut w: PickleWriter, v: u32) {
+    w.main.push((v & 0xFFu32).to_u8())
+    w.main.push(((v >> 8u32) & 0xFFu32).to_u8())
+    w.main.push(((v >> 16u32) & 0xFFu32).to_u8())
+    w.main.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+pub fn w_patch_raw_u32(mut w: PickleWriter, pos: u64, v: u32) {
+    w.main[pos] = (v & 0xFFu32).to_u8()
+    w.main[pos + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    w.main[pos + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    w.main[pos + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}

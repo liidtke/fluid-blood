@@ -1,0 +1,735 @@
+/// .NET oracle tests for util/literals.blood.
+/// Expected float, decimal, and bigint vectors are generated from .NET 10 by
+/// `dotnet fsi tools/litgen/litgen.fsx` and embedded deterministically here.
+namespace util
+
+@derive(Copy, Eq)
+priv enum DecExpect { Good, Ovf, Bad }
+
+test "integer conversions mirror F# Core ParseInt32/ParseInt64/ParseUInt32/ParseUInt64" {
+    assert parse_int32_conv("0")? == 0
+    assert parse_int32_conv("+42")? == 42
+    assert parse_int32_conv("  1_234  ")? == 1234
+    assert parse_int32_conv("-2147483648")? == -2147483648
+    assert parse_int32_conv("2147483647")? == 2147483647
+    assert parse_int32_conv("0xFFFFFFFF")? == -1
+    assert parse_int32_conv("0X80000000")? == -2147483648
+    assert parse_int32_conv("-0x80000000")? == -2147483648
+    assert parse_int32_conv("-0x10")? == -16
+    assert parse_int32_conv("0o37777777777")? == -1
+    assert parse_int32_conv("0b11111111111111111111111111111111")? == -1
+
+    assert parse_int64_conv("0xFFFFFFFFFFFFFFFF")? == -1
+    assert parse_int64_conv("0x8000000000000000")? == -9223372036854775808
+    assert parse_int64_conv("-0x8000000000000000")? == -9223372036854775808
+    assert parse_int64_conv("-0x10")? == -16
+    assert parse_int64_conv("0o1777777777777777777777")? == -1
+    assert parse_int64_conv("0b1111111111111111111111111111111111111111111111111111111111111111")? == -1
+    assert parse_int64_conv("9_223_372_036_854_775_807")? == 9223372036854775807
+    assert parse_int64_conv("-9_223_372_036_854_775_808")? == -9223372036854775808
+
+    assert parse_uint32_conv("4294967295")? == 4294967295u32
+    assert parse_uint32_conv("0xFFFFFFFF")? == 4294967295u32
+    assert parse_uint32_conv("0o37777777777")? == 4294967295u32
+    assert parse_uint32_conv("-0")? == 0u32
+    assert parse_uint32_conv("+7")? == 7u32
+    assert parse_uint64_conv("18446744073709551615")? == 18446744073709551615u64
+    assert parse_uint64_conv("0xFFFFFFFFFFFFFFFF")? == 18446744073709551615u64
+    assert parse_uint64_conv("0b1111111111111111111111111111111111111111111111111111111111111111")? == 18446744073709551615u64
+    assert parse_uint64_conv("-0")? == 0u64
+
+    assert parse_int8_conv("127")? == 127i8
+    assert parse_int8_conv("-128")? == -128i8
+    assert parse_int16_conv("-32768")? == -32768i16
+    assert parse_uint8_conv("255")? == 255u8
+    assert parse_uint16_conv("65535")? == 65535u16
+
+    let ovf1 = try { let _ = parse_int32_conv("0x100000000")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert ovf1
+    let ovf2 = try { let _ = parse_int32_conv("2147483648")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert ovf2
+    let ovf3 = try { let _ = parse_int64_conv("9223372036854775808")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert ovf3
+    let ovf4 = try { let _ = parse_int64_conv("0x10000000000000000")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert ovf4
+    let ovf5 = try { let _ = parse_uint32_conv("4294967296")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert ovf5
+    let ovf6 = try { let _ = parse_uint64_conv("18446744073709551616")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert ovf6
+    let ovf7 = try { let _ = parse_uint64_conv("-1")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert ovf7
+    // ParseSByte/ParseInt16 use conv.ovf on ParseInt32, so 0x80 overflows the conversion (unlike literal 0x80y).
+    let ovf8 = try { let _ = parse_int8_conv("0x80")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert ovf8
+    let ovf9 = try { let _ = parse_int8_conv("128")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert ovf9
+    let ovf10 = try { let _ = parse_uint8_conv("256")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert ovf10
+    let ovf11 = try { let _ = parse_uint16_conv("65536")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert ovf11
+
+    let bad1 = try { let _ = parse_int32_conv("")?; false } catch { std.Malformed { .. } => true, std.Overflow {} => false }
+    assert bad1
+    let bad2 = try { let _ = parse_int32_conv("0x")?; false } catch { std.Malformed { .. } => true, std.Overflow {} => false }
+    assert bad2
+    let bad3 = try { let _ = parse_int32_conv("12x")?; false } catch { std.Malformed { .. } => true, std.Overflow {} => false }
+    assert bad3
+    let bad4 = try { let _ = parse_int64_conv("+0x10")?; false } catch { std.Malformed { .. } => true, std.Overflow {} => false }
+    assert bad4
+    assert parse_uint64_conv(" 0x10 ")? == 16u64
+    let bad5 = try { let _ = parse_uint64_conv("+0x10")?; false } catch { std.Malformed { .. } => true, std.Overflow {} => false }
+    assert bad5
+}
+
+test "integer literal tokens and complete literals cover bases, underscores, signs, and bad-max folding" {
+    let t8 = parse_int8_token("128")?
+    assert t8.value == -128i8 && t8.bad_max
+    let t8x = parse_int8_token("0x80")?
+    assert t8x.value == -128i8 && !t8x.bad_max
+    let t8f = parse_int8_token("0xFF")?
+    assert t8f.value == -1i8 && !t8f.bad_max
+    let t8u = parse_int8_token("1_27")?
+    assert t8u.value == 127i8 && !t8u.bad_max
+    assert parse_int16_token("32768")?.bad_max
+    assert parse_int16_token("0x8000")?.value == -32768i16
+    assert parse_int32_token("2147483648")?.bad_max
+    assert parse_int32_token("0x80000000")?.value == -2147483648
+    assert parse_int64_token("9223372036854775808")?.bad_max
+    assert parse_int64_token("0x8000000000000000")?.value == -9223372036854775808
+    assert parse_nativeint_token("9223372036854775808")?.bad_max
+
+    assert parse_int8("-128")? == -128i8
+    assert parse_int8("-0x80")? == -128i8
+    assert parse_int8("0x7F")? == 127i8
+    assert parse_int8("0x81")? == -127i8
+    assert parse_int8("-0x81")? == 127i8
+    assert parse_int8("0b11111111")? == -1i8
+    assert parse_int8("0o177")? == 127i8
+    assert parse_int8("+127")? == 127i8
+    assert parse_int8("1_2_7")? == 127i8
+    assert parse_int16("-32768")? == -32768i16
+    assert parse_int16("0xFFFF")? == -1i16
+    assert parse_int16("0x7FFF")? == 32767i16
+    assert parse_int32("-2147483648")? == -2147483648
+    assert parse_int32("2147483647")? == 2147483647
+    assert parse_int32("0xFFFFFFFF")? == -1
+    assert parse_int32("0x80000000")? == -2147483648
+    assert parse_int32("-0x80000000")? == -2147483648
+    assert parse_int32("2_147_483_647")? == 2147483647
+    assert parse_int32("+42")? == 42
+    assert parse_int64("-9223372036854775808")? == -9223372036854775808
+    assert parse_int64("9223372036854775807")? == 9223372036854775807
+    assert parse_int64("0xFFFFFFFFFFFFFFFF")? == -1
+    assert parse_int64("0x8000000000000000")? == -9223372036854775808
+    assert parse_int64("-0x8000000000000000")? == -9223372036854775808
+    assert parse_nativeint("-9223372036854775808")? == -9223372036854775808
+    assert parse_nativeint("0xFFFFFFFFFFFFFFFF")? == -1
+
+    assert parse_uint8("255")? == 255u8
+    assert parse_uint8("0xFF")? == 255u8
+    assert parse_uint8("0b1111_1111")? == 255u8
+    assert parse_uint16("65535")? == 65535u16
+    assert parse_uint16("0xFFFF")? == 65535u16
+    assert parse_uint32("4294967295")? == 4294967295u32
+    assert parse_uint32("0xFFFFFFFF")? == 4294967295u32
+    assert parse_uint32("0xFFFF_FFFF")? == 4294967295u32
+    assert parse_uint64("18446744073709551615")? == 18446744073709551615u64
+    assert parse_uint64("0xFFFFFFFFFFFFFFFF")? == 18446744073709551615u64
+    assert parse_uint64("0xFFFF_FFFF_FFFF_FFFF")? == 18446744073709551615u64
+    assert parse_uint64("0b1111111111111111111111111111111111111111111111111111111111111111")? == 18446744073709551615u64
+    assert parse_unativeint("0xFFFFFFFFFFFFFFFF")? == 18446744073709551615u64
+
+    let fail = try { let _ = parse_int8("128")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert fail
+    let fail2 = try { let _ = parse_int8("+128")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert fail2
+    let fail3 = try { let _ = parse_int8("-129")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert fail3
+    let fail4 = try { let _ = parse_int16("32768")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert fail4
+    let fail5 = try { let _ = parse_int32("2147483648")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert fail5
+    let fail6 = try { let _ = parse_int32("+2147483648")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert fail6
+    let fail7 = try { let _ = parse_int32_token("4294967295")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert fail7
+    let fail8 = try { let _ = parse_int64("9223372036854775808")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert fail8
+    let fail9 = try { let _ = parse_int64("-9223372036854775809")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert fail9
+    let fail10 = try { let _ = parse_uint8("256")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert fail10
+    let fail11 = try { let _ = parse_uint16("65536")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert fail11
+    let fail12 = try { let _ = parse_uint32("4294967296")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert fail12
+    let fail13 = try { let _ = parse_uint32("0x100000000")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert fail13
+    let fail14 = try { let _ = parse_uint32("0xFFFFFFFFFFFFFFFF")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert fail14
+    let fail15 = try { let _ = parse_uint64("18446744073709551616")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert fail15
+    let fail16 = try { let _ = parse_uint64("-1")?; false } catch { std.Malformed { .. } => true, std.Overflow {} => false }
+    assert fail16
+    let fail17 = try { let _ = parse_int32("")?; false } catch { std.Malformed { .. } => true, std.Overflow {} => false }
+    assert fail17
+    let fail18 = try { let _ = parse_int32("0x")?; false } catch { std.Malformed { .. } => true, std.Overflow {} => false }
+    assert fail18
+    let fail19 = try { let _ = parse_int32(" 12")?; false } catch { std.Malformed { .. } => true, std.Overflow {} => false }
+    assert fail19
+    let fail20 = try { let _ = parse_uint32("+1")?; false } catch { std.Malformed { .. } => true, std.Overflow {} => false }
+    assert fail20
+}
+
+test "float parsing matches .NET Double.Parse and Single.Parse bits across edges" {
+    let f64_cases: Vec<(str, u64)> = [
+        ("0", 0x0000000000000000u64),
+        ("-0", 0x8000000000000000u64),
+        ("+0", 0x0000000000000000u64),
+        ("0.0", 0x0000000000000000u64),
+        ("-0.0", 0x8000000000000000u64),
+        ("0.0000", 0x0000000000000000u64),
+        ("-0.0000e-5", 0x8000000000000000u64),
+        ("1", 0x3FF0000000000000u64),
+        ("1.0", 0x3FF0000000000000u64),
+        ("-1.0", 0xBFF0000000000000u64),
+        ("+1.5", 0x3FF8000000000000u64),
+        (" 1.5 ", 0x3FF8000000000000u64),
+        ("\t-1.5\n", 0xBFF8000000000000u64),
+        ("1.", 0x3FF0000000000000u64),
+        (".5", 0x3FE0000000000000u64),
+        ("+.123", 0x3FBF7CED916872B0u64),
+        ("1.e2", 0x4059000000000000u64),
+        ("1e2", 0x4059000000000000u64),
+        ("1E+2", 0x4059000000000000u64),
+        ("1e-2", 0x3F847AE147AE147Bu64),
+        ("123.456e-7", 0x3EE9E3FE580F5494u64),
+        ("1.234e+10", 0x4206FC2BA8000000u64),
+        ("0.1", 0x3FB999999999999Au64),
+        ("0.2", 0x3FC999999999999Au64),
+        ("0.3", 0x3FD3333333333333u64),
+        ("0.30000000000000004", 0x3FD3333333333334u64),
+        ("3.141592653589793", 0x400921FB54442D18u64),
+        ("2.718281828459045", 0x4005BF0A8B145769u64),
+        ("9007199254740992", 0x4340000000000000u64),
+        ("9007199254740993", 0x4340000000000000u64),
+        ("9007199254740994", 0x4340000000000001u64),
+        ("9007199254740995", 0x4340000000000002u64),
+        ("4503599627370496", 0x4330000000000000u64),
+        ("4503599627370497", 0x4330000000000001u64),
+        ("1.7976931348623157e308", 0x7FEFFFFFFFFFFFFFu64),
+        ("1.7976931348623158e308", 0x7FEFFFFFFFFFFFFFu64),
+        ("1.7976931348623159e308", 0x7FF0000000000000u64),
+        ("-1.7976931348623157e308", 0xFFEFFFFFFFFFFFFFu64),
+        ("1e308", 0x7FE1CCF385EBC8A0u64),
+        ("1e309", 0x7FF0000000000000u64),
+        ("-1e309", 0xFFF0000000000000u64),
+        ("1e400", 0x7FF0000000000000u64),
+        ("1e-308", 0x000730D67819E8D2u64),
+        ("1e-320", 0x00000000000007E8u64),
+        ("1e-323", 0x0000000000000002u64),
+        ("1e-324", 0x0000000000000000u64),
+        ("1e-400", 0x0000000000000000u64),
+        ("4.9406564584124654e-324", 0x0000000000000001u64),
+        ("2.4703282292062327e-324", 0x0000000000000000u64),
+        ("2.4703282292062328e-324", 0x0000000000000001u64),
+        ("5e-324", 0x0000000000000001u64),
+        ("2.5e-324", 0x0000000000000001u64),
+        ("3e-324", 0x0000000000000001u64),
+        ("2.2250738585072011e-308", 0x000FFFFFFFFFFFFFu64),
+        ("2.2250738585072012e-308", 0x0010000000000000u64),
+        ("2.2250738585072013e-308", 0x0010000000000000u64),
+        ("2.2250738585072014e-308", 0x0010000000000000u64),
+        ("7.038531e-26", 0x3AB5C87FB0000000u64),
+        ("7.038531e-26", 0x3AB5C87FB0000000u64),
+        ("1.40129846e-45", 0x369FFFFFFE57D2BCu64),
+        ("1.4e-45", 0x369FF868BF4D956Au64),
+        ("7.006492321624086e-46", 0x3690000000000000u64),
+        ("1e-45", 0x3696D601AD376AB9u64),
+        ("1e-46", 0x366244CE242C5561u64),
+        ("3.4028234663852886e38", 0x47EFFFFFE0000000u64),
+        ("3.4028235e38", 0x47EFFFFFE54DAFF8u64),
+        ("3.4028235677973362e38", 0x47EFFFFFEFFFFFFFu64),
+        ("3.4028235677973366e38", 0x47EFFFFFF0000000u64),
+        ("3.4028236e38", 0x47EFFFFFF514A7BCu64),
+        ("1.1754943508222875e-38", 0x3810000000000000u64),
+        ("1.1754944e-38", 0x381000000B3AEEABu64),
+        ("1.1754942e-38", 0x380FFFFFBB1DD6A1u64),
+        ("1234567890123456789012345678901234567890.1234567890123456789", 0x480D064903AE06E0u64),
+        ("0.000000000000000000000000000000000000000000001234567890123456789012345", 0x369C314ABEA0AA7Fu64),
+        ("1.000000000000000000000000000000000000000000000000000000000000000000000000000001", 0x3FF0000000000000u64),
+        ("1.0000000000000000000000000000000000000000000000000000000000000000000000000000001", 0x3FF0000000000000u64),
+        ("3.14159265358979323846264338327950288419716939937510582097494459230781640628620899", 0x400921FB54442D18u64),
+        ("99999999999999999999999999999999999999999999999999999999999999999999999999999999", 0x508AFCEF51F0FB5Fu64),
+        ("10000000000000000000000000000000000000000000000000000000000000000000000000000000", 0x50559725DB272F7Fu64),
+        ("179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368", 0x7FEFFFFFFFFFFFFFu64),
+        ("179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497791", 0x7FEFFFFFFFFFFFFFu64),
+        ("0.50000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001", 0x3FE0000000000000u64),
+        ("NaN", 0xFFF8000000000000u64),
+        ("-NaN", 0xFFF8000000000000u64),
+        ("+NaN", 0xFFF8000000000000u64),
+        ("nan", 0xFFF8000000000000u64),
+        ("  -nAn  ", 0xFFF8000000000000u64),
+        ("Infinity", 0x7FF0000000000000u64),
+        ("+Infinity", 0x7FF0000000000000u64),
+        ("-Infinity", 0xFFF0000000000000u64),
+        ("+infinity", 0x7FF0000000000000u64),
+        ("-inFiNiTy", 0xFFF0000000000000u64),
+    ]
+    for (s, want) in f64_cases {
+        let got = parse_f64(s)?
+        assert got.to_bits() == want
+    }
+    let f32_cases: Vec<(str, u32)> = [
+        ("0", 0x00000000u32),
+        ("-0", 0x80000000u32),
+        ("+0", 0x00000000u32),
+        ("0.0", 0x00000000u32),
+        ("-0.0", 0x80000000u32),
+        ("0.0000", 0x00000000u32),
+        ("-0.0000e-5", 0x80000000u32),
+        ("1", 0x3F800000u32),
+        ("1.0", 0x3F800000u32),
+        ("-1.0", 0xBF800000u32),
+        ("+1.5", 0x3FC00000u32),
+        (" 1.5 ", 0x3FC00000u32),
+        ("\t-1.5\n", 0xBFC00000u32),
+        ("1.", 0x3F800000u32),
+        (".5", 0x3F000000u32),
+        ("+.123", 0x3DFBE76Du32),
+        ("1.e2", 0x42C80000u32),
+        ("1e2", 0x42C80000u32),
+        ("1E+2", 0x42C80000u32),
+        ("1e-2", 0x3C23D70Au32),
+        ("123.456e-7", 0x374F1FF3u32),
+        ("1.234e+10", 0x5037E15Du32),
+        ("0.1", 0x3DCCCCCDu32),
+        ("0.2", 0x3E4CCCCDu32),
+        ("0.3", 0x3E99999Au32),
+        ("0.30000000000000004", 0x3E99999Au32),
+        ("3.141592653589793", 0x40490FDBu32),
+        ("2.718281828459045", 0x402DF854u32),
+        ("9007199254740992", 0x5A000000u32),
+        ("9007199254740993", 0x5A000000u32),
+        ("9007199254740994", 0x5A000000u32),
+        ("9007199254740995", 0x5A000000u32),
+        ("4503599627370496", 0x59800000u32),
+        ("4503599627370497", 0x59800000u32),
+        ("1.7976931348623157e308", 0x7F800000u32),
+        ("1.7976931348623158e308", 0x7F800000u32),
+        ("1.7976931348623159e308", 0x7F800000u32),
+        ("-1.7976931348623157e308", 0xFF800000u32),
+        ("1e308", 0x7F800000u32),
+        ("1e309", 0x7F800000u32),
+        ("-1e309", 0xFF800000u32),
+        ("1e400", 0x7F800000u32),
+        ("1e-308", 0x00000000u32),
+        ("1e-320", 0x00000000u32),
+        ("1e-323", 0x00000000u32),
+        ("1e-324", 0x00000000u32),
+        ("1e-400", 0x00000000u32),
+        ("4.9406564584124654e-324", 0x00000000u32),
+        ("2.4703282292062327e-324", 0x00000000u32),
+        ("2.4703282292062328e-324", 0x00000000u32),
+        ("5e-324", 0x00000000u32),
+        ("2.5e-324", 0x00000000u32),
+        ("3e-324", 0x00000000u32),
+        ("2.2250738585072011e-308", 0x00000000u32),
+        ("2.2250738585072012e-308", 0x00000000u32),
+        ("2.2250738585072013e-308", 0x00000000u32),
+        ("2.2250738585072014e-308", 0x00000000u32),
+        ("7.038531e-26", 0x15AE43FDu32),
+        ("7.038531e-26", 0x15AE43FDu32),
+        ("1.40129846e-45", 0x00000001u32),
+        ("1.4e-45", 0x00000001u32),
+        ("7.006492321624086e-46", 0x00000001u32),
+        ("1e-45", 0x00000001u32),
+        ("1e-46", 0x00000000u32),
+        ("3.4028234663852886e38", 0x7F7FFFFFu32),
+        ("3.4028235e38", 0x7F7FFFFFu32),
+        ("3.4028235677973362e38", 0x7F7FFFFFu32),
+        ("3.4028235677973366e38", 0x7F7FFFFFu32),
+        ("3.4028236e38", 0x7F800000u32),
+        ("1.1754943508222875e-38", 0x00800000u32),
+        ("1.1754944e-38", 0x00800000u32),
+        ("1.1754942e-38", 0x007FFFFFu32),
+        ("1234567890123456789012345678901234567890.1234567890123456789", 0x7F800000u32),
+        ("0.000000000000000000000000000000000000000000001234567890123456789012345", 0x00000001u32),
+        ("1.000000000000000000000000000000000000000000000000000000000000000000000000000001", 0x3F800000u32),
+        ("1.0000000000000000000000000000000000000000000000000000000000000000000000000000001", 0x3F800000u32),
+        ("3.14159265358979323846264338327950288419716939937510582097494459230781640628620899", 0x40490FDBu32),
+        ("99999999999999999999999999999999999999999999999999999999999999999999999999999999", 0x7F800000u32),
+        ("10000000000000000000000000000000000000000000000000000000000000000000000000000000", 0x7F800000u32),
+        ("179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368", 0x7F800000u32),
+        ("179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497791", 0x7F800000u32),
+        ("0.50000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001", 0x3F000000u32),
+        ("NaN", 0xFFC00000u32),
+        ("-NaN", 0xFFC00000u32),
+        ("+NaN", 0xFFC00000u32),
+        ("nan", 0xFFC00000u32),
+        ("  -nAn  ", 0xFFC00000u32),
+        ("Infinity", 0x7F800000u32),
+        ("+Infinity", 0x7F800000u32),
+        ("-Infinity", 0xFF800000u32),
+        ("+infinity", 0x7F800000u32),
+        ("-inFiNiTy", 0xFF800000u32),
+    ]
+    for (s, want) in f32_cases {
+        let got = parse_f32(s)?
+        assert got.to_bits() == want
+    }
+let float_bad: Vec<str> = ["", ".", "+", "-", "+.", "-.", "1e", "1e+", "1e-", "1..2", "1.2.3", "inf", "+inf", "-inf", "INF", "infinityx", "nanx", " 1 . 5", "1 0", "1,000", "0x10", "0x1p2", "1.0d", "1.0f", "1.0m", " ", "--1", "++1", "1e2.3"]
+    for s in float_bad {
+        let bad64 = try { let _ = parse_f64(s)?; false } catch { std.Malformed { .. } => true }
+        assert bad64
+        let bad32 = try { let _ = parse_f32(s)?; false } catch { std.Malformed { .. } => true }
+        assert bad32
+    }
+}
+
+test "float literal suffixes, underscores, and hex bit-pattern literals" {
+    assert parse_f64("1_0.5")?.to_bits() == parse_f64("10.5")?.to_bits()
+    assert parse_f32("1_0.5")?.to_bits() == parse_f32("10.5")?.to_bits()
+    assert parse_f64("1__0_._5")?.to_bits() == parse_f64("10.5")?.to_bits()
+    assert parse_f32_literal("1.5f")?.to_bits() == 0x3FC00000u32
+    assert parse_f32_literal("1_0F")?.to_bits() == 0x41200000u32
+    assert parse_f32_literal("0f")?.to_bits() == 0x00000000u32
+    assert parse_f32_literal("-0F")?.to_bits() == 0x80000000u32
+    assert parse_f64_literal("-2.5")?.to_bits() == 0xC004000000000000u64
+    assert f32_from_bits(0x3F800000u32) == 1.0f32
+    assert f64_from_bits(0x3FF0000000000000u64) == 1.0f64
+
+    assert parse_f32_hex_bits("0x3F80_0000")? == 0x3F800000u32
+    assert parse_f32_hex_literal("0x3f800000lf")?.to_bits() == 0x3F800000u32
+    assert parse_f32_hex_literal("0x80000000lf")?.to_bits() == 0x80000000u32
+    assert parse_f32_hex_literal("0x7f800000lf")?.to_bits() == 0x7F800000u32
+    assert parse_f32_hex_literal("0xff800000lf")?.to_bits() == 0xFF800000u32
+    assert parse_f32_hex_literal("1065353216")?.to_bits() == 0x3F800000u32
+    assert parse_f64_hex_bits("0x3FF0_0000_0000_0000")? == 0x3FF0000000000000u64
+    assert parse_f64_hex_literal("0x3ff0000000000000LF")?.to_bits() == 0x3FF0000000000000u64
+    assert parse_f64_hex_literal("0x8000000000000000LF")?.to_bits() == 0x8000000000000000u64
+    assert parse_f64_hex_literal("0x7ff0000000000000LF")?.to_bits() == 0x7FF0000000000000u64
+    assert parse_f64_hex_literal("0xFFFFFFFFFFFFFFFFLF")?.to_bits() == 0xFFFFFFFFFFFFFFFFu64
+    assert parse_f64_hex_bits("0xFFFF_FFFF_FFFF_FFFF")? == 0xFFFFFFFFFFFFFFFFu64
+
+    let ovf1 = try { let _ = parse_f32_hex_literal("0x100000000lf")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert ovf1
+    let ovf2 = try { let _ = parse_f32_hex_literal("0xFFFFFFFFFFFFFFFFlf")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert ovf2
+    let ovf3 = try { let _ = parse_f64_hex_literal("0x10000000000000000LF")?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+    assert ovf3
+    let bad = try { let _ = parse_f32_hex_literal("0xGHI")?; false } catch { std.Malformed { .. } => true, std.Overflow {} => false }
+    assert bad
+}
+
+test "decimal parsing matches System.Decimal.GetBits oracle vectors" {
+    let cases: Vec<(str, DecExpect, u32, u32, u32, u32)> = [
+        ("0", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32),
+        ("-0", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x80000000u32),
+        ("+0", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32),
+        ("0.0", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00010000u32),
+        ("0.00", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00020000u32),
+        ("-0.00", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x80020000u32),
+        ("0.0000000000000000000000000000", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("1", .Good, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x00000000u32),
+        ("+1", .Good, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x00000000u32),
+        ("-1", .Good, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x80000000u32),
+        ("1.0", .Good, 0x0000000Au32, 0x00000000u32, 0x00000000u32, 0x00010000u32),
+        ("1.00", .Good, 0x00000064u32, 0x00000000u32, 0x00000000u32, 0x00020000u32),
+        ("1.20", .Good, 0x00000078u32, 0x00000000u32, 0x00000000u32, 0x00020000u32),
+        ("001.20", .Good, 0x00000078u32, 0x00000000u32, 0x00000000u32, 0x00020000u32),
+        ("1.20e0", .Good, 0x00000078u32, 0x00000000u32, 0x00000000u32, 0x00020000u32),
+        ("120e-2", .Good, 0x00000078u32, 0x00000000u32, 0x00000000u32, 0x00020000u32),
+        ("120e-1", .Good, 0x00000078u32, 0x00000000u32, 0x00000000u32, 0x00010000u32),
+        ("1200e-2", .Good, 0x000004B0u32, 0x00000000u32, 0x00000000u32, 0x00020000u32),
+        ("1200e-3", .Good, 0x000004B0u32, 0x00000000u32, 0x00000000u32, 0x00030000u32),
+        ("1e2", .Good, 0x00000064u32, 0x00000000u32, 0x00000000u32, 0x00000000u32),
+        ("100e-2", .Good, 0x00000064u32, 0x00000000u32, 0x00000000u32, 0x00020000u32),
+        ("1.2e1", .Good, 0x0000000Cu32, 0x00000000u32, 0x00000000u32, 0x00000000u32),
+        ("1.20e1", .Good, 0x00000078u32, 0x00000000u32, 0x00000000u32, 0x00010000u32),
+        ("1.20e-1", .Good, 0x00000078u32, 0x00000000u32, 0x00000000u32, 0x00030000u32),
+        ("123.4500e-2", .Good, 0x0012D644u32, 0x00000000u32, 0x00000000u32, 0x00060000u32),
+        ("1234500e-4", .Good, 0x0012D644u32, 0x00000000u32, 0x00000000u32, 0x00040000u32),
+        ("1.2300", .Good, 0x0000300Cu32, 0x00000000u32, 0x00000000u32, 0x00040000u32),
+        ("1.2300e-1", .Good, 0x0000300Cu32, 0x00000000u32, 0x00000000u32, 0x00050000u32),
+        ("1e-27", .Good, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x001B0000u32),
+        ("1e-28", .Good, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("1e-29", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("1e-30", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("10e-29", .Good, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("1.00e-28", .Good, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("0.00e-29", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("-0.", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x80000000u32),
+        ("-0e0", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x80000000u32),
+        ("-0e-29", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x801C0000u32),
+        ("-0e-30", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x801C0000u32),
+        ("0e999999999", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32),
+        ("0e-999999999", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("79228162514264337593543950335", .Good, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0x00000000u32),
+        ("79228162514264337593543950335.0", .Good, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0x00000000u32),
+        ("79228162514264337593543950335.4", .Good, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0x00000000u32),
+        ("79228162514264337593543950335.5", .Ovf, 0u32, 0u32, 0u32, 0u32),
+        ("79228162514264337593543950334.5", .Good, 0xFFFFFFFEu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0x00000000u32),
+        ("79228162514264337593543950336", .Ovf, 0u32, 0u32, 0u32, 0u32),
+        ("1e28", .Good, 0x10000000u32, 0x3E250261u32, 0x204FCE5Eu32, 0x00000000u32),
+        ("1e29", .Ovf, 0u32, 0u32, 0u32, 0u32),
+        ("1e100000000", .Ovf, 0u32, 0u32, 0u32, 0u32),
+        ("1e-100000000", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("1e2147483647", .Ovf, 0u32, 0u32, 0u32, 0u32),
+        ("1e-2147483648", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("1e99999999999999999999", .Ovf, 0u32, 0u32, 0u32, 0u32),
+        ("1e-99999999999999999999", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("1234567890123456789012345678", .Good, 0xBE38F34Eu32, 0x6D797A91u32, 0x03FD35EBu32, 0x00000000u32),
+        ("12345678901234567890123456789", .Good, 0x6E398115u32, 0x46BEC9B1u32, 0x27E41B32u32, 0x00000000u32),
+        ("123456789012345678901234567890", .Ovf, 0u32, 0u32, 0u32, 0u32),
+        ("1.2345678901234567890123456789", .Good, 0x6E398115u32, 0x46BEC9B1u32, 0x27E41B32u32, 0x001C0000u32),
+        ("1.23456789012345678901234567895", .Good, 0x6E398116u32, 0x46BEC9B1u32, 0x27E41B32u32, 0x001C0000u32),
+        ("1.23456789012345678901234567885", .Good, 0x6E398114u32, 0x46BEC9B1u32, 0x27E41B32u32, 0x001C0000u32),
+        ("1.23456789012345678901234567894", .Good, 0x6E398115u32, 0x46BEC9B1u32, 0x27E41B32u32, 0x001C0000u32),
+        ("9.9999999999999999999999999999", .Good, 0x10000000u32, 0x3E250261u32, 0x204FCE5Eu32, 0x001B0000u32),
+        ("0.00000000000000000000000000001", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("0.00000000000000000000000000005", .Good, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("0.00000000000000000000000000015", .Good, 0x00000002u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("0.00000000000000000000000000025", .Good, 0x00000002u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("3.0500000000000000000001e-27", .Good, 0x0000001Fu32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("3.05000000000000000000001e-27", .Good, 0x0000001Fu32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("1.5e-28", .Good, 0x00000002u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("2.5e-28", .Good, 0x00000002u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("3.5e-28", .Good, 0x00000004u32, 0x00000000u32, 0x00000000u32, 0x001C0000u32),
+        ("1.23456789012345678901234567885e0", .Good, 0x6E398114u32, 0x46BEC9B1u32, 0x27E41B32u32, 0x001C0000u32),
+        (" 1.5 ", .Good, 0x0000000Fu32, 0x00000000u32, 0x00000000u32, 0x00010000u32),
+        ("\t-1.5\n", .Good, 0x0000000Fu32, 0x00000000u32, 0x00000000u32, 0x80010000u32),
+        ("1+", .Good, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x00000000u32),
+        ("1-", .Good, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x80000000u32),
+        ("1,234.5", .Good, 0x00003039u32, 0x00000000u32, 0x00000000u32, 0x00010000u32),
+        ("1,23.5", .Good, 0x000004D3u32, 0x00000000u32, 0x00000000u32, 0x00010000u32),
+        ("1,2.3", .Good, 0x0000007Bu32, 0x00000000u32, 0x00000000u32, 0x00010000u32),
+        ("1,2e1", .Good, 0x00000078u32, 0x00000000u32, 0x00000000u32, 0x00000000u32),
+        ("1,", .Good, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x00000000u32),
+        ("1,,2", .Good, 0x0000000Cu32, 0x00000000u32, 0x00000000u32, 0x00000000u32),
+        ("1,2,3", .Good, 0x0000007Bu32, 0x00000000u32, 0x00000000u32, 0x00000000u32),
+        ("1234567.89", .Good, 0x075BCD15u32, 0x00000000u32, 0x00000000u32, 0x00020000u32),
+        ("1e000000000000000000000000000001", .Good, 0x0000000Au32, 0x00000000u32, 0x00000000u32, 0x00000000u32),
+        ("1e-000000000000000000000000000001", .Good, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x00010000u32),
+        ("12345678901234567890123456789012345", .Ovf, 0u32, 0u32, 0u32, 0u32),
+        ("123456789012345678901234567890e-10", .Good, 0x6E398115u32, 0x46BEC9B1u32, 0x27E41B32u32, 0x00090000u32),
+    ]
+    for (s, st, lo, mid, hi, flags) in cases {
+        match st {
+            .Good => {
+                let d = parse_decimal(s)?
+                let b = d.bits()
+                assert b.lo == lo && b.mid == mid && b.hi == hi && b.flags == flags
+            }
+            .Ovf => {
+                let got = try { let _ = parse_decimal(s)?; false } catch { std.Overflow {} => true, std.Malformed { .. } => false }
+                assert got
+            }
+            .Bad => {
+                let got = try { let _ = parse_decimal(s)?; false } catch { std.Malformed { .. } => true, std.Overflow {} => false }
+                assert got
+            }
+        }
+    }
+let decimal_bad: Vec<str> = ["", ".", "+", "-", "+.", "-.", "NaN", "inf", "1e", "1e+", "1e-", "1.2.3", ",1", "1 ,2", "1, 2", "+-1", "- 1", "1e2.3", "1e 2", "1 e2", "1/2", "0x10", "1e2e3", "--1"]
+    for s in decimal_bad {
+        let bad = try { let _ = parse_decimal(s)?; false } catch { std.Malformed { .. } => true, std.Overflow {} => false }
+        assert bad
+    }
+}
+
+test "decimal representation, suffix trimming, underscore removal, and normalization" {
+    let a = parse_decimal("1.20")?
+    assert a.scale() == 2u8
+    assert !a.is_negative() && !a.is_zero()
+    let b = parse_decimal_literal("1.20M")?
+    assert a.same_bits(b)
+    let c = parse_decimal_literal("1_000.50m")?
+    let d = parse_decimal("1000.50")?
+    assert c.same_bits(d)
+    assert parse_decimal_literal("1.20")?.same_bits(a)
+
+    let n1 = Decimal.normalize(parse_decimal("1.200")?)
+    let n2 = parse_decimal("1.2")?
+    assert n1.same_bits(n2)
+    assert Decimal.normalize(parse_decimal("2.50")?).same_bits(parse_decimal("2.5")?)
+    assert Decimal.normalize(parse_decimal("-0.00")?).same_bits(parse_decimal("-0")?)
+    assert Decimal.normalize(parse_decimal("1200e-3")?).same_bits(parse_decimal("1.2")?)
+    assert Decimal.normalize(Decimal.zero()).same_bits(Decimal.zero())
+
+    let db = DecimalBits { lo: 1u32, mid: 2u32, hi: 3u32, flags: 0x8001_0000u32 }
+    let dd = Decimal.from_bits(db.lo, db.mid, db.hi, db.flags)?
+    assert dd.bits() == db
+    assert dd.scale() == 1u8
+    assert dd.is_negative()
+    assert !dd.is_zero()
+    assert Decimal.from_parts(1u32, 2u32, 3u32, true, 1u8)?.same_bits(dd)
+    assert !Decimal.zero().is_negative() && Decimal.zero().is_zero()
+
+    let ib1 = try { let _ = Decimal.from_bits(0u32, 0u32, 0u32, 0x001D_0000u32)?; false } catch { std.Malformed { .. } => true }
+    assert ib1
+    let ib2 = try { let _ = Decimal.from_bits(0u32, 0u32, 0u32, 0x0000_0001u32)?; false } catch { std.Malformed { .. } => true }
+    assert ib2
+    let ib3 = try { let _ = Decimal.from_parts(0u32, 0u32, 0u32, false, 29u8)?; false } catch { std.Malformed { .. } => true }
+    assert ib3
+}
+
+test "bigint parsing matches System.Numerics.BigInteger across sizes, signs, zero, and bases" {
+    let parse_cases: Vec<(str, str)> = [
+        ("0", "0"),
+        ("-0", "0"),
+        ("+0", "0"),
+        ("000", "0"),
+        ("-000", "0"),
+        ("1", "1"),
+        ("+1", "1"),
+        ("-1", "-1"),
+        ("00123", "123"),
+        ("-00123", "-123"),
+        ("2147483647", "2147483647"),
+        ("2147483648", "2147483648"),
+        ("-2147483648", "-2147483648"),
+        ("-2147483649", "-2147483649"),
+        ("9223372036854775807", "9223372036854775807"),
+        ("9223372036854775808", "9223372036854775808"),
+        ("-9223372036854775808", "-9223372036854775808"),
+        ("-9223372036854775809", "-9223372036854775809"),
+        ("18446744073709551615", "18446744073709551615"),
+        ("18446744073709551616", "18446744073709551616"),
+        ("-18446744073709551616", "-18446744073709551616"),
+        ("1234567890123456789012345678901234567890", "1234567890123456789012345678901234567890"),
+        ("-1234567890123456789012345678901234567890", "-1234567890123456789012345678901234567890"),
+        ("79228162514264337593543950336", "79228162514264337593543950336"),
+        ("100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001", "100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"),
+        ("99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999", "99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"),
+    ]
+    for (s, want) in parse_cases {
+        assert BigInt.to_string(BigInt.parse(s)?) == want
+    }
+    let radix_cases: Vec<(str, u32, str)> = [
+        ("0", 2u32, "0"),
+        ("101010", 2u32, "42"),
+        ("1111111111111111111111111111111111111111111111111111111111111111", 2u32, "18446744073709551615"),
+        ("777", 8u32, "511"),
+        ("1777777777777777777777", 8u32, "18446744073709551615"),
+        ("377777777777777777777777", 8u32, "2361183241434822606847"),
+        ("ff", 16u32, "255"),
+        ("DEADBEEF", 16u32, "3735928559"),
+        ("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", 16u32, "6277101735386680763835789423207666416102355444464034512895"),
+        ("z", 36u32, "35"),
+        ("ZZ", 36u32, "1295"),
+        ("1000000000000000000000000000000000000000", 36u32, "4963608617944918181428679924706605506341271472266715087241216"),
+        ("-ff", 16u32, "-255"),
+        ("+101", 2u32, "5"),
+        ("-777", 8u32, "-511"),
+    ]
+    for (s, radix, want) in radix_cases {
+        assert BigInt.to_string(BigInt.parse_radix(s, radix)?) == want
+    }
+    assert BigInt.to_string(BigInt.parse_radix("1_010", 2u32)?) == "10"
+    assert BigInt.to_string(BigInt.parse_radix("-1_0", 16u32)?) == "-16"
+
+    assert BigInt.to_string(BigInt.parse_prefixed("0xFFFFFFFFFFFFFFFF")?) == "18446744073709551615"
+    assert BigInt.to_string(BigInt.parse_prefixed("-0x10")?) == "-16"
+    assert BigInt.to_string(BigInt.parse_prefixed("+0b1010")?) == "10"
+    assert BigInt.to_string(BigInt.parse_prefixed("0o777")?) == "511"
+    assert BigInt.to_string(BigInt.parse_prefixed("0x1_0")?) == "16"
+    assert BigInt.to_string(BigInt.parse_prefixed("123")?) == "123"
+    assert BigInt.to_string(BigInt.parse_prefixed("-0")?) == "0"
+
+    assert BigInt.to_string(parse_bigint_literal("123I")?) == "123"
+    assert BigInt.to_string(parse_bigint_literal("-000123I")?) == "-123"
+    assert BigInt.to_string(parse_bigint_literal("1_000_000I")?) == "1000000"
+    assert BigInt.to_string(parse_bigint_literal("42N")?) == "42"
+    assert BigInt.to_string(parse_bigint_literal("0Z")?) == "0"
+    assert BigInt.to_string(parse_bigint_literal("-0G")?) == "0"
+    assert BigInt.to_string(parse_bigint_literal("123")?) == "123"
+
+    let bad1 = try { let _ = parse_bigint_literal("0x10I")?; false } catch { std.Malformed { .. } => true }
+    assert bad1
+    let bad2 = try { let _ = parse_bigint_literal("0o10I")?; false } catch { std.Malformed { .. } => true }
+    assert bad2
+    let bad3 = try { let _ = parse_bigint_literal("0b10I")?; false } catch { std.Malformed { .. } => true }
+    assert bad3
+    let bad4 = try { let _ = BigInt.parse("0x10")?; false } catch { std.Malformed { .. } => true }
+    assert bad4
+    let bad5 = try { let _ = BigInt.parse(" 1")?; false } catch { std.Malformed { .. } => true }
+    assert bad5
+    let bad6 = try { let _ = BigInt.parse("1 ")?; false } catch { std.Malformed { .. } => true }
+    assert bad6
+    let bad7 = try { let _ = BigInt.parse("1.0")?; false } catch { std.Malformed { .. } => true }
+    assert bad7
+    let bad8 = try { let _ = BigInt.parse("")?; false } catch { std.Malformed { .. } => true }
+    assert bad8
+    let bad9 = try { let _ = BigInt.parse_prefixed("0x")?; false } catch { std.Malformed { .. } => true }
+    assert bad9
+    let bad10 = try { let _ = BigInt.parse_prefixed("+")?; false } catch { std.Malformed { .. } => true }
+    assert bad10
+    assert BigInt.to_string(BigInt.parse("1__2_3")?) == "123"
+
+    let z = BigInt.parse("-0")?
+    assert z.is_zero() && !z.is_negative()
+    assert BigInt.to_string(z) == "0"
+    assert BigInt.to_string(BigInt.zero()) == "0"
+    assert BigInt.to_string(BigInt.one()) == "1"
+}
+
+test "bigint arithmetic, comparison, and conversions match System.Numerics.BigInteger" {
+    let ops: Vec<(str, str, str, str, str)> = [
+        ("0", "0", "0", "0", "0"),
+        ("1", "-1", "0", "2", "-1"),
+        ("-123456789", "987654321", "864197532", "-1111111110", "-121932631112635269"),
+        ("123456789012345678901234567890", "987654321098765432109876543210", "1111111110111111111011111111100", "-864197532086419753208641975320", "121932631137021795226185032733622923332237463801111263526900"),
+        ("-123456789012345678901234567890", "987654321098765432109876543210", "864197532086419753208641975320", "-1111111110111111111011111111100", "-121932631137021795226185032733622923332237463801111263526900"),
+        ("123456789012345678901234567890", "-987654321098765432109876543210", "-864197532086419753208641975320", "1111111110111111111011111111100", "-121932631137021795226185032733622923332237463801111263526900"),
+        ("-123456789012345678901234567890", "-987654321098765432109876543210", "-1111111110111111111011111111100", "864197532086419753208641975320", "121932631137021795226185032733622923332237463801111263526900"),
+        ("170141183460469231731687303715884105727", "170141183460469231731687303715884105727", "340282366920938463463374607431768211454", "0", "28948022309329048855892746252171976962977213799489202546401021394546514198529"),
+        ("-170141183460469231731687303715884105728", "340282366920938463463374607431768211455", "170141183460469231731687303715884105727", "-510423550381407695195061911147652317183", "-57896044618658097711785492504343953926464851149359812787997104700240680714240"),
+        ("100000000000000000000000000000000000000000000000000000000000000000000000000000000", "1000000000000000000000000000000000000000000000000000000000000000000000000000000001", "1100000000000000000000000000000000000000000000000000000000000000000000000000000001", "-900000000000000000000000000000000000000000000000000000000000000000000000000000001", "100000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000"),
+        ("999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999", "88888888888888888888888888888888888888888888888888888888888888888888888888888888", "1000000000000000000000000000000000000000088888888888888888888888888888888888888888888888888888888888888888888888888888887", "999999999999999999999999999999999999999911111111111111111111111111111111111111111111111111111111111111111111111111111111", "88888888888888888888888888888888888888888888888888888888888888888888888888888887999999999999999999999999999999999999999911111111111111111111111111111111111111111111111111111111111111111111111111111112"),
+    ]
+    for (a, b, sum, diff, prod) in ops {
+        let x = BigInt.parse(a)?
+        let y = BigInt.parse(b)?
+        assert BigInt.to_string(BigInt.add(x, y)) == sum
+        assert BigInt.to_string(BigInt.sub(x, y)) == diff
+        assert BigInt.to_string(BigInt.mul(x, y)) == prod
+    }
+
+    assert BigInt.to_string(BigInt.from_i64(-9223372036854775808)) == "-9223372036854775808"
+    assert BigInt.to_string(BigInt.from_i64(-1)) == "-1"
+    assert BigInt.to_string(BigInt.from_i64(0)) == "0"
+    assert BigInt.to_string(BigInt.from_i64(9223372036854775807)) == "9223372036854775807"
+    assert BigInt.to_string(BigInt.from_u64(18446744073709551615)) == "18446744073709551615"
+    assert BigInt.to_string(BigInt.from_u64(0)) == "0"
+
+    let one = BigInt.parse("1")?
+    let neg_one = BigInt.parse("-1")?
+    let zero = BigInt.zero()
+    assert BigInt.to_string(BigInt.neg(one)) == "-1"
+    assert BigInt.to_string(BigInt.neg(neg_one)) == "1"
+    assert BigInt.to_string(BigInt.neg(zero)) == "0"
+    assert !BigInt.neg(zero).is_negative()
+    assert BigInt.to_string(BigInt.abs(neg_one)) == "1"
+    assert BigInt.to_string(BigInt.abs(one)) == "1"
+
+    assert one == BigInt.one()
+    assert !(one == neg_one)
+    assert one < BigInt.parse("2")?
+    assert neg_one < zero
+    assert zero < one
+    assert BigInt.parse("-2")? < neg_one
+    assert BigInt.compare(BigInt.parse("-10")?, neg_one) == .Less
+    assert BigInt.compare(one, one) == .Equal
+    assert BigInt.compare(BigInt.parse("10")?, one) == .Greater
+    assert BigInt.equals(BigInt.parse("0")?, zero)
+
+    // Subtraction and multiplication edge cases around zero and carries.
+    let big = BigInt.parse("18446744073709551616")?
+    let small = BigInt.parse("1")?
+    assert BigInt.to_string(BigInt.sub(big, small)) == "18446744073709551615"
+    assert BigInt.to_string(BigInt.sub(small, big)) == "-18446744073709551615"
+    assert BigInt.to_string(BigInt.add(BigInt.parse("-18446744073709551615")?, small)) == "-18446744073709551614"
+    assert BigInt.to_string(BigInt.mul(BigInt.parse("4294967296")?, BigInt.parse("4294967296")?)) == "18446744073709551616"
+    assert BigInt.to_string(BigInt.mul(BigInt.parse("-4294967295")?, BigInt.parse("4294967295")?)) == "-18446744065119617025"
+}

@@ -1,0 +1,143 @@
+/// Per-file arenas and frozen imports.
+///
+/// A file owns all entities, values and published type parameters it declares. References
+/// between files are `(scope, id)` pairs: scope 0 is the file being checked, scopes 1..n are
+/// frozen file results or imported assemblies registered in `ImportTable`.
+namespace typed
+
+pub struct FileArena {
+    pub typars: Vec<Typar>
+    pub entities: Vec<Entity>
+    pub vals: Vec<Val>
+    pub next_stamp: u64
+}
+
+pub fn FileArena.new() -> FileArena {
+    FileArena {
+        typars: Vec.new<Typar>()
+        entities: Vec.new<Entity>()
+        vals: Vec.new<Val>()
+        next_stamp: 0
+    }
+}
+
+pub fn FileArena.fresh_stamp(mut a: FileArena) -> Stamp {
+    let s = Stamp { raw: a.next_stamp }
+    a.next_stamp += 1
+    s
+}
+
+pub fn FileArena.next_typar_id(a: FileArena) -> TyparId {
+    TyparId { raw: a.typars.len().to_u32() }
+}
+
+pub fn FileArena.next_entity_id(a: FileArena) -> EntityId {
+    EntityId { raw: a.entities.len().to_u32() }
+}
+
+pub fn FileArena.next_val_id(a: FileArena) -> ValId {
+    ValId { raw: a.vals.len().to_u32() }
+}
+
+pub fn FileArena.add_typar(mut a: FileArena, move tp: Typar) -> TyparId {
+    let expected = a.typars.len()
+    assert tp.id.raw.to_u64() == expected
+    let id = tp.id
+    a.typars.push(move tp)
+    id
+}
+
+pub fn FileArena.add_entity(mut a: FileArena, move e: Entity) -> EntityRef {
+    let expected = a.entities.len()
+    assert e.id.raw.to_u64() == expected
+    let id = e.id
+    a.entities.push(move e)
+    EntityRef.local(id)
+}
+
+pub fn FileArena.add_val(mut a: FileArena, move v: Val) -> ValId {
+    let expected = a.vals.len()
+    assert v.id.raw.to_u64() == expected
+    let id = v.id
+    a.vals.push(move v)
+    id
+}
+
+pub fn FileArena.typar(a: FileArena, id: TyparId) -> Option<Typar> {
+    a.typars.get_cloned(id.raw.to_u64())
+}
+
+pub fn FileArena.entity(a: FileArena, id: EntityId) -> Option<Entity> {
+    a.entities.get_cloned(id.raw.to_u64())
+}
+
+pub fn FileArena.val_(a: FileArena, id: ValId) -> Option<Val> {
+    a.vals.get_cloned(id.raw.to_u64())
+}
+
+pub fn FileArena.typar_count(a: FileArena) -> u64 { a.typars.len() }
+pub fn FileArena.entity_count(a: FileArena) -> u64 { a.entities.len() }
+pub fn FileArena.val_count(a: FileArena) -> u64 { a.vals.len() }
+
+/// A file result after checking is complete: immutable to downstream files in the same build.
+pub struct FrozenFile {
+    pub scope: ScopeId
+    pub arena: FileArena
+}
+
+pub struct ImportTable {
+    pub files: Vec<FrozenFile>
+}
+
+pub fn ImportTable.new() -> ImportTable {
+    ImportTable { files: Vec.new<FrozenFile>() }
+}
+
+pub fn ImportTable.freeze(mut t: ImportTable, move arena: FileArena) -> ScopeId {
+    let scope = ScopeId { raw: (t.files.len() + 1).to_u32() }
+    let f = FrozenFile { scope, arena }
+    t.files.push(move f)
+    scope
+}
+
+pub fn ImportTable.file_count(t: ImportTable) -> u64 { t.files.len() }
+
+fn frozen_file(t: ImportTable, scope: ScopeId) -> Option<view FrozenFile> {
+    if scope.raw == 0 { .None } else { t.files.get_view(scope.raw.to_u64() - 1) }
+}
+
+pub fn ImportTable.entity(t: ImportTable, r: EntityRef) -> Option<Entity> {
+    match frozen_file(t, r.scope) {
+        .Some(f) => f.arena.entity(r.id)
+        .None => .None
+    }
+}
+
+pub fn ImportTable.val_(t: ImportTable, r: ValRef) -> Option<Val> {
+    match frozen_file(t, r.scope) {
+        .Some(f) => f.arena.val_(r.id)
+        .None => .None
+    }
+}
+
+pub fn ImportTable.entity_name(t: ImportTable, r: EntityRef) -> Option<str> {
+    match frozen_file(t, r.scope) {
+        .Some(f) => match f.arena.entities.get_view(r.id.raw.to_u64()) {
+            .Some(e) => .Some(e.name.text.clone())
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
+/// Resolve a reference against either the local arena or the frozen imports.
+pub fn resolve_entity_name(local: FileArena, imports: ImportTable, r: EntityRef) -> Option<str> {
+    if r.scope.raw == 0 {
+        match local.entity(r.id) {
+            .Some(e) => .Some(e.name.text)
+            .None => .None
+        }
+    } else {
+        imports.entity_name(r)
+    }
+}

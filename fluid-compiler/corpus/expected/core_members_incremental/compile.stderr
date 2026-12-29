@@ -1,0 +1,4 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/members/incremental/test.fsx(29,25): error FS0039: The namespace 'Forms' is not defined.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/members/incremental/test.fsx(42,25): error FS0039: The namespace 'Forms' is not defined.

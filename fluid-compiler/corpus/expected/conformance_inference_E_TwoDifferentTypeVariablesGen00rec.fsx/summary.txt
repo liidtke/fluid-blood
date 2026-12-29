@@ -1,0 +1,7 @@
+id=conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx
+compile_exit=1
+accepted=false
+error_codes=FS0043,FS0043,FS0043,FS0043,FS0043,FS0043,FS0043,FS0043,FS0043
+error_count=9
+ran=false
+run_exit=

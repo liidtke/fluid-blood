@@ -1,0 +1,1033 @@
+/// Tests for type-level free-variable collection.
+namespace typed.tt
+
+fn fv_test_vec1<T>(move x: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(x)
+    v
+}
+
+fn fv_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn fv_test_vec3<T>(move a: T, move b: T, move c: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(3u64)
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v
+}
+
+fn fv_test_same_u32s(actual: Vec<u32>, expected: Vec<u32>) -> bool {
+    if actual.len() != expected.len() { return false }
+    let i = 0u64
+    while i < actual.len() {
+        if actual[i] != expected[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn fv_test_has_tycon(w: ImportWorld, fvs: FreeTyvars, target: EntityRef) -> bool {
+    for e in fvs.free_tycons.clone() {
+        if tycon_ref_eq(w, e.clone(), target.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn fv_test_add_typar(
+    mut w: ImportWorld,
+    name: str,
+    constraints: Vec<TyparConstraint>,
+) -> u32 {
+    let id = w.model.typars.len().to_u32()
+    let tp = default_typar()
+    tp.id = PIdent { text: name.clone(), range: PRange.dummy() }
+    tp.flags = 1028u32
+    tp.constraints = constraints.clone()
+    tp.stamp = w.model.new_stamp()
+    w.model.set_typar(id, tp)
+    id
+}
+
+fn fv_test_set_solution(mut w: ImportWorld, id: u32, sol: TType) {
+    let tp = w.model.typar(id)
+    tp.solution = Option.Some(sol.clone())
+    w.model.set_typar(id, tp)
+}
+
+fn fv_test_add_entity(mut w: ImportWorld, name: str) -> EntityRef {
+    let e = default_entity()
+    e.logical_name = name.clone()
+    e.stamp = w.model.new_stamp()
+    let id = add_entity_raw(mut w, e)
+    EntityRef.Local { id }
+}
+
+fn fv_test_add_val(mut w: ImportWorld, ty: TType) -> u32 {
+    let id = w.model.vals.len().to_u32()
+    let vd = default_val()
+    vd.ty = ty.clone()
+    vd.stamp = w.model.new_stamp()
+    w.model.set_val(id, vd)
+    id
+}
+
+fn fv_test_app(tcref: EntityRef, tinst: Vec<TType>) -> TType {
+    TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness: .WithoutNull }
+}
+
+fn fv_test_var(tp: u32) -> TType {
+    TType.Var { typar: tp, nullness: .WithoutNull }
+}
+
+fn fv_test_field(name: str, ty: TType) -> RecdField {
+    RecdField {
+        mutable_: false
+        volatile: false
+        ty: ty.clone()
+        static_: false
+        secret: false
+        const_: Option.None
+        id: PIdent { text: name.clone(), range: PRange.dummy() }
+        pattribs: Vec.new<Attrib>()
+        fattribs: Vec.new<Attrib>()
+        xmldocsig: "".clone()
+        access: Vec.new<CompilationPath>()
+        xmldoc: PXmlDoc.empty()
+    }
+}
+
+fn fv_test_union_case(name: str, return_type: TType, fields: Vec<RecdField>) -> UnionCase {
+    UnionCase {
+        fields: fields.clone()
+        return_type: return_type.clone()
+        id: PIdent { text: name.clone(), range: PRange.dummy() }
+        attribs: Vec.new<Attrib>()
+        own_xmldoc: PXmlDoc.empty()
+        xmldocsig: "".clone()
+        accessibility: Vec.new<CompilationPath>()
+    }
+}
+
+fn fv_test_member_flags() -> SynMemberFlags {
+    SynMemberFlags {
+        is_instance: true
+        is_dispatch_slot: false
+        is_override_or_explicit_impl: false
+        is_final: false
+        member_kind: MemberKind.Member
+    }
+}
+
+fn fv_test_dummy_il_method_ref() -> il.ILMethodRef {
+    il.ILMethodRef {
+        declaring_type_ref: il.ILTypeRef {
+            scope: il.ILScopeRef.PrimaryAssembly
+            enclosing: Vec.new<str>()
+            name: "X".clone()
+        }
+        calling_conv: il.ILCallingConv.instance()
+        name: "M".clone()
+        generic_arity: 0
+        arg_types: Vec.new<il.ILType>()
+        return_type: il.ILType.Void
+    }
+}
+
+fn fv_test_trait_info(
+    support_tys: Vec<TType>,
+    obj_and_arg_tys: Vec<TType>,
+    return_ty: Option<TType>,
+    solution: Option<TraitConstraintSln>,
+) -> TraitConstraintInfo {
+    TraitConstraintInfo {
+        support_tys: support_tys.clone()
+        member_name: "M".clone()
+        member_flags: fv_test_member_flags()
+        obj_and_arg_tys: obj_and_arg_tys.clone()
+        return_ty: return_ty.clone()
+        solution: solution.clone()
+    }
+}
+
+fn fv_test_slot_param(ty: TType) -> SlotParam {
+    SlotParam {
+        param_name: Option.None
+        param_type: ty.clone()
+        is_in: false
+        is_out: false
+        is_optional: false
+        attributes: Vec.new<Attrib>()
+    }
+}
+
+test "type freevars: basic set operations" {
+    let w = ImportWorld.new_empty()
+    let empty = FreeTyvars.empty()
+    assert empty.is_empty()
+    assert empty.free_typars.len() == 0u64
+    assert empty.free_tycons.len() == 0u64
+
+    let a = fv_test_add_typar(mut w, "a", Vec.new<TyparConstraint>())
+    let b = fv_test_add_typar(mut w, "b", Vec.new<TyparConstraint>())
+    let c = fv_test_add_typar(mut w, "c", Vec.new<TyparConstraint>())
+    let ea = fv_test_add_entity(mut w, "A")
+    let eb = fv_test_add_entity(mut w, "B")
+
+    let f1 = FreeTyvars.empty()
+    f1.add_typar(a)
+    f1.add_typar(a)
+    f1.add_typar(b)
+    assert !f1.is_empty()
+    assert fv_test_same_u32s(f1.free_typars, fv_test_vec2(a, b))
+    f1.add_tycon(w, ea.clone())
+    f1.add_tycon(w, ea.clone())
+    assert f1.free_tycons.len() == 1u64
+    assert fv_test_has_tycon(w, f1, ea.clone())
+
+    let f2 = FreeTyvars.empty()
+    f2.add_typar(b)
+    f2.add_typar(c)
+    f2.add_tycon(w, eb.clone())
+    let u = f1.union(f2)
+    assert fv_test_same_u32s(u.free_typars, fv_test_vec3(a, b, c))
+    assert u.free_tycons.len() == 2u64
+    assert fv_test_has_tycon(w, u.clone(), ea.clone())
+    assert fv_test_has_tycon(w, u.clone(), eb.clone())
+
+    // World-aware union resolves equivalent references.
+    let f3 = FreeTyvars.empty()
+    f3.add_tycon(w, ea.clone())
+    let f4 = FreeTyvars.empty()
+    f4.add_tycon(w, ea.clone())
+    let u2 = free_tyvars_union(w, f3, f4)
+    assert u2.free_tycons.len() == 1u64
+}
+
+test "type freevars: vars, apps, tuples, functions, anon records and ucases" {
+    let w = ImportWorld.new_empty()
+    let a = fv_test_add_typar(mut w, "a", Vec.new<TyparConstraint>())
+    let b = fv_test_add_typar(mut w, "b", Vec.new<TyparConstraint>())
+    let c = fv_test_add_typar(mut w, "c", Vec.new<TyparConstraint>())
+    let e1 = fv_test_add_entity(mut w, "E1")
+    let e2 = fv_test_add_entity(mut w, "E2")
+    let e3 = fv_test_add_entity(mut w, "E3")
+
+    // Plain typar.
+    let fv_a = free_in_type(w, fv_test_var(a))
+    assert fv_test_same_u32s(fv_a.free_typars, fv_test_vec1(a))
+    assert fv_a.free_tycons.len() == 0u64
+
+    // App: tycon plus type arguments.
+    let app1 = fv_test_app(e1.clone(), fv_test_vec2(fv_test_var(a), fv_test_var(b)))
+    let fv_app1 = free_in_type(w, app1)
+    assert fv_test_same_u32s(fv_app1.free_typars, fv_test_vec2(a, b))
+    assert fv_app1.free_tycons.len() == 1u64
+    assert fv_test_has_tycon(w, fv_app1.clone(), e1.clone())
+
+    // Nested App with duplicate typar.
+    let nested = fv_test_app(
+        e1.clone(),
+        fv_test_vec3(
+            fv_test_app(e2.clone(), fv_test_vec1(fv_test_var(b))),
+            fv_test_var(a),
+            fv_test_var(a)
+        )
+    )
+    let fv_nested = free_in_type(w, nested)
+    assert fv_test_same_u32s(fv_nested.free_typars, fv_test_vec2(b, a))
+    assert fv_nested.free_tycons.len() == 2u64
+    assert fv_test_has_tycon(w, fv_nested.clone(), e1.clone())
+    assert fv_test_has_tycon(w, fv_nested.clone(), e2.clone())
+
+    // Function domain then range.
+    let fun_ty = TType.Fun {
+        domain: Box.new(fv_test_app(e2.clone(), fv_test_vec1(fv_test_var(c))))
+        range: Box.new(fv_test_var(b))
+        nullness: .WithoutNull
+    }
+    let fv_fun = free_in_type(w, fun_ty)
+    assert fv_test_same_u32s(fv_fun.free_typars, fv_test_vec2(c, b))
+    assert fv_test_has_tycon(w, fv_fun.clone(), e2.clone())
+
+    // Tuple.
+    let tup = TType.Tuple {
+        is_struct: false
+        tys: fv_test_vec3(
+            fv_test_var(c),
+            TType.Fun {
+                domain: Box.new(fv_test_var(a))
+                range: Box.new(fv_test_var(b))
+                nullness: .WithoutNull
+            },
+            fv_test_var(c)
+        )
+    }
+    let fv_tup = free_in_type(w, tup)
+    assert fv_test_same_u32s(fv_tup.free_typars, fv_test_vec3(c, a, b))
+    assert fv_tup.free_tycons.len() == 0u64
+
+    // Anonymous record.
+    let anon = TType.Anon { anon_info: 0u32, tys: fv_test_vec2(fv_test_var(b), fv_test_var(c)) }
+    let fv_anon = free_in_type(w, anon)
+    assert fv_test_same_u32s(fv_anon.free_typars, fv_test_vec2(b, c))
+    assert fv_anon.free_tycons.len() == 0u64
+
+    // Union case type includes parent tycon and tinst.
+    let ucase = TType.Ucase {
+        ucref: UnionCaseRef { tycon: e3.clone(), case_name: "Case".clone() }
+        tinst: fv_test_vec2(fv_test_var(a), fv_test_var(b))
+    }
+    let fv_ucase = free_in_type(w, ucase)
+    assert fv_test_same_u32s(fv_ucase.free_typars, fv_test_vec2(a, b))
+    assert fv_ucase.free_tycons.len() == 1u64
+    assert fv_test_has_tycon(w, fv_ucase.clone(), e3.clone())
+
+    // Multiple types union and deduplicate in encounter order.
+    let fv_many = free_in_types(
+        w,
+        fv_test_vec3(
+            fv_test_var(b),
+            fv_test_app(e1.clone(), fv_test_vec1(fv_test_var(a))),
+            fv_test_var(b)
+        )
+    )
+    assert fv_test_same_u32s(fv_many.free_typars, fv_test_vec2(b, a))
+    assert fv_many.free_tycons.len() == 1u64
+    assert fv_test_has_tycon(w, fv_many.clone(), e1.clone())
+
+    // Inference solutions are stripped before collection.
+    let s = fv_test_add_typar(mut w, "s", Vec.new<TyparConstraint>())
+    fv_test_set_solution(mut w, s, fv_test_app(e3.clone(), fv_test_vec1(fv_test_var(c))))
+    let fv_sol = free_in_type(w, fv_test_var(s))
+    assert fv_test_same_u32s(fv_sol.free_typars, fv_test_vec1(c))
+    assert fv_sol.free_tycons.len() == 1u64
+    assert fv_test_has_tycon(w, fv_sol.clone(), e3.clone())
+}
+
+test "type freevars: forall binds typars and keeps constraints/outer" {
+    let w = ImportWorld.new_empty()
+    let a = fv_test_add_typar(mut w, "a", Vec.new<TyparConstraint>())
+    let b = fv_test_add_typar(mut w, "b", Vec.new<TyparConstraint>())
+    let c = fv_test_add_typar(mut w, "c", Vec.new<TyparConstraint>())
+    let e1 = fv_test_add_entity(mut w, "E1")
+    let e2 = fv_test_add_entity(mut w, "E2")
+
+    // forall a. a -> no free vars.
+    let closed = TType.Forall { typars: fv_test_vec1(a), body: Box.new(fv_test_var(a)) }
+    let fv_closed = free_in_type(w, closed)
+    assert fv_closed.is_empty()
+
+    // forall a. (a, b) -> {b}.
+    let body_outer = TType.Tuple {
+        is_struct: false
+        tys: fv_test_vec2(fv_test_var(a), fv_test_var(b))
+    }
+    let fa = TType.Forall { typars: fv_test_vec1(a), body: Box.new(body_outer) }
+    let fv_fa = free_in_type(w, fa)
+    assert fv_test_same_u32s(fv_fa.free_typars, fv_test_vec1(b))
+    assert fv_fa.free_tycons.len() == 0u64
+
+    // Constraint on a bound typar contributes outer typars and tycons.
+    let k = fv_test_add_typar(
+        mut w,
+        "k",
+        fv_test_vec2(
+            TyparConstraint.CoercesTo { ty: fv_test_app(e1.clone(), fv_test_vec1(fv_test_var(b))) },
+            TyparConstraint.DefaultsTo { priority: 0i64, ty: fv_test_var(c) }
+        )
+    )
+    let fk = TType.Forall { typars: fv_test_vec1(k), body: Box.new(fv_test_var(k)) }
+    let fv_fk = free_in_type(w, fk)
+    assert fv_test_same_u32s(fv_fk.free_typars, fv_test_vec2(b, c))
+    assert fv_fk.free_tycons.len() == 1u64
+    assert fv_test_has_tycon(w, fv_fk.clone(), e1.clone())
+
+    // Free Var includes the typar itself plus its constraints in order.
+    let fv_free_k = free_in_type(w, fv_test_var(k))
+    assert fv_test_same_u32s(fv_free_k.free_typars, fv_test_vec3(k, b, c))
+    assert fv_test_has_tycon(w, fv_free_k.clone(), e1.clone())
+
+    // Unused bound typar's constraint still contributes.
+    let q = fv_test_add_typar(
+        mut w,
+        "q",
+        fv_test_vec1(TyparConstraint.CoercesTo { ty: fv_test_app(e2.clone(), fv_test_vec1(fv_test_var(c))) })
+    )
+    let fq = TType.Forall { typars: fv_test_vec1(q), body: Box.new(fv_test_var(a)) }
+    let fv_fq = free_in_type(w, fq)
+    assert fv_test_same_u32s(fv_fq.free_typars, fv_test_vec2(a, c))
+    assert fv_fq.free_tycons.len() == 1u64
+    assert fv_test_has_tycon(w, fv_fq.clone(), e2.clone())
+
+    // Mutually referencing bound typars are all removed.
+    let y = fv_test_add_typar(mut w, "y", Vec.new<TyparConstraint>())
+    let x = fv_test_add_typar(
+        mut w,
+        "x",
+        fv_test_vec1(TyparConstraint.CoercesTo { ty: fv_test_var(y) })
+    )
+    let fxy = TType.Forall {
+        typars: fv_test_vec2(x, y)
+        body: Box.new(TType.Forall { typars: fv_test_vec1(y), body: Box.new(fv_test_var(x)) })
+    }
+    let fv_fxy = free_in_type(w, fxy)
+    assert fv_fxy.is_empty()
+
+    // Outer var before forall stays before body frees.
+    let outer_before = TType.Tuple {
+        is_struct: false
+        tys: fv_test_vec2(
+            fv_test_var(c),
+            TType.Forall {
+                typars: fv_test_vec1(a)
+                body: Box.new(TType.Fun {
+                    domain: Box.new(fv_test_var(a))
+                    range: Box.new(fv_test_var(b))
+                    nullness: .WithoutNull
+                })
+            }
+        )
+    }
+    let fv_ob = free_in_type(w, outer_before)
+    assert fv_test_same_u32s(fv_ob.free_typars, fv_test_vec2(c, b))
+}
+
+test "type freevars: typar constraints and trait solutions" {
+    let w = ImportWorld.new_empty()
+    let a = fv_test_add_typar(mut w, "a", Vec.new<TyparConstraint>())
+    let b = fv_test_add_typar(mut w, "b", Vec.new<TyparConstraint>())
+    let c = fv_test_add_typar(mut w, "c", Vec.new<TyparConstraint>())
+    let e1 = fv_test_add_entity(mut w, "E1")
+    let e2 = fv_test_add_entity(mut w, "E2")
+    let e3 = fv_test_add_entity(mut w, "E3")
+    let e4 = fv_test_add_entity(mut w, "E4")
+
+    // Individual constraint kinds.
+    let cx_coerce = TyparConstraint.CoercesTo { ty: fv_test_app(e1.clone(), fv_test_vec1(fv_test_var(a))) }
+    let fv_c1 = free_in_typar_constraint(w, cx_coerce)
+    assert fv_test_same_u32s(fv_c1.free_typars, fv_test_vec1(a))
+    assert fv_test_has_tycon(w, fv_c1.clone(), e1.clone())
+
+    let cx_default = TyparConstraint.DefaultsTo { priority: 3i64, ty: fv_test_app(e2.clone(), fv_test_vec1(fv_test_var(b))) }
+    let fv_c2 = free_in_typar_constraint(w, cx_default)
+    assert fv_test_same_u32s(fv_c2.free_typars, fv_test_vec1(b))
+    assert fv_test_has_tycon(w, fv_c2.clone(), e2.clone())
+
+    let cx_choice = TyparConstraint.SimpleChoice {
+        tys: fv_test_vec2(fv_test_var(a), fv_test_app(e2.clone(), fv_test_vec1(fv_test_var(b))))
+    }
+    let fv_c3 = free_in_typar_constraint(w, cx_choice)
+    assert fv_test_same_u32s(fv_c3.free_typars, fv_test_vec2(a, b))
+    assert fv_test_has_tycon(w, fv_c3.clone(), e2.clone())
+
+    let cx_enum = TyparConstraint.IsEnum { ty: fv_test_app(e3.clone(), fv_test_vec1(fv_test_var(c))) }
+    let fv_c4 = free_in_typar_constraint(w, cx_enum)
+    assert fv_test_same_u32s(fv_c4.free_typars, fv_test_vec1(c))
+    assert fv_test_has_tycon(w, fv_c4.clone(), e3.clone())
+
+    let cx_delegate = TyparConstraint.IsDelegate {
+        aty: fv_test_var(a)
+        bty: fv_test_app(e1.clone(), fv_test_vec1(fv_test_var(b)))
+    }
+    let fv_c5 = free_in_typar_constraint(w, cx_delegate)
+    assert fv_test_same_u32s(fv_c5.free_typars, fv_test_vec2(a, b))
+    assert fv_test_has_tycon(w, fv_c5.clone(), e1.clone())
+
+    let fv_scalar = free_in_typar_constraint(w, TyparConstraint.SupportsNull)
+    assert fv_scalar.is_empty()
+    let fv_scalar2 = free_in_typar_constraint(w, TyparConstraint.SupportsEquality)
+    assert fv_scalar2.is_empty()
+    let fv_scalar3 = free_in_typar_constraint(w, TyparConstraint.IsUnmanaged)
+    assert fv_scalar3.is_empty()
+    let fv_scalar4 = free_in_typar_constraint(w, TyparConstraint.AllowsRefStruct)
+    assert fv_scalar4.is_empty()
+
+    // Constraint list union.
+    let cs = fv_test_vec2(
+        TyparConstraint.CoercesTo { ty: fv_test_var(a) },
+        TyparConstraint.SimpleChoice { tys: fv_test_vec2(fv_test_var(a), fv_test_var(b)) }
+    )
+    let fv_cs = free_in_typar_constraints(w, cs)
+    assert fv_test_same_u32s(fv_cs.free_typars, fv_test_vec2(a, b))
+
+    // Trait: support/arg/return types plus IlMethSln solution types.
+    let il_sln = TraitConstraintSln.IlMethSln {
+        ty: fv_test_app(e4.clone(), fv_test_vec1(fv_test_var(b)))
+        ext_opt: Option.None
+        il_method_ref: fv_test_dummy_il_method_ref()
+        minst: fv_test_vec1(fv_test_var(c))
+        static_ty_opt: Option.Some(fv_test_var(a))
+    }
+    let trait_il = fv_test_trait_info(
+        fv_test_vec1(fv_test_app(e1.clone(), fv_test_vec1(fv_test_var(a)))),
+        fv_test_vec2(fv_test_var(b), fv_test_app(e2.clone(), fv_test_vec1(fv_test_var(c)))),
+        Option.Some(fv_test_app(e3.clone(), fv_test_vec1(fv_test_var(a)))),
+        Option.Some(il_sln.clone())
+    )
+    let fv_til = free_in_typar_constraint(w, TyparConstraint.MayResolveMember { info: trait_il })
+    assert fv_test_same_u32s(fv_til.free_typars, fv_test_vec3(a, b, c))
+    assert fv_til.free_tycons.len() == 4u64
+    assert fv_test_has_tycon(w, fv_til.clone(), e1.clone())
+    assert fv_test_has_tycon(w, fv_til.clone(), e2.clone())
+    assert fv_test_has_tycon(w, fv_til.clone(), e3.clone())
+    assert fv_test_has_tycon(w, fv_til.clone(), e4.clone())
+
+    // FsMethSln: solution types included; the value ref itself is ignored.
+    let fs_sln = TraitConstraintSln.FsMethSln {
+        ty: fv_test_app(e1.clone(), fv_test_vec1(fv_test_var(b)))
+        vref: ValRef.Local { id: 0u32 }
+        minst: fv_test_vec1(fv_test_var(c))
+        static_ty_opt: Option.Some(fv_test_app(e2.clone(), fv_test_vec1(fv_test_var(a))))
+    }
+    let trait_fs = fv_test_trait_info(
+        fv_test_vec1(fv_test_var(a)),
+        Vec.new<TType>(),
+        Option.None,
+        Option.Some(fs_sln)
+    )
+    let fv_tfs = free_in_trait_info(w, trait_fs)
+    assert fv_test_same_u32s(fv_tfs.free_typars, fv_test_vec3(a, b, c))
+    assert fv_tfs.free_tycons.len() == 2u64
+    assert fv_test_has_tycon(w, fv_tfs.clone(), e1.clone())
+    assert fv_test_has_tycon(w, fv_tfs.clone(), e2.clone())
+
+    // FsRecdFieldSln/FsAnonRecdFieldSln include only tinst.
+    let recd_sln = TraitConstraintSln.FsRecdFieldSln {
+        tinst: fv_test_vec1(fv_test_var(b))
+        rfref: RecdFieldRef { tycon: e3.clone(), field_name: "F".clone() }
+        is_set_prop: false
+    }
+    let fv_rsln = free_in_trait_solution(w, recd_sln)
+    assert fv_test_same_u32s(fv_rsln.free_typars, fv_test_vec1(b))
+    assert fv_rsln.free_tycons.len() == 0u64
+
+    let anon_sln = TraitConstraintSln.FsAnonRecdFieldSln {
+        anon_info: 0u32
+        tinst: fv_test_vec1(fv_test_var(c))
+        index: 0i32
+    }
+    let fv_asln = free_in_trait_solution(w, anon_sln)
+    assert fv_test_same_u32s(fv_asln.free_typars, fv_test_vec1(c))
+    assert fv_asln.free_tycons.len() == 0u64
+
+    assert free_in_trait_solution(w, TraitConstraintSln.BuiltInSln).is_empty()
+
+    let closed_expr = Expr.Const {
+        value: Const.Int32 { value: 0i32 }
+        ty: fv_test_app(e1.clone(), Vec.new<TType>())
+    }
+    let closed_sln = TraitConstraintSln.ClosedExprSln { expr: Box.new(closed_expr) }
+    assert free_in_trait_solution(w, closed_sln).is_empty()
+}
+
+test "type freevars: slot signatures bind class and method typars" {
+    let w = ImportWorld.new_empty()
+    let outer = fv_test_add_typar(mut w, "O", Vec.new<TyparConstraint>())
+    let cls = fv_test_add_typar(mut w, "C", Vec.new<TyparConstraint>())
+    let edecl = fv_test_add_entity(mut w, "Decl")
+    let eparam = fv_test_add_entity(mut w, "Param")
+    let eret = fv_test_add_entity(mut w, "Ret")
+    let ecx = fv_test_add_entity(mut w, "Cx")
+    let meth = fv_test_add_typar(
+        mut w,
+        "M",
+        fv_test_vec1(TyparConstraint.CoercesTo {
+            ty: fv_test_app(ecx.clone(), fv_test_vec1(fv_test_var(outer)))
+        })
+    )
+
+    let p_cls = fv_test_slot_param(fv_test_var(cls))
+    let p_meth = fv_test_slot_param(fv_test_var(meth))
+    let p_outer = fv_test_slot_param(fv_test_app(eparam.clone(), fv_test_vec1(fv_test_var(outer))))
+    let ss = SlotSig {
+        method_name: "Invoke".clone()
+        declaring_type: fv_test_app(edecl.clone(), fv_test_vec2(fv_test_var(cls), fv_test_var(outer)))
+        class_typars: fv_test_vec1(cls)
+        method_typars: fv_test_vec1(meth)
+        formal_params: fv_test_vec2(fv_test_vec1(p_cls), fv_test_vec2(p_meth, p_outer))
+        formal_return: Option.Some(fv_test_app(eret.clone(), fv_test_vec2(fv_test_var(meth), fv_test_var(outer))))
+    }
+    let fv = free_in_slot_sig(w, ss)
+    assert fv_test_same_u32s(fv.free_typars, fv_test_vec1(outer))
+    assert !fv.free_typars.contains(cls)
+    assert !fv.free_typars.contains(meth)
+    assert fv.free_tycons.len() == 4u64
+    assert fv_test_has_tycon(w, fv.clone(), edecl.clone())
+    assert fv_test_has_tycon(w, fv.clone(), eparam.clone())
+    assert fv_test_has_tycon(w, fv.clone(), eret.clone())
+    assert fv_test_has_tycon(w, fv.clone(), ecx.clone())
+
+    // Outer var appearing only in a bound typar's constraint is retained.
+    let meth2 = fv_test_add_typar(
+        mut w,
+        "M2",
+        fv_test_vec1(TyparConstraint.CoercesTo {
+            ty: fv_test_app(ecx.clone(), fv_test_vec1(fv_test_var(outer)))
+        })
+    )
+    let ss2 = SlotSig {
+        method_name: "OnlyCx".clone()
+        declaring_type: fv_test_app(edecl.clone(), Vec.new<TType>())
+        class_typars: Vec.new<u32>()
+        method_typars: fv_test_vec1(meth2)
+        formal_params: fv_test_vec1(fv_test_vec1(fv_test_slot_param(fv_test_var(meth2))))
+        formal_return: Option.None
+    }
+    let fv2 = free_in_slot_sig(w, ss2)
+    assert fv_test_same_u32s(fv2.free_typars, fv_test_vec1(outer))
+    assert fv2.free_tycons.len() == 2u64
+    assert fv_test_has_tycon(w, fv2.clone(), edecl.clone())
+    assert fv_test_has_tycon(w, fv2.clone(), ecx.clone())
+}
+
+test "type freevars: entity representation and module traversal" {
+    let w = ImportWorld.new_empty()
+    let inner = fv_test_add_typar(mut w, "Inner", Vec.new<TyparConstraint>())
+    let outer = fv_test_add_typar(mut w, "Outer", Vec.new<TyparConstraint>())
+    let e_cx = fv_test_add_entity(mut w, "Cx")
+    let e_abbrev = fv_test_add_entity(mut w, "Abbrev")
+    let e_ret = fv_test_add_entity(mut w, "Ret")
+    let e_case_field = fv_test_add_entity(mut w, "CaseField")
+    let e_recd_field = fv_test_add_entity(mut w, "RecdField")
+    let e_iface = fv_test_add_entity(mut w, "Iface")
+    let e_super = fv_test_add_entity(mut w, "Super")
+
+    // Give the entity typar a constraint that mentions the bound typar,
+    // an outer typar and a tycon.
+    let cx = TyparConstraint.CoercesTo {
+        ty: fv_test_app(e_cx.clone(), fv_test_vec2(fv_test_var(inner), fv_test_var(outer)))
+    }
+    let inner_tp = w.model.typar(inner)
+    inner_tp.constraints = fv_test_vec1(cx)
+    inner_tp.stamp = w.model.new_stamp()
+    w.model.set_typar(inner, inner_tp)
+
+    let ent = default_entity()
+    ent.logical_name = "Ent".clone()
+    ent.stamp = w.model.new_stamp()
+    ent.typars = fv_test_vec1(inner)
+    ent.type_abbrev = Option.Some(fv_test_app(
+        e_abbrev.clone(),
+        fv_test_vec2(fv_test_var(inner), fv_test_var(outer))
+    ))
+    ent.tycon_repr = TyconRepresentation.FSharp {
+        kind: FSharpTyconKind.Record
+        cases: fv_test_vec1(fv_test_union_case(
+            "Case",
+            fv_test_app(e_ret.clone(), fv_test_vec2(fv_test_var(inner), fv_test_var(outer))),
+            fv_test_vec1(fv_test_field("f", fv_test_app(e_case_field.clone(), fv_test_vec2(fv_test_var(inner), fv_test_var(outer)))))
+        ))
+        vslots: Vec.new<ValRef>()
+        rfields: fv_test_vec1(fv_test_field(
+            "r",
+            fv_test_app(e_recd_field.clone(), fv_test_vec1(fv_test_var(inner)))
+        ))
+    }
+    ent.tcaug.interfaces.push((
+        fv_test_app(e_iface.clone(), fv_test_vec2(fv_test_var(inner), fv_test_var(outer))),
+        false
+    ))
+    ent.tcaug.super = Option.Some(fv_test_app(e_super.clone(), fv_test_vec1(fv_test_var(outer))))
+
+    let fv = free_in_entity(w, ent)
+    assert fv_test_same_u32s(fv.free_typars, fv_test_vec1(outer))
+    assert !fv.free_typars.contains(inner)
+    assert fv.free_tycons.len() == 7u64
+    assert fv_test_has_tycon(w, fv.clone(), e_cx.clone())
+    assert fv_test_has_tycon(w, fv.clone(), e_abbrev.clone())
+    assert fv_test_has_tycon(w, fv.clone(), e_ret.clone())
+    assert fv_test_has_tycon(w, fv.clone(), e_case_field.clone())
+    assert fv_test_has_tycon(w, fv.clone(), e_recd_field.clone())
+    assert fv_test_has_tycon(w, fv.clone(), e_iface.clone())
+    assert fv_test_has_tycon(w, fv.clone(), e_super.clone())
+
+    // Delegate entity traverses its slot signature.
+    let d_meth = fv_test_add_typar(mut w, "DM", Vec.new<TyparConstraint>())
+    let dss = SlotSig {
+        method_name: "Invoke".clone()
+        declaring_type: fv_test_app(e_abbrev.clone(), Vec.new<TType>())
+        class_typars: Vec.new<u32>()
+        method_typars: fv_test_vec1(d_meth)
+        formal_params: fv_test_vec1(fv_test_vec1(fv_test_slot_param(fv_test_var(d_meth))))
+        formal_return: Option.Some(fv_test_app(e_ret.clone(), fv_test_vec1(fv_test_var(outer))))
+    }
+    let del = default_entity()
+    del.logical_name = "Del".clone()
+    del.stamp = w.model.new_stamp()
+    del.tycon_repr = TyconRepresentation.FSharp {
+        kind: FSharpTyconKind.Delegate { slot_sig: dss }
+        cases: Vec.new<UnionCase>()
+        vslots: Vec.new<ValRef>()
+        rfields: Vec.new<RecdField>()
+    }
+    let fv_del = free_in_entity(w, del)
+    assert fv_test_same_u32s(fv_del.free_typars, fv_test_vec1(outer))
+    assert fv_test_has_tycon(w, fv_del.clone(), e_abbrev.clone())
+    assert fv_test_has_tycon(w, fv_del.clone(), e_ret.clone())
+
+    // Exception representation: fresh fields and abbreviation entities.
+    let e_exn_field = fv_test_add_entity(mut w, "ExnField")
+    let exn = default_entity()
+    exn.logical_name = "Exn".clone()
+    exn.stamp = w.model.new_stamp()
+    exn.exn_info = ExceptionInfo.TExnFresh {
+        fields: fv_test_vec1(fv_test_field(
+            "x",
+            fv_test_app(e_exn_field.clone(), fv_test_vec1(fv_test_var(outer)))
+        ))
+    }
+    let fv_exn = free_in_entity(w, exn)
+    assert fv_test_same_u32s(fv_exn.free_typars, fv_test_vec1(outer))
+    assert fv_test_has_tycon(w, fv_exn.clone(), e_exn_field.clone())
+
+    let exn_abbrev = default_entity()
+    exn_abbrev.logical_name = "ExnAbbrev".clone()
+    exn_abbrev.stamp = w.model.new_stamp()
+    exn_abbrev.exn_info = ExceptionInfo.TExnAbbrevRepr { entity: e_cx.clone() }
+    let fv_exn_abbrev = free_in_entity(w, exn_abbrev)
+    assert fv_test_has_tycon(w, fv_exn_abbrev.clone(), e_cx.clone())
+
+    // free_in_module_ty: parent val + recursive child module val.
+    let parent_val = fv_test_add_val(
+        mut w,
+        fv_test_app(e_iface.clone(), fv_test_vec1(fv_test_app(e_ret.clone(), fv_test_vec1(fv_test_var(outer)))))
+    )
+    let child_val = fv_test_add_val(
+        mut w,
+        fv_test_app(e_super.clone(), fv_test_vec2(fv_test_var(outer), fv_test_var(outer)))
+    )
+    let child = default_entity()
+    child.logical_name = "Child".clone()
+    child.stamp = w.model.new_stamp()
+    child.modul_type = ModuleOrNamespaceType {
+        kind: ModuleOrNamespaceKind.ModuleOrType
+        vals: fv_test_vec1(child_val)
+        entities: Vec.new<u32>()
+    }
+    let child_id = add_entity_raw(mut w, child)
+    let root_mtyp = ModuleOrNamespaceType {
+        kind: ModuleOrNamespaceKind.FSharpModuleWithSuffix
+        vals: fv_test_vec1(parent_val)
+        entities: fv_test_vec1(child_id)
+    }
+    let fv_mod = free_in_module_ty(w, root_mtyp)
+    assert fv_test_same_u32s(fv_mod.free_typars, fv_test_vec1(outer))
+    assert fv_mod.free_tycons.len() == 3u64
+    assert fv_test_has_tycon(w, fv_mod.clone(), e_iface.clone())
+    assert fv_test_has_tycon(w, fv_mod.clone(), e_ret.clone())
+    assert fv_test_has_tycon(w, fv_mod.clone(), e_super.clone())
+}
+
+test "type freevars: left-to-right typar ordering" {
+    let w = ImportWorld.new_empty()
+    let a = fv_test_add_typar(mut w, "a", Vec.new<TyparConstraint>())
+    let b = fv_test_add_typar(mut w, "b", Vec.new<TyparConstraint>())
+    let c = fv_test_add_typar(mut w, "c", Vec.new<TyparConstraint>())
+    let d = fv_test_add_typar(mut w, "d", Vec.new<TyparConstraint>())
+    let e = fv_test_add_typar(mut w, "e", Vec.new<TyparConstraint>())
+    let ec1 = fv_test_add_entity(mut w, "EC1")
+    let ec2 = fv_test_add_entity(mut w, "EC2")
+    let k = fv_test_add_typar(
+        mut w,
+        "k",
+        fv_test_vec2(
+            TyparConstraint.CoercesTo { ty: fv_test_app(ec1.clone(), fv_test_vec1(fv_test_var(c))) },
+            TyparConstraint.DefaultsTo { priority: 0i64, ty: fv_test_var(d) }
+        )
+    )
+
+    // Basic order across type forms.
+    let f_ab = free_typars_in_type_left_to_right(
+        w,
+        false,
+        TType.Fun { domain: Box.new(fv_test_var(a)), range: Box.new(fv_test_var(b)), nullness: .WithoutNull }
+    )
+    assert fv_test_same_u32s(f_ab, fv_test_vec2(a, b))
+
+    let t_ba = free_typars_in_type_left_to_right(
+        w,
+        false,
+        TType.Tuple { is_struct: false, tys: fv_test_vec3(fv_test_var(b), fv_test_var(a), fv_test_var(b)) }
+    )
+    assert fv_test_same_u32s(t_ba, fv_test_vec2(b, a))
+
+    let app_ba = free_typars_in_type_left_to_right(
+        w,
+        false,
+        fv_test_app(ec1.clone(), fv_test_vec2(fv_test_var(b), fv_test_var(a)))
+    )
+    assert fv_test_same_u32s(app_ba, fv_test_vec2(b, a))
+
+    let ucase_ab = free_typars_in_type_left_to_right(
+        w,
+        false,
+        TType.Ucase {
+            ucref: UnionCaseRef { tycon: ec2.clone(), case_name: "C".clone() }
+            tinst: fv_test_vec2(fv_test_var(a), fv_test_var(b))
+        }
+    )
+    assert fv_test_same_u32s(ucase_ab, fv_test_vec2(a, b))
+
+    let anon_ca = free_typars_in_type_left_to_right(
+        w,
+        false,
+        TType.Anon { anon_info: 0u32, tys: fv_test_vec2(fv_test_var(c), fv_test_var(a)) }
+    )
+    assert fv_test_same_u32s(anon_ca, fv_test_vec2(c, a))
+
+    // Var with constraints: cxFlag is true for the public helpers.
+    let f_k = free_typars_in_type_left_to_right(w, false, fv_test_var(k))
+    assert fv_test_same_u32s(f_k, fv_test_vec3(k, c, d))
+
+    // Forall: body vars (including bound vars that occur) are in encounter
+    // order; bound constraints follow the body result (reference behavior).
+    let forall_body = TType.Forall {
+        typars: fv_test_vec1(a)
+        body: Box.new(TType.Fun {
+            domain: Box.new(fv_test_var(a))
+            range: Box.new(fv_test_var(b))
+            nullness: .WithoutNull
+        })
+    }
+    let f_forall_body = free_typars_in_type_left_to_right(w, false, forall_body)
+    assert fv_test_same_u32s(f_forall_body, fv_test_vec2(a, b))
+
+    let forall_only_outer = TType.Forall { typars: fv_test_vec1(a), body: Box.new(fv_test_var(b)) }
+    let f_forall_outer = free_typars_in_type_left_to_right(w, false, forall_only_outer)
+    assert fv_test_same_u32s(f_forall_outer, fv_test_vec1(b))
+
+    let forall_k_used = TType.Forall { typars: fv_test_vec1(k), body: Box.new(fv_test_var(k)) }
+    let f_forall_k = free_typars_in_type_left_to_right(w, false, forall_k_used)
+    assert fv_test_same_u32s(f_forall_k, fv_test_vec3(k, c, d))
+
+    let forall_k_unused = TType.Forall { typars: fv_test_vec1(k), body: Box.new(fv_test_var(a)) }
+    let f_forall_k_unused = free_typars_in_type_left_to_right(w, false, forall_k_unused)
+    assert fv_test_same_u32s(f_forall_k_unused, fv_test_vec3(a, c, d))
+
+    // Outer var before a forall stays before the forall's body vars.
+    let outer_before = TType.Tuple {
+        is_struct: false
+        tys: fv_test_vec2(
+            fv_test_var(e),
+            TType.Forall {
+                typars: fv_test_vec1(a)
+                body: Box.new(TType.Fun {
+                    domain: Box.new(fv_test_var(a))
+                    range: Box.new(fv_test_var(b))
+                    nullness: .WithoutNull
+                })
+            }
+        )
+    }
+    let f_outer_before = free_typars_in_type_left_to_right(w, false, outer_before)
+    assert fv_test_same_u32s(f_outer_before, fv_test_vec3(e, a, b))
+
+    // If an outer var also occurs in the forall result it moves to its
+    // first occurrence in the forall result (unionFavourRight behavior).
+    let outer_dup = TType.Tuple {
+        is_struct: false
+        tys: fv_test_vec2(
+            fv_test_var(b),
+            TType.Forall {
+                typars: fv_test_vec1(a)
+                body: Box.new(TType.Fun {
+                    domain: Box.new(fv_test_var(a))
+                    range: Box.new(fv_test_var(b))
+                    nullness: .WithoutNull
+                })
+            }
+        )
+    }
+    let f_outer_dup = free_typars_in_type_left_to_right(w, false, outer_dup)
+    assert fv_test_same_u32s(f_outer_dup, fv_test_vec2(a, b))
+
+    // Multiple types.
+    let many = free_typars_in_types_left_to_right(
+        w,
+        false,
+        fv_test_vec2(
+            TType.Tuple { is_struct: false, tys: fv_test_vec2(fv_test_var(b), fv_test_var(a)) },
+            fv_test_var(c)
+        )
+    )
+    assert fv_test_same_u32s(many, fv_test_vec3(b, a, c))
+
+    // Skipping constraints drops constrained vars referenced only by k.
+    let skip = free_typars_in_types_left_to_right_skipping_constraints(
+        w,
+        fv_test_vec2(fv_test_var(k), fv_test_var(a))
+    )
+    assert fv_test_same_u32s(skip, fv_test_vec2(k, a))
+
+    // All constraints default to cxFlag=true.
+    let forall_k_skip = free_typars_in_type_left_to_right(w, false, forall_k_used)
+    assert fv_test_same_u32s(forall_k_skip, fv_test_vec3(k, c, d))
+
+    // Constraint list ordering/dedup.
+    let cs = fv_test_vec2(
+        TyparConstraint.CoercesTo { ty: fv_test_var(a) },
+        TyparConstraint.SimpleChoice { tys: fv_test_vec2(fv_test_var(b), fv_test_var(a)) }
+    )
+    let f_cs = free_typars_in_typar_constraints_left_to_right(w, false, cs)
+    assert fv_test_same_u32s(f_cs, fv_test_vec2(a, b))
+
+    // Measure ordering and cancellation: exponents with zero are dropped.
+    let m_ab = TType.Measure {
+        measure: Measure.Prod {
+            left: Box.new(Measure.Var { typar: a })
+            right: Box.new(Measure.Var { typar: b })
+        }
+    }
+    assert fv_test_same_u32s(free_typars_in_type_left_to_right(w, false, m_ab), fv_test_vec2(a, b))
+
+    let m_cancel = TType.Measure {
+        measure: Measure.Prod {
+            left: Box.new(Measure.Var { typar: a })
+            right: Box.new(Measure.Inv { arg: Box.new(Measure.Var { typar: a }) })
+        }
+    }
+    assert fv_test_same_u32s(free_typars_in_type_left_to_right(w, false, m_cancel), Vec.new<u32>())
+
+    let m_partial = TType.Measure {
+        measure: Measure.Prod {
+            left: Box.new(Measure.Prod {
+                left: Box.new(Measure.Var { typar: b })
+                right: Box.new(Measure.Var { typar: a })
+            })
+            right: Box.new(Measure.Inv { arg: Box.new(Measure.Var { typar: b }) })
+        }
+    }
+    assert fv_test_same_u32s(free_typars_in_type_left_to_right(w, false, m_partial), fv_test_vec1(a))
+
+    // thru_flag=true expands type abbreviations; false keeps them opaque.
+    let alias = default_entity()
+    alias.logical_name = "Alias".clone()
+    alias.stamp = w.model.new_stamp()
+    alias.type_abbrev = Option.Some(fv_test_var(c))
+    let alias_id = add_entity_raw(mut w, alias)
+    let alias_ty = fv_test_app(EntityRef.Local { id: alias_id }, Vec.new<TType>())
+    let f_opaque = free_typars_in_type_left_to_right(w, false, alias_ty.clone())
+    assert f_opaque.len() == 0u64
+    let f_thru = free_typars_in_type_left_to_right(w, true, alias_ty)
+    assert fv_test_same_u32s(f_thru, fv_test_vec1(c))
+}
+
+test "type freevars: measure expressions" {
+    let w = ImportWorld.new_empty()
+    let a = fv_test_add_typar(mut w, "a", Vec.new<TyparConstraint>())
+    let b = fv_test_add_typar(mut w, "b", Vec.new<TyparConstraint>())
+    let e_m = fv_test_add_entity(mut w, "MeasureConst")
+
+    let m_var = TType.Measure { measure: Measure.Var { typar: a } }
+    let fv_var = free_in_type(w, m_var)
+    assert fv_test_same_u32s(fv_var.free_typars, fv_test_vec1(a))
+    assert fv_var.free_tycons.len() == 0u64
+
+    let m_const = TType.Measure { measure: Measure.Const { entity: e_m.clone() } }
+    let fv_const = free_in_type(w, m_const)
+    assert fv_const.free_typars.len() == 0u64
+    assert fv_const.free_tycons.len() == 1u64
+    assert fv_test_has_tycon(w, fv_const.clone(), e_m.clone())
+
+    let m_prod = TType.Measure {
+        measure: Measure.Prod {
+            left: Box.new(Measure.Var { typar: a })
+            right: Box.new(Measure.Var { typar: b })
+        }
+    }
+    let fv_prod = free_in_type(w, m_prod)
+    assert fv_test_same_u32s(fv_prod.free_typars, fv_test_vec2(a, b))
+
+    let m_inv = TType.Measure {
+        measure: Measure.Inv { arg: Box.new(Measure.Prod {
+            left: Box.new(Measure.Var { typar: a })
+            right: Box.new(Measure.Const { entity: e_m.clone() })
+        }) }
+    }
+    let fv_inv = free_in_type(w, m_inv)
+    assert fv_test_same_u32s(fv_inv.free_typars, fv_test_vec1(a))
+    assert fv_inv.free_tycons.len() == 1u64
+    assert fv_test_has_tycon(w, fv_inv.clone(), e_m.clone())
+
+    let m_pow = TType.Measure {
+        measure: Measure.RationalPower {
+            arg: Box.new(Measure.Var { typar: b })
+            power: Rat.make(2i64, 1i64)
+        }
+    }
+    let fv_pow = free_in_type(w, m_pow)
+    assert fv_test_same_u32s(fv_pow.free_typars, fv_test_vec1(b))
+
+    let m_cancel = TType.Measure {
+        measure: Measure.Prod {
+            left: Box.new(Measure.Var { typar: a })
+            right: Box.new(Measure.Inv { arg: Box.new(Measure.Var { typar: a }) })
+        }
+    }
+    assert free_in_type(w, m_cancel).is_empty()
+
+    let m_var_const = TType.Measure {
+        measure: Measure.Prod {
+            left: Box.new(Measure.Const { entity: e_m.clone() })
+            right: Box.new(Measure.Var { typar: a })
+        }
+    }
+    let fv_vc = free_in_type(w, m_var_const)
+    assert fv_test_same_u32s(fv_vc.free_typars, fv_test_vec1(a))
+    assert fv_vc.free_tycons.len() == 1u64
+    assert fv_test_has_tycon(w, fv_vc.clone(), e_m.clone())
+}
+
+test "type freevars: closure predicates and constraint dependency stamps" {
+    let w = ImportWorld.new_empty()
+    let a = fv_test_add_typar(mut w, "a", Vec.new<TyparConstraint>())
+    let b = fv_test_add_typar(mut w, "b", Vec.new<TyparConstraint>())
+    let e1 = fv_test_add_entity(mut w, "E1")
+
+    let ty = fv_test_app(e1.clone(), fv_test_vec2(fv_test_var(a), fv_test_var(b)))
+    assert !type_closed_wrt(w, Vec.new<u32>(), ty.clone())
+    assert type_closed_wrt(w, fv_test_vec2(a, b), ty.clone())
+    assert !type_closed_wrt(w, fv_test_vec1(a), ty.clone())
+    assert types_closed_wrt(w, fv_test_vec2(a, b), fv_test_vec2(ty.clone(), fv_test_var(a)))
+    assert !types_closed_wrt(w, fv_test_vec1(a), fv_test_vec2(ty.clone(), fv_test_var(b)))
+    assert typars_closed_wrt(w, fv_test_vec2(a, b), fv_test_vec1(ty.clone()))
+
+    // Forall removes its own binder before closure check.
+    let fa = TType.Forall { typars: fv_test_vec1(a), body: Box.new(fv_test_var(a)) }
+    assert type_closed_wrt(w, Vec.new<u32>(), fa)
+
+    // Constraint dependency stamps: tps with CoercesTo b => stamp of b.
+    let b_stamp = w.model.typar(b).stamp
+    let tp = fv_test_add_typar(
+        mut w,
+        "tp",
+        fv_test_vec2(
+            TyparConstraint.CoercesTo { ty: fv_test_var(b) },
+            TyparConstraint.CoercesTo { ty: fv_test_var(a) }
+        )
+    )
+    let a_stamp = w.model.typar(a).stamp
+    let stamps = constraint_dependency_stamps(w, tp)
+    assert stamps.len() == 2u64
+    assert stamps[0u64] == b_stamp
+    assert stamps[1u64] == a_stamp
+
+    // Self-reference in a subtype constraint is excluded.
+    let self_id = w.model.typars.len().to_u32()
+    let self_cx = fv_test_add_typar(
+        mut w,
+        "self",
+        fv_test_vec1(TyparConstraint.CoercesTo { ty: fv_test_var(self_id) })
+    )
+    assert self_cx == self_id
+    let self_stamps = constraint_dependency_stamps(w, self_cx)
+    assert self_stamps.len() == 0u64
+}

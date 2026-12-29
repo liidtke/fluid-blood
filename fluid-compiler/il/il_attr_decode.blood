@@ -1,0 +1,482 @@
+/// Decoder for ECMA-335 custom attribute blobs (`ILAttribute.Encoded` → decoded
+/// fixed/named arguments), a port of `decodeILAttribData` and `ILTypeSigParser` in
+/// `AbstractIL/il.fs`.
+namespace il
+
+struct AttrCursor {
+    pub data: Vec<u8>
+    pub pos: u64
+}
+
+priv fn attr_need(c: AttrCursor, n: u64) -> () fails { std.Malformed } {
+    if c.pos + n > c.data.len() { fail std.Malformed { at: c.pos } }
+}
+
+priv fn attr_u8(mut c: AttrCursor) -> u8 fails { std.Malformed } {
+    attr_need(c, 1u64)?
+    let v = c.data[c.pos]
+    c.pos += 1u64
+    v
+}
+
+priv fn attr_u16(mut c: AttrCursor) -> u16 fails { std.Malformed } {
+    attr_need(c, 2u64)?
+    let v = c.data[c.pos].to_u16() | (c.data[c.pos + 1u64].to_u16() << 8u16)
+    c.pos += 2u64
+    v
+}
+
+priv fn attr_u32(mut c: AttrCursor) -> u32 fails { std.Malformed } {
+    attr_need(c, 4u64)?
+    let b0 = c.data[c.pos].to_u32()
+    let b1 = c.data[c.pos + 1u64].to_u32()
+    let b2 = c.data[c.pos + 2u64].to_u32()
+    let b3 = c.data[c.pos + 3u64].to_u32()
+    c.pos += 4u64
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+priv fn attr_u64(mut c: AttrCursor) -> u64 fails { std.Malformed } {
+    let lo = attr_u32(mut c)?.to_u64()
+    let hi = attr_u32(mut c)?.to_u64()
+    lo | (hi << 32u64)
+}
+
+/// Compressed unsigned integer, matching `sigptr_get_z_i32` (which accepts any
+/// leading byte above 0xBF as a four-byte encoding).
+priv fn attr_compressed_u32(mut c: AttrCursor) -> u32 fails { std.Malformed } {
+    let b0 = attr_u8(mut c)?
+    if b0 <= 0x7Fu8 {
+        b0.to_u32()
+    } else if b0 <= 0xBFu8 {
+        let b1 = attr_u8(mut c)?
+        (((b0 & 0x3Fu8).to_u32()) << 8u32) | b1.to_u32()
+    } else {
+        let b1 = attr_u8(mut c)?.to_u32()
+        let b2 = attr_u8(mut c)?.to_u32()
+        let b3 = attr_u8(mut c)?.to_u32()
+        (((b0 & 0x3Fu8).to_u32()) << 24u32) | (b1 << 16u32) | (b2 << 8u32) | b3
+    }
+}
+
+priv fn attr_serstring(mut c: AttrCursor) -> str fails { std.Malformed } {
+    let n = attr_compressed_u32(mut c)?
+    let len = n.to_u64()
+    attr_need(c, len)?
+    let slice = c.data[c.pos..c.pos + len]
+    c.pos += len
+    std.text.from_utf8_slice(slice)?
+}
+
+priv fn attr_serstring_opt(mut c: AttrCursor) -> Option<str> fails { std.Malformed } {
+    attr_need(c, 1u64)?
+    if c.data[c.pos] == 0xFFu8 {
+        c.pos += 1u64
+        return Option.None
+    }
+    Option.Some(attr_serstring(mut c)?)
+}
+
+pub fn il_attr_elem_prim(name: str, boxed: bool) -> ILType {
+    let tref = ILTypeRef { scope: .PrimaryAssembly, enclosing: Vec.new<str>(), name: name.clone() }
+    let spec = ILTypeSpec { type_ref: tref, generic_args: Vec.new<ILType>() }
+    if boxed { ILType.Boxed { spec } } else { ILType.Value { spec } }
+}
+
+// ---------------------------------------------------------------------------
+// Assembly display names (`AssemblyName` / `ILAssemblyRef.FromAssemblyName`)
+// ---------------------------------------------------------------------------
+
+fn attr_hex_nibble(b: u8) -> i32 {
+    if b >= 48u8 && b <= 57u8 { (b - 48u8).to_i32() }
+    else if b >= 65u8 && b <= 70u8 { (b - 65u8).to_i32() + 10 }
+    else if b >= 97u8 && b <= 102u8 { (b - 97u8).to_i32() + 10 }
+    else { -1 }
+}
+
+priv fn attr_parse_hex_bytes(s: str) -> Vec<u8> fails { std.Malformed } {
+    let t = s.trim()
+    let n = t.len()
+    if n % 2u64 != 0u64 { fail std.Malformed { at: n } }
+    let out = Vec.with_capacity<u8>(n / 2u64)
+    let i = 0u64
+    while i < n {
+        let hi = attr_hex_nibble(t.byte(i))
+        let lo = attr_hex_nibble(t.byte(i + 1u64))
+        if hi < 0 || lo < 0 { fail std.Malformed { at: i } }
+        out.push(((hi * 16 + lo).to_u64()).to_u8())
+        i += 2u64
+    }
+    out
+}
+
+priv fn attr_parse_dec_u64(s: str) -> u64 fails { std.Malformed } {
+    let t = s.trim()
+    if t.len() == 0u64 { fail std.Malformed { at: 0u64 } }
+    let v = 0u64
+    let i = 0u64
+    while i < t.len() {
+        let b = t.byte(i)
+        if b < 48u8 || b > 57u8 { fail std.Malformed { at: i } }
+        v = v * 10u64 + (b - 48u8).to_u64()
+        i += 1u64
+    }
+    v
+}
+
+priv fn attr_parse_version(s: str) -> ILVersionInfo fails { std.Malformed } {
+    let parts = s.split(".")
+    let major = if parts.len() >= 1u64 { attr_parse_dec_u64(parts[0u64])? } else { 0u64 }
+    let minor = if parts.len() >= 2u64 { attr_parse_dec_u64(parts[1u64])? } else { 0u64 }
+    let build = if parts.len() >= 3u64 { attr_parse_dec_u64(parts[2u64])? } else { 0u64 }
+    let revision = if parts.len() >= 4u64 { attr_parse_dec_u64(parts[3u64])? } else { 0u64 }
+    ILVersionInfo {
+        major: major.to_u16()
+        minor: minor.to_u16()
+        build: build.to_u16()
+        revision: revision.to_u16()
+    }
+}
+
+pub fn parse_assembly_display_name(s: str) -> ILAssemblyRef fails { std.Malformed } {
+    let parts = s.split(",")
+    if parts.len() == 0u64 { fail std.Malformed { at: 0u64 } }
+    let name = parts[0u64].trim().clone()
+    if name.len() == 0u64 { fail std.Malformed { at: 0u64 } }
+    let version: Option<ILVersionInfo> = Option.None
+    let public_key: Option<PublicKey> = Option.None
+    let retargetable = false
+    let i = 1u64
+    while i < parts.len() {
+        let part = parts[i].trim()
+        let eq = part.split("=")
+        if eq.len() >= 2u64 {
+            let key = eq[0u64].trim()
+            let value = eq[1u64].trim()
+            if key == "Version" {
+                version = Option.Some(attr_parse_version(value)?)
+            } else if key == "PublicKeyToken" {
+                if value != "null" {
+                    public_key = Option.Some(PublicKey.Token { bytes: attr_parse_hex_bytes(value)? })
+                }
+            } else if key == "PublicKey" {
+                if value != "null" {
+                    public_key = Option.Some(PublicKey.Key { bytes: attr_parse_hex_bytes(value)? })
+                }
+            } else if key == "Retargetable" {
+                if value == "Yes" || value == "yes" || value == "1" {
+                    retargetable = true
+                }
+            }
+        }
+        i += 1u64
+    }
+    ILAssemblyRef {
+        name
+        hash: Option.None
+        public_key
+        retargetable
+        version
+        locale: Option.None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Serialized type names (`ILTypeSigParser`, used by System.Type attributes)
+// ---------------------------------------------------------------------------
+
+priv fn attr_is_primitive_name(name: str) -> bool {
+    name == "System.SByte" || name == "System.Byte" || name == "System.Int16" ||
+    name == "System.UInt16" || name == "System.Int32" || name == "System.UInt32" ||
+    name == "System.Int64" || name == "System.UInt64" || name == "System.Char" ||
+    name == "System.Double" || name == "System.Single" || name == "System.Boolean"
+}
+
+priv fn attr_is_type_name_delim(b: u8) -> bool {
+    b == 96u8 || b == 91u8 || b == 93u8 || b == 44u8
+}
+
+/// Parses up to four comma-separated scope components starting at the delimiter
+/// position (which is ',' or ' '), stopping before ']' or end of string.
+priv fn attr_parse_scope(s: str, start_pos: u64) -> (ILScopeRef, u64) fails { std.Malformed } {
+    let n = s.len()
+    let pos = start_pos
+    let comps = Vec.with_capacity<str>(4u64)
+    let count = 0u64
+    while count < 4u64 {
+        // Skip separators and whitespace between components.
+        while pos < n && (s.byte(pos) == 44u8 || s.byte(pos) == 32u8) { pos += 1u64 }
+        if pos >= n || s.byte(pos) == 93u8 { break }
+        let cstart = pos
+        while pos < n && s.byte(pos) != 44u8 && s.byte(pos) != 93u8 { pos += 1u64 }
+        comps.push(s[cstart..pos].trim().clone())
+        count += 1u64
+    }
+    let joined = std.text.join(comps, ",")
+    let aref = parse_assembly_display_name(joined)?
+    (ILScopeRef.Assembly { assembly_ref: aref }, pos)
+}
+
+priv fn attr_parse_type_sig_at(s: str, start_pos: u64) -> (ILType, u64) fails { std.Malformed } {
+    let n = s.len()
+    let pos = start_pos
+    // A non-local specialization is wrapped in brackets, which we ignore here.
+    if pos < n && s.byte(pos) == 91u8 { pos += 1u64 }
+
+    // 1. Type name, up to `, [, ] or comma.
+    let name_start = pos
+    while pos < n && !attr_is_type_name_delim(s.byte(pos)) { pos += 1u64 }
+    let base_name = s[name_start..pos].clone()
+
+    // 2. Generic arity and specializations.
+    let mut_tyname = base_name.clone()
+    let tyargs = Vec.new<ILType>()
+    if pos < n && s.byte(pos) == 96u8 {
+        pos += 1u64
+        let arity_start = pos
+        while pos < n && s.byte(pos) >= 48u8 && s.byte(pos) <= 57u8 { pos += 1u64 }
+        if pos == arity_start { fail std.Malformed { at: pos } }
+        let arity = attr_parse_dec_u64(s[arity_start..pos].clone())?
+        mut_tyname = "${base_name}`${arity}"
+        // `drop()` in the reference parser consumes one character (normally '[')
+        // even for open generic names that end right after the arity.
+        if pos < n { pos += 1u64 }
+        let i = 0u64
+        while i < arity {
+            let (arg_ty, p1) = attr_parse_type_sig_at(s, pos)?
+            tyargs.push(arg_ty)
+            pos = p1
+            i += 1u64
+        }
+    }
+
+    // 3. Array rank: any '['...']' after the name.
+    let rank: Option<u64> = Option.None
+    if pos < n && s.byte(pos) == 91u8 {
+        let r = 0u64
+        while pos < n && s.byte(pos) != 93u8 {
+            r += 1u64
+            pos += 1u64
+        }
+        if pos >= n || s.byte(pos) != 93u8 { fail std.Malformed { at: pos } }
+        pos += 1u64
+        rank = Option.Some(r)
+    }
+
+    // 4. Assembly scope.
+    let scope: ILScopeRef = .Local
+    if pos < n && (s.byte(pos) == 44u8 || s.byte(pos) == 32u8) {
+        let p1 = if pos + 1u64 < n { s.byte(pos + 1u64) } else { 13u8 }
+        let p2 = if pos + 2u64 < n { s.byte(pos + 2u64) } else { 13u8 }
+        if p1 != 91u8 && p2 != 91u8 {
+            let (sc, p3) = attr_parse_scope(s, pos)?
+            scope = sc
+            pos = p3
+        }
+    }
+
+    // 5. Strip extraneous trailing brackets or commas (they belong to an
+    // enclosing generic specialization list).
+    if pos < n && s.byte(pos) == 93u8 { pos += 1u64 }
+    if pos < n && s.byte(pos) == 44u8 { pos += 1u64 }
+
+    let tref = ILTypeRef {
+        scope
+        enclosing: Vec.new<str>()
+        name: mut_tyname
+    }
+    let spec = ILTypeSpec { type_ref: tref, generic_args: tyargs }
+    let base_ty = if attr_is_primitive_name(base_name) {
+        ILType.Value { spec }
+    } else {
+        ILType.Boxed { spec }
+    }
+    let ty = match rank {
+        .None => base_ty
+        .Some(r) => {
+            let bounds = Vec.with_capacity<ILArrayBound>(r)
+            let i = 0u64
+            while i < r {
+                bounds.push(ILArrayBound { lower: .Some(0), size: .None })
+                i += 1u64
+            }
+            ILType.Array { shape: ILArrayShape { bounds }, elem: base_ty }
+        }
+    }
+    (ty, pos)
+}
+
+pub fn parse_attr_type_sig(s: str) -> ILType fails { std.Malformed } {
+    let (ty, _) = attr_parse_type_sig_at(s, 0u64)?
+    ty
+}
+
+priv fn attr_spec_of_type(ty: ILType) -> ILTypeSpec fails { std.Malformed } {
+    match ty.clone() {
+        .Boxed { spec } => spec
+        .Value { spec } => spec
+        _ => fail std.Malformed { at: 0u64 }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Element types and values
+// ---------------------------------------------------------------------------
+
+priv fn attr_elem_array_type(elem: ILType) -> ILType {
+    ILType.Array { shape: ILArrayShape.single_dimensional(), elem: elem.clone() }
+}
+
+priv fn decode_attr_elem_type(mut c: AttrCursor, tag: u8) -> ILType fails { std.Malformed } {
+    match tag {
+        0x02u8 => il_attr_elem_prim("System.Boolean".clone(), false)
+        0x03u8 => il_attr_elem_prim("System.Char".clone(), false)
+        0x04u8 => il_attr_elem_prim("System.SByte".clone(), false)
+        0x05u8 => il_attr_elem_prim("System.Byte".clone(), false)
+        0x06u8 => il_attr_elem_prim("System.Int16".clone(), false)
+        0x07u8 => il_attr_elem_prim("System.UInt16".clone(), false)
+        0x08u8 => il_attr_elem_prim("System.Int32".clone(), false)
+        0x09u8 => il_attr_elem_prim("System.UInt32".clone(), false)
+        0x0Au8 => il_attr_elem_prim("System.Int64".clone(), false)
+        0x0Bu8 => il_attr_elem_prim("System.UInt64".clone(), false)
+        0x0Cu8 => il_attr_elem_prim("System.Single".clone(), false)
+        0x0Du8 => il_attr_elem_prim("System.Double".clone(), false)
+        0x0Eu8 => il_attr_elem_prim("System.String".clone(), true)
+        0x1Cu8 => il_attr_elem_prim("System.Object".clone(), true)
+        0x50u8 => il_attr_elem_prim("System.Type".clone(), true)
+        0x51u8 => il_attr_elem_prim("System.Object".clone(), true)
+        0x1Du8 => {
+            let inner = attr_u8(mut c)?
+            attr_elem_array_type(decode_attr_elem_type(mut c, inner)?)
+        }
+        0x55u8 => {
+            let name = attr_serstring(mut c)?
+            let parsed = parse_attr_type_sig(name)?
+            let spec = attr_spec_of_type(parsed)?
+            ILType.Value { spec }
+        }
+        _ => fail std.Malformed { at: c.pos }
+    }
+}
+
+priv fn attr_type_name_of(ty: ILType) -> str {
+    match ty {
+        .Value { spec } => spec.type_ref.name.clone()
+        .Boxed { spec } => spec.type_ref.name.clone()
+        _ => "".clone()
+    }
+}
+
+priv fn attr_is_szarray_shape(shape: ILArrayShape) -> bool {
+    if shape.bounds.len() != 1u64 { return false }
+    match shape.bounds[0u64].lower {
+        .Some(v) => if v != 0i32 { return false }
+        .None => return false
+    }
+    match shape.bounds[0u64].size {
+        .None => true
+        .Some(_) => false
+    }
+}
+
+priv fn decode_attr_value(mut c: AttrCursor, ty: ILType) -> ILAttribElem fails { std.Malformed } {
+    let nm = attr_type_name_of(ty.clone())
+    match ty.clone() {
+        .Value { .. } if nm == "System.SByte" => .SByte { value: attr_u8(mut c)?.to_i8() }
+        .Value { .. } if nm == "System.Byte" => .Byte { value: attr_u8(mut c)? }
+        .Value { .. } if nm == "System.Int16" => .Int16 { value: attr_u16(mut c)?.to_i16() }
+        .Value { .. } if nm == "System.UInt16" => .UInt16 { value: attr_u16(mut c)? }
+        .Value { .. } if nm == "System.Int32" => .Int32 { value: attr_u32(mut c)?.to_i32() }
+        .Value { .. } if nm == "System.UInt32" => .UInt32 { value: attr_u32(mut c)? }
+        .Value { .. } if nm == "System.Int64" => .Int64 { value: attr_u64(mut c)?.to_i64() }
+        .Value { .. } if nm == "System.UInt64" => .UInt64 { value: attr_u64(mut c)? }
+        .Value { .. } if nm == "System.Single" => .Single { bits: attr_u32(mut c)? }
+        .Value { .. } if nm == "System.Double" => .Double { bits: attr_u64(mut c)? }
+        .Value { .. } if nm == "System.Char" => .Char { value: attr_u16(mut c)? }
+        .Value { .. } if nm == "System.Boolean" => .Bool { value: attr_u8(mut c)? != 0u8 }
+        .Boxed { .. } if nm == "System.String" => {
+            let v = attr_serstring_opt(mut c)?
+            .String { value: v }
+        }
+        .Boxed { .. } if nm == "System.Type" => {
+            match attr_serstring_opt(mut c)? {
+                .None => .TypeRef { ty_ref: Option.None }
+                .Some(n) => {
+                    let t = parse_attr_type_sig(n)?
+                    .Type { ty: Option.Some(t) }
+                }
+            }
+        }
+        .Boxed { .. } if nm == "System.Object" => {
+            let et = attr_u8(mut c)?
+            if et == 0xFFu8 {
+                .Null
+            } else {
+                let inner_ty = decode_attr_elem_type(mut c, et)?
+                let v = decode_attr_value(mut c, inner_ty.clone())?
+                if et == 0x55u8 {
+                    .Enum { enum_ty: inner_ty, value: v }
+                } else {
+                    v
+                }
+            }
+        }
+        .Array { shape, elem } if attr_is_szarray_shape(shape.clone()) => {
+            let n = attr_u32(mut c)?.to_i32()
+            if n == -1i32 {
+                .Null
+            } else {
+                if n < 0i32 { fail std.Malformed { at: c.pos } }
+                let elems = Vec.with_capacity<ILAttribElem>(n.to_u64())
+                let i = 0i32
+                while i < n {
+                    elems.push(decode_attr_value(mut c, elem.clone())?)
+                    i += 1
+                }
+                .Array { elem_ty: elem.clone(), elems }
+            }
+        }
+        .Value { .. } => {
+            // Enum values are encoded as their underlying int32 in attribute blobs.
+            .Int32 { value: attr_u32(mut c)?.to_i32() }
+        }
+        _ => fail std.Malformed { at: c.pos }
+    }
+}
+
+pub fn decode_il_attribute(ca: ILAttribute) -> ILAttribute fails { std.Malformed } {
+    match ca.clone() {
+        .Decoded { .. } => ca.clone()
+        .Encoded { method, data, .. } => {
+            let mut_c = AttrCursor { data: data.clone(), pos: 0u64 }
+            let b0 = attr_u8(mut mut_c)?
+            let b1 = attr_u8(mut mut_c)?
+            if b0 != 0x01u8 || b1 != 0x00u8 { fail std.Malformed { at: 0u64 } }
+            let fixed_args = Vec.with_capacity<ILAttribElem>(method.method_ref.arg_types.len())
+            for aty in method.method_ref.arg_types {
+                fixed_args.push(decode_attr_value(mut mut_c, aty.clone())?)
+            }
+            let nnamed = attr_u16(mut mut_c)?.to_i64()
+            let named_args = Vec.with_capacity<ILAttributeNamedArg>(nnamed.to_u64())
+            let i = 0i64
+            while i < nnamed {
+                let is_prop_byte = attr_u8(mut mut_c)?
+                let is_property = is_prop_byte == 0x54u8
+                let et = attr_u8(mut mut_c)?
+                let ty = decode_attr_elem_type(mut mut_c, et)?
+                let nm = attr_serstring(mut mut_c)?
+                let v = decode_attr_value(mut mut_c, ty.clone())?
+                named_args.push(ILAttributeNamedArg { name: nm, ty, is_property, value: v })
+                i += 1i64
+            }
+            ILAttribute.Decoded { method, fixed_args, named_args }
+        }
+    }
+}
+
+pub fn il_attribute_type_name(ca: ILAttribute) -> str {
+    match ca {
+        .Encoded { method, .. } => method.method_ref.declaring_type_ref.name.clone(),
+        .Decoded { method, .. } => method.method_ref.declaring_type_ref.name.clone()
+    }
+}

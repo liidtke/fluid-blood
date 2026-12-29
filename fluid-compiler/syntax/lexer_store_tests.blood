@@ -1,0 +1,54 @@
+/// Tests for lexer-side stores.
+namespace syntax
+
+test "ifdef expression evaluation and trivia stores" {
+    let env = Map.new<str, bool>()
+    env.insert_str_view("DEBUG", true)
+    let expr = LexerIfdefExpression.IfdefAnd(
+        .IfdefId("DEBUG"),
+        .IfdefNot(.IfdefId("RELEASE")),
+    )
+    assert expr.eval(env)
+    assert !LexerIfdefExpression.IfdefNot(.IfdefId("DEBUG")).eval(env)
+
+    let s = LexerStore.new()
+    let lexed = "  #if DEBUG"
+    let r = util.Range.make(0u32, 1, 0, 1, 12)
+    s.save_if_hash(lexed, expr, r)
+    s.save_else_hash("  #else", util.Range.make(0u32, 2, 0, 2, 7))
+    s.save_endif_hash("  #endif", util.Range.make(0u32, 3, 0, 3, 8))
+    assert s.conditional_directives.len() == 3
+    match s.conditional_directives[0] {
+        .If { expr: stored, range: stored_range } => {
+            assert stored_range.start_column() == 2
+            assert match stored {
+                .And(.Ident(name), _) => name == "DEBUG"
+                _ => false
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "comments, line directives and XmlDoc store" {
+    let s = LexerStore.new()
+    let r1 = util.Range.make(0u32, 1, 3, 1, 10)
+    let r2 = util.Range.make(0u32, 1, 10, 1, 20)
+    s.save_single_line_comment(r1, r2)
+    s.save_block_comment(r1, r1)
+    assert s.comments.len() == 2
+    assert match s.comments[0] {
+        .LineComment { range: range } => range == util.union_ranges(r1, r2)
+        _ => false
+    }
+    s.save_line_directive(5, 3u32, 10)
+    assert s.line_directives == [(5, 3u32, 10)]
+
+    let doc_range = util.Range.make(0u32, 1, 3, 1, 12)
+    s.save_xml_doc_line("summary line", doc_range)
+    let marker = util.Range.make(0u32, 2, 0, 2, 3)
+    s.add_grab_point(marker.start())
+    let doc = s.grab_xml_doc_before_marker(marker)
+    assert !doc.is_empty()
+    assert doc.to_xml_text() == "<summary>\nsummary line\n</summary>"
+}

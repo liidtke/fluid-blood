@@ -1,0 +1,417 @@
+/// Tests for ECMA-335 custom attribute blob decoding.
+namespace il
+
+fn test_attr_vec1<T>(move x: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(x)
+    v
+}
+
+fn test_attr_tref(name: str) -> ILTypeRef {
+    ILTypeRef { scope: .PrimaryAssembly, enclosing: Vec.new<str>(), name: name.clone() }
+}
+
+fn test_attr_type(name: str, boxed: bool) -> ILType {
+    let spec = ILTypeSpec { type_ref: test_attr_tref(name), generic_args: Vec.new<ILType>() }
+    if boxed { ILType.Boxed { spec } } else { ILType.Value { spec } }
+}
+
+fn test_attr_method(arg_types: Vec<ILType>) -> ILMethodSpec {
+    let tref = test_attr_tref("Test.Attr")
+    let mref = ILMethodRef {
+        declaring_type_ref: tref.clone()
+        calling_conv: ILCallingConv.instance()
+        name: ".ctor".clone()
+        generic_arity: 0
+        arg_types: arg_types.clone()
+        return_type: ILType.Void
+    }
+    ILMethodSpec {
+        declaring_type: ILType.Boxed { spec: ILTypeSpec { type_ref: tref, generic_args: Vec.new<ILType>() } }
+        method_ref: mref
+        generic_args: Vec.new<ILType>()
+    }
+}
+
+fn test_attr_encoded(arg_types: Vec<ILType>, data: Vec<u8>) -> ILAttribute {
+    ILAttribute.Encoded { method: test_attr_method(arg_types.clone()), data: data.clone(), elements: Vec.new<ILAttribElem>() }
+}
+
+fn test_attr_push_str(mut v: Vec<u8>, s: str) {
+    v.push(s.len().to_u8())
+    let bytes = std.bytes.of_str(s)
+    let i = 0u64
+    while i < bytes.len() {
+        v.push(bytes[i])
+        i += 1u64
+    }
+}
+
+fn test_attr_push_u32(mut v: Vec<u8>, x: u32) {
+    v.push((x & 0xFFu32).to_u8())
+    v.push(((x >> 8u32) & 0xFFu32).to_u8())
+    v.push(((x >> 16u32) & 0xFFu32).to_u8())
+    v.push(((x >> 24u32) & 0xFFu32).to_u8())
+}
+
+test "attribute decoder handles tiny EntryPointAttribute" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("il/fixtures/tiny.dll")?
+        let res = read_il_module_from_bytes(move bytes, "tiny.dll")?
+        let hello = res.module.type_defs[1u64]
+        assert hello.custom_attrs.len() == 1u64
+        let dec = decode_il_attribute(hello.custom_attrs[0u64].clone())?
+        assert il_attribute_type_name(dec.clone()) == "Microsoft.FSharp.Core.CompilationMappingAttribute"
+        match dec {
+            .Decoded { method, fixed_args, named_args } => {
+                assert method.method_ref.name == ".ctor"
+                assert fixed_args.len() == 1u64
+                match fixed_args[0u64] {
+                    .Int32 { value } => assert value == 7i32
+                    _ => assert false
+                }
+                assert named_args.len() == 0u64
+            }
+            .Encoded { .. } => assert false
+        }
+    }
+}
+
+test "attribute decoder decodes primitive, string, array and null fixed args" {
+    let arg_types = Vec.with_capacity<ILType>(4u64)
+    arg_types.push(test_attr_type("System.Int32", false))
+    arg_types.push(test_attr_type("System.String", true))
+    let bty = test_attr_type("System.Byte", false)
+    arg_types.push(ILType.Array { shape: ILArrayShape.single_dimensional(), elem: bty })
+    arg_types.push(test_attr_type("System.Object", true))
+
+    let blob = Vec.new<u8>()
+    blob.push(0x01u8)
+    blob.push(0x00u8)
+    test_attr_push_u32(mut blob, 42u32)
+    blob.push(0xFFu8)
+    test_attr_push_u32(mut blob, 2u32)
+    blob.push(1u8)
+    blob.push(2u8)
+    blob.push(0xFFu8)
+    blob.push(0x00u8)
+    blob.push(0x00u8)
+
+    let dec = decode_il_attribute(test_attr_encoded(arg_types, blob))?
+    match dec {
+        .Decoded { fixed_args, named_args, .. } => {
+            assert fixed_args.len() == 4u64
+            assert named_args.len() == 0u64
+            match fixed_args[0u64] {
+                .Int32 { value } => assert value == 42i32
+                _ => assert false
+            }
+            match fixed_args[1u64] {
+                .String { value } => match value {
+                    .None => ()
+                    .Some(_) => assert false
+                }
+                _ => assert false
+            }
+            match fixed_args[2u64] {
+                .Array { elem_ty, elems } => {
+                    assert elems.len() == 2u64
+                    match elem_ty {
+                        .Value { spec } => assert spec.type_ref.name == "System.Byte"
+                        _ => assert false
+                    }
+                    match elems[0u64] {
+                        .Byte { value } => assert value == 1u8
+                        _ => assert false
+                    }
+                    match elems[1u64] {
+                        .Byte { value } => assert value == 2u8
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+            match fixed_args[3u64] {
+                .Null => ()
+                _ => assert false
+            }
+        }
+        .Encoded { .. } => assert false
+    }
+}
+
+test "attribute decoder decodes property and field named args" {
+    let arg_types = Vec.new<ILType>()
+    let blob = Vec.new<u8>()
+    blob.push(0x01u8)
+    blob.push(0x00u8)
+    blob.push(0x02u8)
+    blob.push(0x00u8)
+    // Property String Name = "hello"
+    blob.push(0x54u8)
+    blob.push(0x0Eu8)
+    test_attr_push_str(mut blob, "Name".clone())
+    test_attr_push_str(mut blob, "hello".clone())
+    // Field Boolean Flag = true
+    blob.push(0x53u8)
+    blob.push(0x02u8)
+    test_attr_push_str(mut blob, "Flag".clone())
+    blob.push(0x01u8)
+
+    let dec = decode_il_attribute(test_attr_encoded(arg_types, blob))?
+    match dec {
+        .Decoded { fixed_args, named_args, .. } => {
+            assert fixed_args.len() == 0u64
+            assert named_args.len() == 2u64
+            let a = named_args[0u64]
+            assert a.name == "Name"
+            assert a.is_property
+            match a.ty {
+                .Boxed { spec } => assert spec.type_ref.name == "System.String"
+                _ => assert false
+            }
+            match a.value {
+                .String { value } => match value {
+                    .Some(s) => assert s == "hello"
+                    .None => assert false
+                }
+                _ => assert false
+            }
+            let b = named_args[1u64]
+            assert b.name == "Flag"
+            assert !b.is_property
+            match b.value {
+                .Bool { value } => assert value
+                _ => assert false
+            }
+        }
+        .Encoded { .. } => assert false
+    }
+}
+
+test "attribute decoder decodes boxed enum and boxed primitive object values" {
+    let arg_types = test_attr_vec1(test_attr_type("System.Object", true))
+    let enum_name = "System.DayOfWeek, System.Private.CoreLib, Version=8.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e"
+
+    let blob = Vec.new<u8>()
+    blob.push(0x01u8)
+    blob.push(0x00u8)
+    blob.push(0x55u8)
+    test_attr_push_str(mut blob, enum_name.clone())
+    test_attr_push_u32(mut blob, 3u32)
+    blob.push(0x00u8)
+    blob.push(0x00u8)
+    let dec = decode_il_attribute(test_attr_encoded(arg_types.clone(), blob))?
+    match dec {
+        .Decoded { fixed_args, .. } => match fixed_args[0u64] {
+            .Enum { enum_ty, value } => {
+                match enum_ty {
+                    .Value { spec } => {
+                        assert spec.type_ref.name == "System.DayOfWeek"
+                        match spec.type_ref.scope {
+                            .Assembly { assembly_ref } => {
+                                assert assembly_ref.name == "System.Private.CoreLib"
+                                match assembly_ref.version {
+                                    .Some(v) => {
+                                        assert v.major == 8u16
+                                        assert v.minor == 0u16
+                                        assert v.build == 0u16
+                                        assert v.revision == 0u16
+                                    }
+                                    .None => assert false
+                                }
+                                match assembly_ref.public_key {
+                                    .Some(pk) => match pk {
+                                        .Token { bytes } => assert bytes.len() == 8u64
+                                        _ => assert false
+                                    }
+                                    .None => assert false
+                                }
+                            }
+                            _ => assert false
+                        }
+                    }
+                    _ => assert false
+                }
+                match value {
+                    .Int32 { value } => assert value == 3i32
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+        .Encoded { .. } => assert false
+    }
+
+    let blob2 = Vec.new<u8>()
+    blob2.push(0x01u8)
+    blob2.push(0x00u8)
+    blob2.push(0x08u8)
+    test_attr_push_u32(mut blob2, 7u32)
+    blob2.push(0x00u8)
+    blob2.push(0x00u8)
+    let dec2 = decode_il_attribute(test_attr_encoded(arg_types, blob2))?
+    match dec2 {
+        .Decoded { fixed_args, .. } => match fixed_args[0u64] {
+            .Int32 { value } => assert value == 7i32
+            _ => assert false
+        }
+        .Encoded { .. } => assert false
+    }
+}
+
+test "attribute decoder decodes System.Type values and serialized type names" {
+    let arg_types = test_attr_vec1(test_attr_type("System.Type", true))
+    let blob = Vec.new<u8>()
+    blob.push(0x01u8)
+    blob.push(0x00u8)
+    let type_name = "System.Int32, System.Private.CoreLib, Version=8.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e"
+    test_attr_push_str(mut blob, type_name.clone())
+    blob.push(0x00u8)
+    blob.push(0x00u8)
+    let dec = decode_il_attribute(test_attr_encoded(arg_types, blob))?
+    match dec {
+        .Decoded { fixed_args, .. } => match fixed_args[0u64] {
+            .Type { ty } => match ty {
+                .Some(t) => match t {
+                    .Value { spec } => {
+                        assert spec.type_ref.name == "System.Int32"
+                        match spec.type_ref.scope {
+                            .Assembly { assembly_ref } => assert assembly_ref.name == "System.Private.CoreLib"
+                            _ => assert false
+                        }
+                    }
+                    _ => assert false
+                }
+                .None => assert false
+            }
+            _ => assert false
+        }
+        .Encoded { .. } => assert false
+    }
+
+    // Null System.Type is represented as TypeRef None.
+    let blob_null = Vec.new<u8>()
+    blob_null.push(0x01u8)
+    blob_null.push(0x00u8)
+    blob_null.push(0xFFu8)
+    blob_null.push(0x00u8)
+    blob_null.push(0x00u8)
+    let dec_null = decode_il_attribute(test_attr_encoded(test_attr_vec1(test_attr_type("System.Type", true)), blob_null))?
+    match dec_null {
+        .Decoded { fixed_args, .. } => match fixed_args[0u64] {
+            .TypeRef { ty_ref } => match ty_ref {
+                .None => ()
+                .Some(_) => assert false
+            }
+            _ => assert false
+        }
+        .Encoded { .. } => assert false
+    }
+
+    // Generic instantiations and arrays in serialized type names.
+    let list_sig = "System.Collections.Generic.List`1[[System.Int32, System.Private.CoreLib, Version=8.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]"
+    let list_ty = parse_attr_type_sig(list_sig)?
+    match list_ty {
+        .Boxed { spec } => {
+            assert spec.type_ref.name == "System.Collections.Generic.List`1"
+            assert spec.generic_args.len() == 1u64
+            match spec.generic_args[0u64] {
+                .Value { spec: s } => assert s.type_ref.name == "System.Int32"
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+    let arr_ty = parse_attr_type_sig("System.String[]")?
+    match arr_ty {
+        .Array { shape, elem } => {
+            assert shape.bounds.len() == 1u64
+            match elem {
+                .Boxed { spec } => assert spec.type_ref.name == "System.String"
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+    let arr2_ty = parse_attr_type_sig("System.String[,]")?
+    match arr2_ty {
+        .Array { shape, .. } => assert shape.bounds.len() == 2u64
+        _ => assert false
+    }
+}
+
+test "attribute decoder rejects malformed blobs" {
+    let bad_header = Vec.new<u8>()
+    bad_header.push(0x02u8)
+    bad_header.push(0x00u8)
+    let caught = false
+    try {
+        let _ = decode_il_attribute(test_attr_encoded(Vec.new<ILType>(), bad_header))?
+        ()
+    } catch {
+        std.Malformed { .. } => { caught = true }
+    }
+    assert caught
+
+    // Truncated argument payload.
+    let trunc = Vec.new<u8>()
+    trunc.push(0x01u8)
+    trunc.push(0x00u8)
+    let caught2 = false
+    try {
+        let _ = decode_il_attribute(test_attr_encoded(test_attr_vec1(test_attr_type("System.Int32", false)), trunc))?
+        ()
+    } catch {
+        std.Malformed { .. } => { caught2 = true }
+    }
+    assert caught2
+}
+
+test "attribute decoder decodes real implements attributes from System.Runtime" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+        let res = read_il_module_from_bytes(move bytes, "System.Runtime.dll")?
+        let total = 0u64
+        for td in res.module.type_defs.clone() {
+            for a in td.custom_attrs {
+                total += 1u64
+                let _ = decode_il_attribute(a.clone())?
+            }
+        }
+        match res.module.manifest {
+            .Some(m) => {
+                for a in m.custom_attrs {
+                    total += 1u64
+                    let _ = decode_il_attribute(a.clone())?
+                }
+            }
+            .None => ()
+        }
+        assert total > 100u64
+    }
+}
+
+test "attribute decoder decodes real attributes from FSharp.Core" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+        let res = read_il_module_from_bytes(move bytes, "FSharp.Core.dll")?
+        let total = 0u64
+        match res.module.manifest {
+            .Some(m) => {
+                for a in m.custom_attrs {
+                    total += 1u64
+                    let _ = decode_il_attribute(a.clone())?
+                }
+            }
+            .None => ()
+        }
+        for td in res.module.type_defs.clone() {
+            for a in td.custom_attrs {
+                total += 1u64
+                let _ = decode_il_attribute(a.clone())?
+            }
+        }
+        assert total > 500u64
+    }
+}

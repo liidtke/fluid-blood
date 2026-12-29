@@ -1,0 +1,701 @@
+/// Type-level free-variable collection over the typed-tree model.
+/// Ports the type/constraint/trait/slot/entity part of
+/// `TypedTreeOps.FreeVars.fs` (`FreeTypeVars`) plus the canonical
+/// left-to-right typar ordering used for signature generalization.
+namespace typed.tt
+
+// ---------------------------------------------------------------------------
+// Free variable set
+// ---------------------------------------------------------------------------
+
+pub struct FreeTyvars {
+    pub free_typars: Vec<u32>
+    pub free_tycons: Vec<EntityRef>
+}
+
+pub fn FreeTyvars.empty() -> FreeTyvars {
+    FreeTyvars {
+        free_typars: Vec.new<u32>()
+        free_tycons: Vec.new<EntityRef>()
+    }
+}
+
+pub fn FreeTyvars.is_empty(f: FreeTyvars) -> bool {
+    f.free_typars.len() == 0u64 && f.free_tycons.len() == 0u64
+}
+
+pub fn FreeTyvars.add_typar(mut f: FreeTyvars, tp: u32) {
+    if !f.free_typars.contains(tp) {
+        f.free_typars.push(tp)
+    }
+}
+
+fn fv_has_tycon(w: ImportWorld, xs: Vec<EntityRef>, tcref: EntityRef) -> bool {
+    for e in xs {
+        if tycon_ref_eq(w, e.clone(), tcref.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn FreeTyvars.add_tycon(mut f: FreeTyvars, w: ImportWorld, tcref: EntityRef) {
+    if !fv_has_tycon(w, f.free_tycons.clone(), tcref.clone()) {
+        f.free_tycons.push(tcref.clone())
+    }
+}
+
+fn fv_ref_exact_eq(a: EntityRef, b: EntityRef) -> bool {
+    match (a.clone(), b.clone()) {
+        (.Local { id: ai }, .Local { id: bi }) => ai == bi,
+        (.NonLocal { nlr: an }, .NonLocal { nlr: bn }) => {
+            if an.assembly != bn.assembly { return false }
+            if an.path.len() != bn.path.len() { return false }
+            let i = 0u64
+            while i < an.path.len() {
+                if an.path[i] != bn.path[i] { return false }
+                i += 1u64
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+pub fn FreeTyvars.union(a: FreeTyvars, b: FreeTyvars) -> FreeTyvars {
+    let out = FreeTyvars.empty()
+    for tp in a.free_typars {
+        out.add_typar(tp)
+    }
+    for tp in b.free_typars {
+        out.add_typar(tp)
+    }
+    for tc in a.free_tycons {
+        let present = false
+        for existing in out.free_tycons {
+            if fv_ref_exact_eq(existing.clone(), tc.clone()) {
+                present = true
+                break
+            }
+        }
+        if !present { out.free_tycons.push(tc.clone()) }
+    }
+    for tc in b.free_tycons {
+        let present = false
+        for existing in out.free_tycons {
+            if fv_ref_exact_eq(existing.clone(), tc.clone()) {
+                present = true
+                break
+            }
+        }
+        if !present { out.free_tycons.push(tc.clone()) }
+    }
+    out
+}
+
+/// World-aware union: uses `tycon_ref_eq` so `Local`/`NonLocal` references
+/// that resolve to the same entity are deduplicated.
+pub fn free_tyvars_union(w: ImportWorld, a: FreeTyvars, b: FreeTyvars) -> FreeTyvars {
+    let out = FreeTyvars.empty()
+    for tp in a.free_typars {
+        out.add_typar(tp)
+    }
+    for tp in b.free_typars {
+        out.add_typar(tp)
+    }
+    for tc in a.free_tycons {
+        out.add_tycon(w, tc)
+    }
+    for tc in b.free_tycons {
+        out.add_tycon(w, tc)
+    }
+    out
+}
+
+fn fvs_merge_filtered(
+    w: ImportWorld,
+    mut acc: FreeTyvars,
+    sub: FreeTyvars,
+    bound: Vec<u32>,
+) {
+    for tc in sub.free_tycons {
+        acc.add_tycon(w, tc)
+    }
+    for tp in sub.free_typars {
+        if !bound.contains(tp) && !acc.free_typars.contains(tp) {
+            acc.free_typars.push(tp)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unordered (but insertion-ordered) collection: free_in_type et al.
+// Matches `accFreeInType`/`accFreeInTyparRef` in `FreeTypeVars`.
+// ---------------------------------------------------------------------------
+
+fn fv_add_typar_ref(w: ImportWorld, mut acc: FreeTyvars, tp: u32) {
+    if acc.free_typars.contains(tp) {
+        return
+    }
+    acc.free_typars.push(tp)
+    let td = w.model.typar(tp)
+    fv_acc_in_constraints(w, mut acc, td.constraints)
+}
+
+fn fv_acc_in_measure(w: ImportWorld, mut acc: FreeTyvars, m: Measure) {
+    // Use measure exponents so cancelling variables are excluded, matching
+    // `ListMeasureVarOccsWithNonZeroExponents`. Constants are included as
+    // referenced tycons (type-level analogue of measure entity references).
+    let ex = measure_exponents(w, m)
+    for p in ex.vars {
+        fv_add_typar_ref(w, mut acc, p.0)
+    }
+    for p in ex.consts {
+        acc.add_tycon(w, p.0.clone())
+    }
+}
+
+fn fv_acc_in_type(w: ImportWorld, mut acc: FreeTyvars, ty: TType) {
+    let ty = strip_typar_eqns(w, ty)
+    match ty {
+        .Var { typar, .. } => fv_add_typar_ref(w, mut acc, typar)
+        .App { tcref, tinst, .. } => {
+            acc.add_tycon(w, tcref.clone())
+            for t in tinst {
+                fv_acc_in_type(w, mut acc, t.clone())
+            }
+        }
+        .Ucase { ucref, tinst } => {
+            acc.add_tycon(w, ucref.tycon.clone())
+            for t in tinst {
+                fv_acc_in_type(w, mut acc, t.clone())
+            }
+        }
+        .Tuple { tys, .. } => {
+            for t in tys {
+                fv_acc_in_type(w, mut acc, t.clone())
+            }
+        }
+        .Anon { tys, .. } => {
+            for t in tys {
+                fv_acc_in_type(w, mut acc, t.clone())
+            }
+        }
+        .Fun { domain, range, .. } => {
+            fv_acc_in_type(w, mut acc, domain.get().clone())
+            fv_acc_in_type(w, mut acc, range.get().clone())
+        }
+        .Forall { typars, body } => {
+            // Bound type vars form a recursive set through constraints, so
+            // collect body + all constraints first, then remove the binders.
+            let sub = FreeTyvars.empty()
+            fv_acc_in_type(w, mut sub, body.get().clone())
+            for tp in typars.clone() {
+                let td = w.model.typar(tp)
+                fv_acc_in_constraints(w, mut sub, td.constraints)
+            }
+            fvs_merge_filtered(w, mut acc, sub, typars.clone())
+        }
+        .Measure { measure } => fv_acc_in_measure(w, mut acc, measure)
+    }
+}
+
+fn fv_acc_in_types(w: ImportWorld, mut acc: FreeTyvars, tys: Vec<TType>) {
+    for t in tys {
+        fv_acc_in_type(w, mut acc, t.clone())
+    }
+}
+
+fn fv_acc_in_constraints(w: ImportWorld, mut acc: FreeTyvars, cs: Vec<TyparConstraint>) {
+    for c in cs {
+        fv_acc_in_constraint(w, mut acc, c.clone())
+    }
+}
+
+fn fv_acc_in_constraint(w: ImportWorld, mut acc: FreeTyvars, c: TyparConstraint) {
+    match c {
+        .CoercesTo { ty } => fv_acc_in_type(w, mut acc, ty)
+        .DefaultsTo { ty, .. } => fv_acc_in_type(w, mut acc, ty)
+        .MayResolveMember { info } => fv_acc_in_trait(w, mut acc, info)
+        .IsEnum { ty } => fv_acc_in_type(w, mut acc, ty)
+        .IsDelegate { aty, bty } => {
+            fv_acc_in_type(w, mut acc, aty)
+            fv_acc_in_type(w, mut acc, bty)
+        }
+        .SimpleChoice { tys } => fv_acc_in_types(w, mut acc, tys)
+        .SupportsNull
+        | .NotSupportsNull
+        | .IsNonNullableStruct
+        | .IsReferenceType
+        | .RequiresDefaultConstructor
+        | .SupportsComparison
+        | .SupportsEquality
+        | .IsUnmanaged
+        | .AllowsRefStruct => ()
+    }
+}
+
+fn fv_acc_in_trait(w: ImportWorld, mut acc: FreeTyvars, info: TraitConstraintInfo) {
+    fv_acc_in_types(w, mut acc, info.support_tys.clone())
+    fv_acc_in_types(w, mut acc, info.obj_and_arg_tys.clone())
+    match info.return_ty.clone() {
+        .Some(ty) => fv_acc_in_type(w, mut acc, ty)
+        .None => ()
+    }
+    match info.solution.clone() {
+        .Some(sln) => fv_acc_in_trait_sln(w, mut acc, sln)
+        .None => ()
+    }
+}
+
+fn fv_acc_opt_type(w: ImportWorld, mut acc: FreeTyvars, ty_opt: Option<TType>) {
+    match ty_opt {
+        .Some(ty) => fv_acc_in_type(w, mut acc, ty)
+        .None => ()
+    }
+}
+
+fn fv_acc_in_trait_sln(w: ImportWorld, mut acc: FreeTyvars, sln: TraitConstraintSln) {
+    match sln {
+        .IlMethSln { ty, minst, static_ty_opt, .. } => {
+            fv_acc_in_type(w, mut acc, ty)
+            fv_acc_in_types(w, mut acc, minst)
+            fv_acc_opt_type(w, mut acc, static_ty_opt)
+        }
+        .FsMethSln { ty, minst, static_ty_opt, .. } => {
+            // The F# method value itself is intentionally not collected;
+            // only the types in its instantiation and solution are.
+            fv_acc_in_type(w, mut acc, ty)
+            fv_acc_in_types(w, mut acc, minst)
+            fv_acc_opt_type(w, mut acc, static_ty_opt)
+        }
+        .FsRecdFieldSln { tinst, .. } => fv_acc_in_types(w, mut acc, tinst)
+        .FsAnonRecdFieldSln { tinst, .. } => fv_acc_in_types(w, mut acc, tinst)
+        .BuiltInSln => ()
+        // A closed expression only references erasure of provided methods.
+        .ClosedExprSln { .. } => ()
+    }
+}
+
+pub fn free_in_type(w: ImportWorld, ty: TType) -> FreeTyvars {
+    let acc = FreeTyvars.empty()
+    fv_acc_in_type(w, mut acc, ty)
+    acc
+}
+
+pub fn free_in_types(w: ImportWorld, tys: Vec<TType>) -> FreeTyvars {
+    let acc = FreeTyvars.empty()
+    fv_acc_in_types(w, mut acc, tys)
+    acc
+}
+
+pub fn free_in_typar_constraint(w: ImportWorld, c: TyparConstraint) -> FreeTyvars {
+    let acc = FreeTyvars.empty()
+    fv_acc_in_constraint(w, mut acc, c)
+    acc
+}
+
+pub fn free_in_typar_constraints(w: ImportWorld, cs: Vec<TyparConstraint>) -> FreeTyvars {
+    let acc = FreeTyvars.empty()
+    fv_acc_in_constraints(w, mut acc, cs)
+    acc
+}
+
+pub fn free_in_typar(w: ImportWorld, tp: u32) -> FreeTyvars {
+    let acc = FreeTyvars.empty()
+    fv_add_typar_ref(w, mut acc, tp)
+    acc
+}
+
+pub fn free_in_trait_info(w: ImportWorld, info: TraitConstraintInfo) -> FreeTyvars {
+    let acc = FreeTyvars.empty()
+    fv_acc_in_trait(w, mut acc, info)
+    acc
+}
+
+pub fn free_in_trait_solution(w: ImportWorld, sln: TraitConstraintSln) -> FreeTyvars {
+    let acc = FreeTyvars.empty()
+    fv_acc_in_trait_sln(w, mut acc, sln)
+    acc
+}
+
+// ---------------------------------------------------------------------------
+// Slot signatures and entities
+// ---------------------------------------------------------------------------
+
+fn fv_acc_in_slot_sig(w: ImportWorld, mut acc: FreeTyvars, ss: SlotSig) {
+    let bound = Vec.with_capacity<u32>(ss.class_typars.len() + ss.method_typars.len())
+    for tp in ss.class_typars.clone() { bound.push(tp) }
+    for tp in ss.method_typars.clone() { bound.push(tp) }
+
+    // Class/method typars are binders over the slot's types; their
+    // constraints may still mention outer typars/tycons.
+    let sub = FreeTyvars.empty()
+    fv_acc_in_type(w, mut sub, ss.declaring_type.clone())
+    for group in ss.formal_params.clone() {
+        for p in group {
+            fv_acc_in_type(w, mut sub, p.param_type.clone())
+        }
+    }
+    match ss.formal_return.clone() {
+        .Some(ty) => fv_acc_in_type(w, mut sub, ty)
+        .None => ()
+    }
+    for tp in ss.class_typars.clone() {
+        let td = w.model.typar(tp)
+        fv_acc_in_constraints(w, mut sub, td.constraints)
+    }
+    for tp in ss.method_typars.clone() {
+        let td = w.model.typar(tp)
+        fv_acc_in_constraints(w, mut sub, td.constraints)
+    }
+    fvs_merge_filtered(w, mut acc, sub, bound)
+}
+
+pub fn free_in_slot_sig(w: ImportWorld, ss: SlotSig) -> FreeTyvars {
+    let acc = FreeTyvars.empty()
+    fv_acc_in_slot_sig(w, mut acc, ss)
+    acc
+}
+
+fn fv_acc_in_recd_fields(w: ImportWorld, mut acc: FreeTyvars, fields: Vec<RecdField>) {
+    for f in fields {
+        fv_acc_in_type(w, mut acc, f.ty.clone())
+    }
+}
+
+fn fv_acc_in_tycon_repr(w: ImportWorld, mut acc: FreeTyvars, repr: TyconRepresentation) {
+    match repr {
+        .FSharp { kind, cases, rfields, .. } => {
+            fv_acc_in_recd_fields(w, mut acc, rfields)
+            for uc in cases {
+                fv_acc_in_type(w, mut acc, uc.return_type.clone())
+                fv_acc_in_recd_fields(w, mut acc, uc.fields.clone())
+            }
+            match kind {
+                .Delegate { slot_sig } => fv_acc_in_slot_sig(w, mut acc, slot_sig)
+                _ => ()
+            }
+        }
+        .MeasureableRepr { ty } => fv_acc_in_type(w, mut acc, ty)
+        .NoRepr
+        | .AsmRepr { .. }
+        | .IlObjectRepr { .. } => ()
+    }
+}
+
+fn fv_acc_in_tcaug(w: ImportWorld, mut acc: FreeTyvars, aug: TyconAugmentation) {
+    for iface in aug.interfaces {
+        fv_acc_in_type(w, mut acc, iface.0)
+    }
+    match aug.super {
+        .Some(ty) => fv_acc_in_type(w, mut acc, ty)
+        .None => ()
+    }
+}
+
+fn fv_acc_in_exn_info(w: ImportWorld, mut acc: FreeTyvars, info: ExceptionInfo) {
+    match info {
+        .TExnAbbrevRepr { entity } => acc.add_tycon(w, entity)
+        .TExnFresh { fields } => fv_acc_in_recd_fields(w, mut acc, fields)
+        .TExnAsmRepr { .. } => ()
+        .TExnNone => ()
+    }
+}
+
+/// Free variables of an entity's own definition (typar constraints, type
+/// abbreviation, representation fields/cases, augmentation interfaces/super,
+/// exception representation), with the entity's own typars treated as bound.
+pub fn free_in_entity(w: ImportWorld, e: EntityData) -> FreeTyvars {
+    let acc = FreeTyvars.empty()
+    for tp in e.typars.clone() {
+        let td = w.model.typar(tp)
+        fv_acc_in_constraints(w, mut acc, td.constraints)
+    }
+    match e.type_abbrev.clone() {
+        .Some(ty) => fv_acc_in_type(w, mut acc, ty)
+        .None => ()
+    }
+    fv_acc_in_tycon_repr(w, mut acc, e.tycon_repr.clone())
+    fv_acc_in_tcaug(w, mut acc, e.tcaug.clone())
+    fv_acc_in_exn_info(w, mut acc, e.exn_info.clone())
+    let kept = Vec.new<u32>()
+    for tp in acc.free_typars {
+        if !e.typars.contains(tp) {
+            kept.push(tp)
+        }
+    }
+    FreeTyvars {
+        free_typars: kept
+        free_tycons: acc.free_tycons.clone()
+    }
+}
+
+fn fv_acc_in_module_ty(
+    w: ImportWorld,
+    mut acc: FreeTyvars,
+    mtyp: ModuleOrNamespaceType,
+    depth: i64,
+) {
+    if depth > 64i64 { return }
+    for vid in mtyp.vals.clone() {
+        if vid.to_u64() < w.model.vals.len() {
+            let vd = w.model.val_(vid)
+            fv_acc_in_type(w, mut acc, vd.ty)
+        }
+    }
+    for eid in mtyp.entities.clone() {
+        if eid.to_u64() < w.model.entities.len() {
+            let ed = w.model.entity(eid)
+            fv_acc_in_module_ty(w, mut acc, ed.modul_type, depth + 1i64)
+        }
+    }
+}
+
+/// Port of `freeInModuleTy`: collects over all value types and recursively
+/// over all child module/namespace entity bodies.
+pub fn free_in_module_ty(w: ImportWorld, mtyp: ModuleOrNamespaceType) -> FreeTyvars {
+    let acc = FreeTyvars.empty()
+    fv_acc_in_module_ty(w, mut acc, mtyp, 0i64)
+    acc
+}
+
+// ---------------------------------------------------------------------------
+// Free typars in canonical left-to-right order
+// Ports `freeInTypeLeftToRight` / `boundTyparsLeftToRight` exactly:
+// accumulate in reverse order and reverse once at the public boundary.
+// ---------------------------------------------------------------------------
+
+fn ltr_accept_typar(
+    w: ImportWorld,
+    thru_flag: bool,
+    cx_flag: bool,
+    mut out: Vec<u32>,
+    tp: u32,
+) {
+    if out.contains(tp) {
+        return
+    }
+    out.push(tp)
+    if cx_flag {
+        let td = w.model.typar(tp)
+        ltr_acc_constraints(w, thru_flag, cx_flag, mut out, td.constraints)
+    }
+}
+
+fn ltr_acc_constraints(
+    w: ImportWorld,
+    thru_flag: bool,
+    cx_flag: bool,
+    mut out: Vec<u32>,
+    cs: Vec<TyparConstraint>,
+) {
+    for c in cs {
+        ltr_acc_constraint(w, thru_flag, cx_flag, mut out, c.clone())
+    }
+}
+
+fn ltr_acc_constraint(
+    w: ImportWorld,
+    thru_flag: bool,
+    cx_flag: bool,
+    mut out: Vec<u32>,
+    c: TyparConstraint,
+) {
+    match c {
+        .CoercesTo { ty } => ltr_acc_type(w, thru_flag, cx_flag, mut out, ty)
+        .DefaultsTo { ty, .. } => ltr_acc_type(w, thru_flag, cx_flag, mut out, ty)
+        .MayResolveMember { info } => ltr_acc_trait(w, thru_flag, cx_flag, mut out, info)
+        .IsEnum { ty } => ltr_acc_type(w, thru_flag, cx_flag, mut out, ty)
+        .IsDelegate { aty, bty } => {
+            ltr_acc_type(w, thru_flag, cx_flag, mut out, aty)
+            ltr_acc_type(w, thru_flag, cx_flag, mut out, bty)
+        }
+        .SimpleChoice { tys } => ltr_acc_types(w, thru_flag, cx_flag, mut out, tys)
+        .SupportsNull
+        | .NotSupportsNull
+        | .IsNonNullableStruct
+        | .IsReferenceType
+        | .RequiresDefaultConstructor
+        | .SupportsComparison
+        | .SupportsEquality
+        | .IsUnmanaged
+        | .AllowsRefStruct => ()
+    }
+}
+
+fn ltr_acc_trait(
+    w: ImportWorld,
+    thru_flag: bool,
+    cx_flag: bool,
+    mut out: Vec<u32>,
+    info: TraitConstraintInfo,
+) {
+    // Reference `accFreeInTraitLeftToRight` inspects support/argument/return
+    // types only, not the trait solution.
+    ltr_acc_types(w, thru_flag, cx_flag, mut out, info.support_tys.clone())
+    ltr_acc_types(w, thru_flag, cx_flag, mut out, info.obj_and_arg_tys.clone())
+    match info.return_ty.clone() {
+        .Some(ty) => ltr_acc_type(w, thru_flag, cx_flag, mut out, ty)
+        .None => ()
+    }
+}
+
+fn ltr_acc_type(
+    w: ImportWorld,
+    thru_flag: bool,
+    cx_flag: bool,
+    mut out: Vec<u32>,
+    ty: TType,
+) {
+    let t = if thru_flag {
+        strip_ty_eqns(w, ty)
+    } else {
+        strip_typar_eqns(w, ty)
+    }
+    match t {
+        .Var { typar, .. } => ltr_accept_typar(w, thru_flag, cx_flag, mut out, typar)
+        .App { tinst, .. } => ltr_acc_types(w, thru_flag, cx_flag, mut out, tinst)
+        .Ucase { tinst, .. } => ltr_acc_types(w, thru_flag, cx_flag, mut out, tinst)
+        .Tuple { tys, .. } => ltr_acc_types(w, thru_flag, cx_flag, mut out, tys)
+        .Anon { tys, .. } => ltr_acc_types(w, thru_flag, cx_flag, mut out, tys)
+        .Fun { domain, range, .. } => {
+            ltr_acc_type(w, thru_flag, cx_flag, mut out, domain.get().clone())
+            ltr_acc_type(w, thru_flag, cx_flag, mut out, range.get().clone())
+        }
+        .Forall { typars, body } => {
+            // Reference computes the body independently against an empty
+            // accumulator, folds bound constraints over that result, and
+            // merges the bound result ahead of the surrounding accumulator.
+            let body_out = Vec.new<u32>()
+            ltr_acc_type(w, thru_flag, cx_flag, mut body_out, body.get().clone())
+            for tp in typars.clone() {
+                let td = w.model.typar(tp)
+                ltr_acc_constraints(w, thru_flag, cx_flag, mut body_out, td.constraints)
+            }
+            let merged = Vec.new<u32>()
+            for x in out.clone() {
+                if !body_out.contains(x) {
+                    merged.push(x)
+                }
+            }
+            for x in body_out {
+                if !merged.contains(x) {
+                    merged.push(x)
+                }
+            }
+            out.clear()
+            for x in merged {
+                out.push(x)
+            }
+        }
+        .Measure { measure } => {
+            let ex = measure_exponents(w, measure)
+            for p in ex.vars {
+                ltr_accept_typar(w, thru_flag, cx_flag, mut out, p.0)
+            }
+        }
+    }
+}
+
+fn ltr_acc_types(
+    w: ImportWorld,
+    thru_flag: bool,
+    cx_flag: bool,
+    mut out: Vec<u32>,
+    tys: Vec<TType>,
+) {
+    for t in tys {
+        ltr_acc_type(w, thru_flag, cx_flag, mut out, t.clone())
+    }
+}
+
+pub fn free_typars_in_type_left_to_right(
+    w: ImportWorld,
+    thru_flag: bool,
+    ty: TType,
+) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    ltr_acc_type(w, thru_flag, true, mut out, ty)
+    out
+}
+
+pub fn free_typars_in_types_left_to_right(
+    w: ImportWorld,
+    thru_flag: bool,
+    tys: Vec<TType>,
+) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    ltr_acc_types(w, thru_flag, true, mut out, tys)
+    out
+}
+
+pub fn free_typars_in_types_left_to_right_skipping_constraints(
+    w: ImportWorld,
+    tys: Vec<TType>,
+) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    ltr_acc_types(w, true, false, mut out, tys)
+    out
+}
+
+pub fn free_typars_in_typar_constraints_left_to_right(
+    w: ImportWorld,
+    thru_flag: bool,
+    cs: Vec<TyparConstraint>,
+) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    ltr_acc_constraints(w, thru_flag, true, mut out, cs)
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Closure predicates
+// ---------------------------------------------------------------------------
+
+pub fn type_closed_wrt(w: ImportWorld, tps: Vec<u32>, ty: TType) -> bool {
+    let fvs = free_in_type(w, ty)
+    for tp in fvs.free_typars {
+        if !tps.contains(tp) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn types_closed_wrt(w: ImportWorld, tps: Vec<u32>, tys: Vec<TType>) -> bool {
+    let fvs = free_in_types(w, tys)
+    for tp in fvs.free_typars {
+        if !tps.contains(tp) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn typars_closed_wrt(w: ImportWorld, tps: Vec<u32>, tys: Vec<TType>) -> bool {
+    types_closed_wrt(w, tps, tys)
+}
+
+/// Stamps of sibling typars referenced by a typar's `CoercesTo` subtype
+/// constraints, matching `constraintDependencyStamps`.
+pub fn constraint_dependency_stamps(w: ImportWorld, tp: u32) -> Vec<i64> {
+    let td = w.model.typar(tp)
+    let coercions = Vec.new<TType>()
+    for c in td.constraints {
+        match c {
+            .CoercesTo { ty } => coercions.push(ty.clone())
+            _ => ()
+        }
+    }
+    let typars = free_typars_in_types_left_to_right(w, true, coercions)
+    let self_stamp = w.model.typar(tp).stamp
+    let stamps = Vec.new<i64>()
+    for ftp in typars {
+        let dep = w.model.typar(ftp).stamp
+        if dep != self_stamp && !stamps.contains(dep) {
+            stamps.push(dep)
+        }
+    }
+    stamps
+}

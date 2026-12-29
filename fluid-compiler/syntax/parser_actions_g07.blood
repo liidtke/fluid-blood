@@ -1,0 +1,821 @@
+namespace syntax
+
+// Local file-scoped helpers for group g07 (productions 397..443).
+
+/// Extract the next tuple component from the front, preserving the order of the remainder.
+/// (`pv_take_tuple` swaps with the last element, so repeated increasing-index extraction is unsafe
+/// for tuples with more than a couple of components; `try_remove(0)` shifts in order.)
+priv fn g07_take_front(mut xs: Vec<ParseValue>) -> ParseValue {
+    match xs.try_remove(0u64) {
+        .Some(v) => v
+        .None => { assert false; ParseValue.Unit }
+    }
+}
+
+priv fn g07_opt_access(move v: ParseValue) -> Option<SynAccess> {
+    match as_opt(v) {
+        POpt.None => .None
+        POpt.Some(x) => .Some(as_access(x))
+    }
+}
+
+priv fn g07_opt_access_range(o: Option<SynAccess>) -> Option<util.Range> {
+    match o {
+        .Some(a) => .Some(SynAccess.range(a))
+        .None => .None
+    }
+}
+
+/// Apply the terminator's reporter closure. The shared `apply_reporter` takes the
+/// `ParseFn` by borrow, which leaves an owned value to be consumed separately here.
+priv fn g07_apply_reporter(mut env: ParseEnv, move f: ParseFn, kwd: str, m: util.Range) {
+    match f {
+        ParseFn.ReporterNoop => ()
+        ParseFn.ReporterUnmatched => {
+            if kwd == "let!" {
+                report_parse_error_at(mut env, m, util.fscomp.pars_unmatched_let_bang())
+            } else if kwd == "use!" {
+                report_parse_error_at(mut env, m, util.fscomp.pars_unmatched_use_bang())
+            } else if kwd == "use" {
+                report_parse_error_at(mut env, m, util.fscomp.pars_unmatched_use())
+            } else {
+                report_parse_error_at(mut env, m, util.fscomp.pars_unmatched_let())
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+priv fn g07_ignore_reporter(move f: ParseFn) {
+    match f {
+        ParseFn.ReporterNoop => ()
+        ParseFn.ReporterUnmatched => ()
+        _ => { assert false }
+    }
+}
+
+pub fn reduce_g07(prod: u32, mut ctx: ReduceCtx, mut env: ParseEnv) -> ParseValue fails { ParseAbort } {
+    match prod {
+        397u32 => {
+            // firstUnionCaseDecl: unionCaseName COLON topType
+            if env.report_library_only_features {
+                library_only_warning_r(mut env, ctx.lhs_range())
+            }
+            let xml_doc = grab_xml_doc_at_range_start(mut env, Vec.new<SynAttributeList>(), ctx.rhs_range(1))
+            let m_id = ctx.rhs_range(1)
+            let parts3 = ctx.arg_tuple(3)
+            let p3a = g07_take_front(mut parts3)
+            let p3b = g07_take_front(mut parts3)
+            let full_type = as_type(p3a)
+            let full_type_info = as_val_info(p3b)
+            let m_decl = union_range_with_xml_doc(xml_doc, util.union_ranges(m_id, SynType.range(full_type)))
+            let id = as_syn_ident(ctx.arg(1))
+            let kind = SynUnionCaseKind.FullType { full_type, full_type_info }
+            let trivia = SynUnionCaseTrivia { bar_range: .None, of_keyword: .None }
+            let case = SynUnionCase.SynUnionCase {
+                attributes: Vec.new<SynAttributeList>()
+                ident: id
+                case_type: kind
+                xml_doc
+                accessibility: .None
+                range: m_decl
+                trivia
+            }
+            pv_union_type_case(SynUnionTypeCase.Union(case))
+        }
+        398u32 => {
+            // firstUnionCaseDecl: ident OF recover
+            let trivia = SynUnionCaseTrivia { bar_range: .None, of_keyword: .Some(ctx.rhs_range(2)) }
+            let xml_doc = grab_xml_doc_at_range_start(mut env, Vec.new<SynAttributeList>(), ctx.rhs_range(1))
+            let m_decl = union_range_with_xml_doc(xml_doc, ctx.rhs2_range(1, 2))
+            let id = ctx.arg_ident(1)
+            let case = SynUnionCase.SynUnionCase {
+                attributes: Vec.new<SynAttributeList>()
+                ident: SynIdent.SynIdent { ident: id, trivia: .None }
+                case_type: SynUnionCaseKind.Fields { cases: Vec.new<SynField>() }
+                xml_doc
+                accessibility: .None
+                range: m_decl
+                trivia
+            }
+            pv_union_type_case(SynUnionTypeCase.Union(case))
+        }
+        399u32 => {
+            // firstUnionCaseDecl: OF unionCaseRepr
+            let m_of = ctx.rhs_range(1)
+            let m_id = util.Range.start_range(m_of)
+            let parts2 = ctx.arg_tuple(2)
+            let p2a = g07_take_front(mut parts2)
+            let p2b = g07_take_front(mut parts2)
+            let fields = as_field_list(p2a)
+            let m_fields = as_range(p2b)
+            report_error_r(mut env, m_of, util.fscomp.pars_missing_union_case_name())
+            let id = SynIdent.SynIdent { ident: mk_syn_id(m_id, ""), trivia: .None }
+            let trivia = SynUnionCaseTrivia { bar_range: .None, of_keyword: .Some(m_of) }
+            let xml_doc = grab_xml_doc_at_range_start(mut env, Vec.new<SynAttributeList>(), ctx.rhs_range(1))
+            let m_decl = union_range_with_xml_doc(xml_doc, util.union_ranges(m_of, m_fields))
+            let case = SynUnionCase.SynUnionCase {
+                attributes: Vec.new<SynAttributeList>()
+                ident: id
+                case_type: SynUnionCaseKind.Fields { cases: fields }
+                xml_doc
+                accessibility: .None
+                range: m_decl
+                trivia
+            }
+            pv_union_type_case(SynUnionTypeCase.Union(case))
+        }
+        400u32 => {
+            // firstUnionCaseDecl: ident EQUALS atomicExpr opt_OBLOCKSEP
+            let m_id = ctx.rhs_range(1)
+            let m_equals = ctx.rhs_range(2)
+            let trivia = SynEnumCaseTrivia { bar_range: .None, equals_range: m_equals }
+            let xml_doc = grab_xml_doc_at_range_start(mut env, Vec.new<SynAttributeList>(), ctx.rhs_range(1))
+            let parts3 = ctx.arg_tuple(3)
+            let p3a = g07_take_front(mut parts3)
+            let p3b = g07_take_front(mut parts3)
+            let expr = as_expr(p3a)
+            let _is_atomic = as_bool(p3b)
+            let m_decl = union_range_with_xml_doc(xml_doc, util.union_ranges(m_id, SynExpr.range(expr)))
+            let id = ctx.arg_ident(1)
+            let case = SynEnumCase.SynEnumCase {
+                attributes: Vec.new<SynAttributeList>()
+                ident: SynIdent.SynIdent { ident: id, trivia: .None }
+                value_expr: expr
+                xml_doc
+                range: m_decl
+                trivia
+            }
+            pv_union_type_case(SynUnionTypeCase.Enum(case))
+        }
+        401u32 => {
+            // firstUnionCaseDecl: ident EQUALS recover opt_OBLOCKSEP
+            let m_equals = ctx.rhs_range(2)
+            let expr = arb_expr("firstUnionCaseDecl", util.Range.end_range(m_equals))
+            let trivia = SynEnumCaseTrivia { bar_range: .None, equals_range: m_equals }
+            let xml_doc = grab_xml_doc_at_range_start(mut env, Vec.new<SynAttributeList>(), ctx.rhs_range(1))
+            let m_decl = union_range_with_xml_doc(xml_doc, ctx.rhs2_range(1, 2))
+            let id = ctx.arg_ident(1)
+            let case = SynEnumCase.SynEnumCase {
+                attributes: Vec.new<SynAttributeList>()
+                ident: SynIdent.SynIdent { ident: id, trivia: .None }
+                value_expr: expr
+                xml_doc
+                range: m_decl
+                trivia
+            }
+            pv_union_type_case(SynUnionTypeCase.Enum(case))
+        }
+        402u32 => {
+            // unionCaseReprElements: unionCaseReprElement STAR unionCaseReprElements
+            let m_field = ctx.rhs_range(1)
+            let parts3 = ctx.arg_tuple(3)
+            let p3a = g07_take_front(mut parts3)
+            let p3b = g07_take_front(mut parts3)
+            let fields = as_field_list(p3a)
+            let m_fields = as_range(p3b)
+            let head = as_field(ctx.arg(1))
+            let out = Vec.with_capacity<SynField>(fields.len() + 1u64)
+            out.push(head)
+            for f in move fields { out.push(f) }
+            pv_tuple2(pv_field_list(out), pv_range(util.union_ranges(m_field, m_fields)))
+        }
+        403u32 => {
+            // unionCaseReprElements: unionCaseReprElement STAR recover
+            let m_star = ctx.rhs_range(2)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_star) }
+            let field = syn_anon_field(ty, PreXmlDoc.empty())
+            let head = as_field(ctx.arg(1))
+            let out = Vec.with_capacity<SynField>(2u64)
+            out.push(head)
+            out.push(field)
+            pv_tuple2(pv_field_list(out), pv_range(ctx.rhs2_range(1, 2)))
+        }
+        404u32 => {
+            // unionCaseReprElements: STAR unionCaseReprElements
+            let m_star = ctx.rhs_range(1)
+            report_error_r(mut env, ctx.rhs_range(1), util.fscomp.pars_expecting_union_case_field())
+            let parts2 = ctx.arg_tuple(2)
+            let p2a = g07_take_front(mut parts2)
+            let p2b = g07_take_front(mut parts2)
+            let fields = as_field_list(p2a)
+            let m_fields = as_range(p2b)
+            let ty = SynType.FromParseError { range: util.Range.start_range(m_star) }
+            let field = syn_anon_field(ty, PreXmlDoc.empty())
+            let out = Vec.with_capacity<SynField>(fields.len() + 1u64)
+            out.push(field)
+            for f in move fields { out.push(f) }
+            pv_tuple2(pv_field_list(out), pv_range(util.union_ranges(m_star, m_fields)))
+        }
+        405u32 => {
+            // unionCaseReprElements: unionCaseReprElement
+            let field = as_field(ctx.arg(1))
+            let r = SynField.range(field)
+            let out = Vec.with_capacity<SynField>(1u64)
+            out.push(field)
+            pv_tuple2(pv_field_list(out), pv_range(r))
+        }
+        406u32 => {
+            // unionCaseReprElement: ident COLON appTypeNullableInParens
+            let xml_doc = grab_xml_doc_at_range_start(mut env, Vec.new<SynAttributeList>(), ctx.rhs_range(1))
+            let m_id = ctx.rhs_range(1)
+            let id = ctx.arg_ident(1)
+            let ty = ctx.arg_type(3)
+            let m_whole = union_range_with_xml_doc(xml_doc, util.union_ranges(m_id, SynType.range(ty)))
+            pv_field(syn_named_field(id, ty, xml_doc, m_whole))
+        }
+        407u32 => {
+            // unionCaseReprElement: ident COLON recover
+            let xml_doc = grab_xml_doc_at_range_start(mut env, Vec.new<SynAttributeList>(), ctx.rhs_range(1))
+            let m_colon = ctx.rhs_range(2)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_colon) }
+            let m_whole = union_range_with_xml_doc(xml_doc, ctx.rhs2_range(1, 2))
+            let id = ctx.arg_ident(1)
+            pv_field(syn_named_field(id, ty, xml_doc, m_whole))
+        }
+        408u32 => {
+            // unionCaseReprElement: appTypeNullableInParens
+            let xml_doc = grab_xml_doc_at_range_start(mut env, Vec.new<SynAttributeList>(), ctx.rhs_range(1))
+            let ty = ctx.arg_type(1)
+            pv_field(syn_anon_field(ty, xml_doc))
+        }
+        409u32 => {
+            // unionCaseReprElement: ident COLON invalidUseOfAppTypeFunction
+            let xml_doc = grab_xml_doc_at_range_start(mut env, Vec.new<SynAttributeList>(), ctx.rhs_range(1))
+            let m_whole = union_range_with_xml_doc(xml_doc, ctx.rhs2_range(1, 3))
+            let id = ctx.arg_ident(1)
+            let ty = ctx.arg_type(3)
+            report_parse_error_at(mut env, SynType.range(ty), util.fscomp.tc_unexpected_fun_type_in_union_case_field())
+            pv_field(syn_named_field(id, ty, xml_doc, m_whole))
+        }
+        410u32 => {
+            // unionCaseReprElement: invalidUseOfAppTypeFunction
+            let xml_doc = grab_xml_doc_at_range_start(mut env, Vec.new<SynAttributeList>(), ctx.rhs_range(1))
+            let ty = ctx.arg_type(1)
+            report_parse_error_at(mut env, SynType.range(ty), util.fscomp.tc_unexpected_fun_type_in_union_case_field())
+            pv_field(syn_anon_field(ty, xml_doc))
+        }
+        411u32 => {
+            // unionCaseRepr: braceFieldDeclList
+            deprecated_error_r(mut env, ctx.lhs_range(), util.fscomp.pars_consider_using_separate_record_type())
+            let flds = as_field_or_spread_list(ctx.arg(1))
+            let fields = Vec.with_capacity<SynField>(flds.len())
+            for x in move flds {
+                match move x {
+                    SynFieldOrSpread.Field { field } => fields.push(field)
+                    SynFieldOrSpread.Spread { .. } => ()
+                }
+            }
+            pv_tuple2(pv_field_list(fields), pv_range(ctx.rhs_range(1)))
+        }
+        412u32 => {
+            // unionCaseRepr: unionCaseReprElements
+            ctx.arg(1)
+        }
+        413u32 => {
+            // recdFieldDeclList: recdFieldDecl seps recdFieldDeclList
+            let head = as_syn_field_or_spread(ctx.arg(1))
+            let tail = as_field_or_spread_list(ctx.arg(3))
+            let out = Vec.with_capacity<SynFieldOrSpread>(tail.len() + 1u64)
+            out.push(head)
+            for x in move tail { out.push(x) }
+            pv_field_or_spread_list(out)
+        }
+        414u32 => {
+            // recdFieldDeclList: recdFieldDecl opt_seps
+            let head = as_syn_field_or_spread(ctx.arg(1))
+            let out = Vec.with_capacity<SynFieldOrSpread>(1u64)
+            out.push(head)
+            pv_field_or_spread_list(out)
+        }
+        415u32 => {
+            // recdFieldDecl: opt_attributes fieldDecl
+            let range_start = ctx.rhs_range(1)
+            let attrs = as_attr_list_vec(ctx.arg(1))
+            let fld = apply_field_decl(mut env, ctx.arg_fn(2), move attrs, .None, range_start, .None)
+            match move fld {
+                SynField.SynField {
+                    attributes
+                    is_static
+                    id_opt
+                    field_type
+                    is_mutable
+                    xml_doc
+                    accessibility
+                    range
+                    trivia
+                } => {
+                    match accessibility {
+                        .Some(_) => report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_record_fields_cannot_have_visibility_declarations())
+                        .None => ()
+                    }
+                    let m_whole = union_range_with_xml_doc(xml_doc, range)
+                    let field = SynField.SynField {
+                        attributes
+                        is_static
+                        id_opt
+                        field_type
+                        is_mutable
+                        xml_doc
+                        accessibility: .None
+                        range: m_whole
+                        trivia
+                    }
+                    pv_syn_field_or_spread(SynFieldOrSpread.Field { field })
+                }
+            }
+        }
+        416u32 => {
+            // recdFieldDecl: DOT_DOT_DOT typ
+            let m = ctx.rhs2_range(1, 2)
+            let spread = SynTypeSpread.SynTypeSpread {
+                spread_range: ctx.rhs_range(1)
+                ty: ctx.arg_type(2)
+                range: m
+            }
+            pv_syn_field_or_spread(SynFieldOrSpread.Spread { spread })
+        }
+        417u32 => {
+            // recdFieldDecl: DOT_DOT_DOT
+            let m = ctx.rhs_range(1)
+            report_parse_error_at(mut env, m, util.fscomp.pars_missing_spread_src_ty())
+            let spread = SynTypeSpread.SynTypeSpread {
+                spread_range: m
+                ty: SynType.FromParseError { range: m }
+                range: m
+            }
+            pv_syn_field_or_spread(SynFieldOrSpread.Spread { spread })
+        }
+        418u32 => {
+            // fieldDecl: opt_mutable opt_access ident COLON typ
+            let is_mutable = ctx.arg_opt_range(1)
+            let vis = g07_opt_access(ctx.arg(2))
+            let id = ctx.arg_ident(3)
+            let ty = ctx.arg_type(5)
+            let cap = CapFieldDecl {
+                id_opt: .Some(id)
+                typ_opt: .Some(ty)
+                is_mutable
+                vis
+            }
+            pv_fn(ParseFn.FieldDecl(AstRef.new(cap)))
+        }
+        419u32 => {
+            // fieldDecl: opt_mutable opt_access ident COLON recover
+            let m_colon = ctx.rhs_range(4)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_colon) }
+            let is_mutable = ctx.arg_opt_range(1)
+            let vis = g07_opt_access(ctx.arg(2))
+            let id = ctx.arg_ident(3)
+            let cap = CapFieldDecl {
+                id_opt: .Some(id)
+                typ_opt: .Some(ty)
+                is_mutable
+                vis
+            }
+            pv_fn(ParseFn.FieldDecl(AstRef.new(cap)))
+        }
+        420u32 => {
+            // fieldDecl: opt_mutable opt_access ident recover
+            let is_mutable = ctx.arg_opt_range(1)
+            let vis = g07_opt_access(ctx.arg(2))
+            let id = ctx.arg_ident(3)
+            let ty = SynType.FromParseError { range: util.Range.end_range(id.id_range) }
+            let cap = CapFieldDecl {
+                id_opt: .Some(id)
+                typ_opt: .Some(ty)
+                is_mutable
+                vis
+            }
+            pv_fn(ParseFn.FieldDecl(AstRef.new(cap)))
+        }
+        421u32 => {
+            // fieldDecl: opt_mutable opt_access recover
+            let is_mutable = ctx.arg_opt_range(1)
+            let vis = g07_opt_access(ctx.arg(2))
+            let cap = CapFieldDecl {
+                id_opt: .None
+                typ_opt: .None
+                is_mutable
+                vis
+            }
+            pv_fn(ParseFn.FieldDecl(AstRef.new(cap)))
+        }
+        422u32 => {
+            // exconDefn: exconCore opt_classDefn
+            let repr = as_exception_defn_repr(ctx.arg(1))
+            let parts2 = ctx.arg_tuple(2)
+            let p2a = g07_take_front(mut parts2)
+            let p2b = g07_take_front(mut parts2)
+            let m_with: Option<util.Range> = as_opt_range(p2a)
+            let opt_class_defn: Vec<SynMemberDefn> = as_member_defn_list(p2b)
+            let m_whole = union_range_with_list_by(SynExceptionDefnRepr.range(repr), opt_class_defn, { cd => SynMemberDefn.range(cd) })
+            let defn = SynExceptionDefn.SynExceptionDefn {
+                exn_repr: repr
+                with_keyword: m_with
+                members: opt_class_defn
+                range: m_whole
+            }
+            pv_exception_defn(defn)
+        }
+        423u32 => {
+            // exconCore: EXCEPTION opt_attributes opt_access exconIntro exconRepr
+            let attrs = as_attr_list_vec(ctx.arg(2))
+            let opt_access = g07_opt_access(ctx.arg(3))
+            let intro = as_union_case(ctx.arg(4))
+            let p_opt = ctx.arg_opt_raw(5)
+            let long_id_opt: Option<Vec<Ident>> = match p_opt {
+                POpt.None => .None
+                POpt.Some(x) => .Some(as_ident_list(x))
+            }
+            let m_base = ctx.rhs2_range(1, 4)
+            let m_and_long_id: (util.Range, Option<Vec<Ident>>) = match long_id_opt {
+                .None => (m_base, Option.None)
+                .Some(p) => {
+                    let m2 = util.union_ranges(range_of_long_ident(p), m_base)
+                    (m2, Option.Some(p))
+                }
+            }
+            let (m, long_id) = m_and_long_id
+            let trivia = SynExceptionDefnReprTrivia { exception_keyword: ctx.rhs_range(1) }
+            let repr = SynExceptionDefnRepr.SynExceptionDefnRepr {
+                attributes: attrs
+                case_name: intro
+                long_id
+                xml_doc: PreXmlDoc.empty()
+                accessibility: opt_access
+                range: m
+                trivia
+            }
+            pv_exception_defn_repr(repr)
+        }
+        424u32 => {
+            // exconCore: EXCEPTION opt_attributes opt_access recover
+            let attrs = as_attr_list_vec(ctx.arg(2))
+            let opt_access = g07_opt_access(ctx.arg(3))
+            let m_kw = ctx.rhs_range(1)
+            let m = match g07_opt_access_range(opt_access) {
+                .Some(access_range) => util.union_ranges(m_kw, access_range)
+                .None => {
+                    if attrs.len() == 0u64 {
+                        m_kw
+                    } else {
+                        union_range_with_list_by(m_kw, attrs, { a => a.range })
+                    }
+                }
+            }
+            let id = SynIdent.SynIdent { ident: mk_syn_id(util.Range.end_range(m), ""), trivia: .None }
+            let union_case = SynUnionCase.SynUnionCase {
+                attributes: Vec.new<SynAttributeList>()
+                ident: id
+                case_type: SynUnionCaseKind.Fields { cases: Vec.new<SynField>() }
+                xml_doc: PreXmlDoc.empty()
+                accessibility: .None
+                range: m
+                trivia: SynUnionCaseTrivia { bar_range: .None, of_keyword: .None }
+            }
+            let trivia = SynExceptionDefnReprTrivia { exception_keyword: m_kw }
+            let repr = SynExceptionDefnRepr.SynExceptionDefnRepr {
+                attributes: attrs
+                case_name: union_case
+                long_id: .None
+                xml_doc: PreXmlDoc.empty()
+                accessibility: opt_access
+                range: m
+                trivia
+            }
+            pv_exception_defn_repr(repr)
+        }
+        425u32 => {
+            // exconIntro: ident
+            let id = ctx.arg_ident(1)
+            let m = ctx.lhs_range()
+            let case = SynUnionCase.SynUnionCase {
+                attributes: Vec.new<SynAttributeList>()
+                ident: SynIdent.SynIdent { ident: id, trivia: .None }
+                case_type: SynUnionCaseKind.Fields { cases: Vec.new<SynField>() }
+                xml_doc: PreXmlDoc.empty()
+                accessibility: .None
+                range: m
+                trivia: SynUnionCaseTrivia { bar_range: .None, of_keyword: .None }
+            }
+            pv_union_case(case)
+        }
+        426u32 => {
+            // exconIntro: ident OF unionCaseRepr
+            let parts3 = ctx.arg_tuple(3)
+            let p3a = g07_take_front(mut parts3)
+            let p3b = g07_take_front(mut parts3)
+            let fields = as_field_list(p3a)
+            let _m_fields = as_range(p3b)
+            let id = ctx.arg_ident(1)
+            let trivia = SynUnionCaseTrivia { bar_range: .None, of_keyword: .Some(ctx.rhs_range(2)) }
+            let m = ctx.lhs_range()
+            let case = SynUnionCase.SynUnionCase {
+                attributes: Vec.new<SynAttributeList>()
+                ident: SynIdent.SynIdent { ident: id, trivia: .None }
+                case_type: SynUnionCaseKind.Fields { cases: fields }
+                xml_doc: PreXmlDoc.empty()
+                accessibility: .None
+                range: m
+                trivia
+            }
+            pv_union_case(case)
+        }
+        427u32 => {
+            // exconIntro: ident OF recover
+            let id = ctx.arg_ident(1)
+            let trivia = SynUnionCaseTrivia { bar_range: .None, of_keyword: .Some(ctx.rhs_range(2)) }
+            let m = ctx.lhs_range()
+            let case = SynUnionCase.SynUnionCase {
+                attributes: Vec.new<SynAttributeList>()
+                ident: SynIdent.SynIdent { ident: id, trivia: .None }
+                case_type: SynUnionCaseKind.Fields { cases: Vec.new<SynField>() }
+                xml_doc: PreXmlDoc.empty()
+                accessibility: .None
+                range: m
+                trivia
+            }
+            pv_union_case(case)
+        }
+        428u32 => {
+            // exconRepr: empty
+            pv_none()
+        }
+        429u32 => {
+            // exconRepr: EQUALS path
+            let lid = ctx.arg_long_ident(2)
+            let ids = match move lid {
+                SynLongIdent.SynLongIdent { id, .. } => id
+            }
+            pv_some(pv_ident_list(ids))
+        }
+        430u32 => {
+            // defnBindings: LET opt_rec localBindings
+            let m_let_kwd = ctx.rhs_range(1)
+            let is_use = ctx.arg_bool(1)
+            let is_rec = ctx.arg_bool(2)
+            let leading_keyword = if is_rec {
+                SynLeadingKeyword.LetRec { let_range: m_let_kwd, rec_range: ctx.rhs_range(2) }
+            } else {
+                SynLeadingKeyword.Let { let_range: m_let_kwd }
+            }
+            let parts3 = ctx.arg_tuple(3)
+            let p3a = g07_take_front(mut parts3)
+            let p3b = g07_take_front(mut parts3)
+            let last_range_opt: Option<util.Range> = as_opt_range(p3a)
+            let binding_set_range = match last_range_opt {
+                .None => ctx.rhs2_range(1, 2)
+                .Some(last_range) => util.union_ranges(m_let_kwd, last_range)
+            }
+            let cap = CapBindingPreAttrsLet {
+                is_rec
+                local_bindings_fn: p3b
+                leading_keyword
+                m_let_kwd
+            }
+            let bs = mk_binding_set_pre_attrs(
+                m_let_kwd,
+                is_rec,
+                is_use,
+                ParseFn.BindingPreAttrsLet(AstRef.new(cap)),
+                binding_set_range,
+            )
+            pv_binding_set_pre_attrs(bs)
+        }
+        431u32 => {
+            // defnBindings: cPrototype
+            let proto_fn = ctx.arg_fn(1)
+            let bind_range = ctx.lhs_range()
+            let bs = mk_binding_set_pre_attrs(bind_range, false, false, proto_fn, bind_range)
+            pv_binding_set_pre_attrs(bs)
+        }
+        432u32 => {
+            // doBinding: DO typedSequentialExprBlock
+            let m_do = ctx.rhs_range(1)
+            let expr = ctx.arg_expr(2)
+            let m_whole = util.union_ranges(m_do, SynExpr.range(expr))
+            let cap = CapBindingPreAttrsDo {
+                m_do
+                m_whole
+                expr
+            }
+            let bs = mk_binding_set_pre_attrs(
+                m_do,
+                false,
+                false,
+                ParseFn.BindingPreAttrsDo(AstRef.new(cap)),
+                m_whole,
+            )
+            pv_binding_set_pre_attrs(bs)
+        }
+        433u32 => {
+            // hardwhiteLetBindings: OLET opt_rec localBindings hardwhiteDefnBindingsTerminator
+            let m_let_kwd = ctx.rhs_range(1)
+            let is_use = ctx.arg_bool(1)
+            let is_rec = ctx.arg_bool(2)
+            let leading_keyword = if !is_use && is_rec {
+                SynLeadingKeyword.LetRec { let_range: m_let_kwd, rec_range: ctx.rhs_range(2) }
+            } else if is_use && !is_rec {
+                SynLeadingKeyword.Use { use_range: m_let_kwd }
+            } else if is_use && is_rec {
+                SynLeadingKeyword.UseRec { use_range: m_let_kwd, rec_range: ctx.rhs_range(2) }
+            } else {
+                SynLeadingKeyword.Let { let_range: m_let_kwd }
+            }
+            let parts3 = ctx.arg_tuple(3)
+            let p3a = g07_take_front(mut parts3)
+            let p3b = g07_take_front(mut parts3)
+            let parts4 = ctx.arg_tuple(4)
+            let p4a = g07_take_front(mut parts4)
+            let p4b = g07_take_front(mut parts4)
+            let p4c = g07_take_front(mut parts4)
+            let reporter = as_fn(p4a)
+            let m_in: Option<util.Range> = as_opt_range(p4b)
+            let _m_done: Option<util.Range> = as_opt_range(p4c)
+            let reporter_kwd = if is_use { "use" } else { "let" }
+            g07_apply_reporter(mut env, reporter, reporter_kwd, m_let_kwd)
+            let last_range_opt: Option<util.Range> = as_opt_range(p3a)
+            let binding_set_range = match last_range_opt {
+                .None => ctx.rhs_range(1)
+                .Some(last_range) => util.union_ranges(m_let_kwd, last_range)
+            }
+            let cap = CapBindingPreAttrsLet {
+                is_rec
+                local_bindings_fn: p3b
+                leading_keyword
+                m_let_kwd
+            }
+            let bs = mk_binding_set_pre_attrs(
+                m_let_kwd,
+                is_rec,
+                is_use,
+                ParseFn.BindingPreAttrsLet(AstRef.new(cap)),
+                binding_set_range,
+            )
+            pv_tuple3(
+                pv_binding_set_pre_attrs(bs),
+                pv_range(util.union_ranges(m_let_kwd, binding_set_range)),
+                pv_opt_range(m_in),
+            )
+        }
+        434u32 => {
+            // hardwhiteDoBinding: ODO typedSequentialExprBlock hardwhiteDefnBindingsTerminator
+            let m_do = ctx.rhs_range(1)
+            let expr = ctx.arg_expr(2)
+            let parts3 = ctx.arg_tuple(3)
+            let p3a = g07_take_front(mut parts3)
+            let p3b = g07_take_front(mut parts3)
+            let p3c = g07_take_front(mut parts3)
+            let reporter = as_fn(p3a)
+            g07_ignore_reporter(reporter)
+            let _m_in: Option<util.Range> = as_opt_range(p3b)
+            let _m_done: Option<util.Range> = as_opt_range(p3c)
+            let m_all = util.union_ranges(m_do, SynExpr.range(expr))
+            let cap = CapBindingPreAttrsDo {
+                m_do
+                m_whole: m_all
+                expr: expr.clone()
+            }
+            let bs = mk_binding_set_pre_attrs(
+                m_do,
+                false,
+                false,
+                ParseFn.BindingPreAttrsDo(AstRef.new(cap)),
+                m_all,
+            )
+            pv_tuple2(pv_binding_set_pre_attrs(bs), pv_expr(expr))
+        }
+        435u32 => {
+            // hardwhiteDoBinding: ODO ODECLEND
+            let m_do = ctx.rhs_range(1)
+            let parts2 = ctx.arg_tuple(2)
+            let p2a = g07_take_front(mut parts2)
+            let p2b = g07_take_front(mut parts2)
+            let m_decl_end = as_range(p2a)
+            let _is_from_in = as_bool(p2b)
+            report_parse_error_at(mut env, m_decl_end, util.fscomp.pars_expecting_expression())
+            let expr = arb_expr("hardwhiteDoBinding1", util.Range.end_range(m_do))
+            let cap = CapBindingPreAttrsDo {
+                m_do
+                m_whole: m_do
+                expr: expr.clone()
+            }
+            let bs = mk_binding_set_pre_attrs(
+                m_do,
+                false,
+                false,
+                ParseFn.BindingPreAttrsDo(AstRef.new(cap)),
+                m_do,
+            )
+            pv_tuple2(pv_binding_set_pre_attrs(bs), pv_expr(expr))
+        }
+        436u32 => {
+            // classDefnBindings: defnBindings
+            pv_tuple2(ctx.arg(1), pv_none())
+        }
+        437u32 => {
+            // classDefnBindings: doBinding
+            pv_tuple2(ctx.arg(1), pv_none())
+        }
+        438u32 => {
+            // classDefnBindings: hardwhiteLetBindings
+            let parts = ctx.arg_tuple(1)
+            let p0 = g07_take_front(mut parts)
+            let p1 = g07_take_front(mut parts)
+            let p2 = g07_take_front(mut parts)
+            let _m = as_range(p1)
+            pv_tuple2(p0, p2)
+        }
+        439u32 => {
+            // classDefnBindings: hardwhiteDoBinding
+            let parts = ctx.arg_tuple(1)
+            let p0 = g07_take_front(mut parts)
+            let p1 = g07_take_front(mut parts)
+            let _e = as_expr(p1)
+            pv_tuple2(p0, pv_none())
+        }
+        440u32 => {
+            // hardwhiteDefnBindingsTerminator: ODECLEND
+            let parts = ctx.arg_tuple(1)
+            let p0 = g07_take_front(mut parts)
+            let p1 = g07_take_front(mut parts)
+            let m_token = as_range(p0)
+            let is_from_in_keyword = as_bool(p1)
+            let m_in: Option<util.Range> = if is_from_in_keyword { .Some(m_token) } else { .None }
+            pv_tuple3(
+                pv_fn(ParseFn.ReporterNoop),
+                pv_opt_range(m_in),
+                pv_opt_range(.Some(m_token)),
+            )
+        }
+        441u32 => {
+            // hardwhiteDefnBindingsTerminator: recover
+            pv_tuple3(
+                pv_fn(ParseFn.ReporterUnmatched),
+                pv_none(),
+                pv_none(),
+            )
+        }
+        442u32 => {
+            // cPrototype: EXTERN cRetType opt_access ident opt_HIGH_PRECEDENCE_APP LPAREN externArgs rparen
+            let m_extern = ctx.rhs_range(1)
+            let rty = as_return_info(ctx.arg(2))
+            let vis = g07_opt_access(ctx.arg(3))
+            let nm = ctx.arg_ident(4)
+            let nmm = ctx.rhs_range(3)
+            let argsm = ctx.rhs_range(6)
+            let parts7 = ctx.arg_tuple(7)
+            let p7a = g07_take_front(mut parts7)
+            let p7b = g07_take_front(mut parts7)
+            let args = as_pat_list(p7a)
+            let commas = as_range_list(p7b)
+            let m_bind_lhs = ctx.lhs_range()
+            let m_rhs = ctx.lhs_range()
+            let m_lparen = ctx.rhs_range(6)
+            let m_rparen = ctx.rhs_range(8)
+            let func_expr = SynExpr.Ident { ident: ident("failwith", m_lparen) }
+            let arg_expr = SynExpr.Const {
+                constant: SynConst.String {
+                    text: "extern was not given a DllImport attribute".clone()
+                    syn_string_kind: SynStringKind.Regular
+                    range: m_rparen
+                }
+                range: m_rparen
+            }
+            let rhs_expr = SynExpr.App {
+                flag: .NonAtomic
+                is_infix: false
+                func_expr
+                arg_expr
+                range: m_rhs
+            }
+            let cap = CapBindingPreAttrsExtern {
+                m_extern
+                rty
+                vis
+                nm
+                args
+                commas
+                nmm
+                argsm
+                m_bind_lhs
+                rhs_expr
+                m_rhs
+            }
+            pv_fn(ParseFn.BindingPreAttrsExtern(AstRef.new(cap)))
+        }
+        443u32 => {
+            // externArgs: externMoreArgs
+            let parts = ctx.arg_tuple(1)
+            let p0 = g07_take_front(mut parts)
+            let p1 = g07_take_front(mut parts)
+            let args = as_pat_list(p0)
+            let commas = as_range_list(p1)
+            std.Vec.reverse(mut args)
+            std.Vec.reverse(mut commas)
+            pv_tuple2(pv_pat_list(args), pv_range_list(commas))
+        }
+        _ => { assert false }
+    }
+}

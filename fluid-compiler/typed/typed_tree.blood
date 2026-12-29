@@ -1,0 +1,134 @@
+/// Typed tree core types (spike slice of reference TypedTree/TypedTree.fs).
+namespace typed
+
+/// A unit of measure expression.
+@derive(Eq, Show)
+pub enum Measure {
+    One
+    Var(TyparId)
+    Product(Measure, Measure)
+    Inverse(Measure)
+    Rational(u64, u64)
+}
+
+/// A type in the typed tree.
+///
+/// `TType` is a recursive enum owned by its arena/user; sharing is by `TyparId` and
+/// `EntityRef`, never by cyclic pointers. Matching borrows or moves according to use.
+@derive(Eq, Show)
+pub enum TType {
+    /// Bound/generalized type variable or inference variable reference.
+    Var(TyparId)
+    /// Named application: entity reference plus ordered type arguments.
+    App(EntityRef, Vec<TType>)
+    /// Function type `domain -> range`.
+    Fun(TType, TType)
+    /// Tuple type; `struct` selects a struct tuple.
+    Tuple(bool, Vec<TType>)
+    /// Anonymous record with sorted field names.
+    Anon(Vec<(str, TType)>)
+    /// Unit-of-measure expression used as a type argument.
+    Measure(Measure)
+    /// Universal type `forall typars. body`.
+    Forall(Vec<TyparId>, TType)
+    /// Proof type for a union case.
+    Ucase(UnionCaseRef, Vec<TType>)
+    /// Fresh error type created during recovery.
+    Error
+}
+
+/// A constraint on a type variable, mirroring the core cases of `TyparConstraint`.
+@derive(Eq, Show)
+pub enum TyparConstraint {
+    CoercesTo { ty: TType, range: Range }
+    DefaultsTo { ty: TType, range: Range }
+    SupportsNull { range: Range }
+    Comparison { range: Range }
+    Equality { range: Range }
+    Enumeration { ty: TType, range: Range }
+    Delegate { ty: TType, range: Range }
+    IsUnmanaged { range: Range }
+}
+
+/// Published representation of a type parameter. The mutable inference form lives in the
+/// checker's `InferenceStore`; once a file is frozen these values are immutable.
+@derive(Eq, Show)
+pub struct Typar {
+    pub id: TyparId
+    pub ident: Ident
+    pub flags: TyparFlags
+    pub stamp: Stamp
+    pub solution: Option<TType>
+    pub constraints: Vec<TyparConstraint>
+}
+
+/// Union case declaration.
+@derive(Eq, Show)
+pub struct UnionCase {
+    pub id: UnionCaseId
+    pub name: Ident
+    pub fields: Vec<EntityRef>
+    pub range: Range
+}
+
+/// Entity (type, module, namespace) in a file's arena.
+@derive(Eq, Show)
+pub struct Entity {
+    pub id: EntityId
+    pub name: Ident
+    pub full_name: str
+    pub kind: EntityKind
+    pub accessibility: Accessibility
+    pub flags: EntityFlags
+    pub typars: Vec<TyparId>
+    pub members: Vec<ValId>
+    pub union_cases: Vec<UnionCase>
+    pub nested: Vec<EntityId>
+    pub range: Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct EntityFlags {
+    pub is_module_or_namespace: bool
+    pub is_prefix_display: bool
+    pub pre_established_has_default_ctor: bool
+    pub has_self_referential_ctor: bool
+    pub is_struct_record_or_union: bool
+    pub is_reference_type: bool
+    pub is_measure: bool
+}
+
+pub fn EntityFlags.none() -> EntityFlags {
+    EntityFlags {
+        is_module_or_namespace: false
+        is_prefix_display: false
+        pre_established_has_default_ctor: false
+        has_self_referential_ctor: false
+        is_struct_record_or_union: false
+        is_reference_type: true
+        is_measure: false
+    }
+}
+
+/// Value (local, module binding, member) in a file's arena.
+@derive(Eq, Show)
+pub struct Val {
+    pub id: ValId
+    pub name: Ident
+    pub kind: ValKind
+    pub ty: TType
+    pub flags: ValFlags
+    pub accessibility: Accessibility
+    pub range: Range
+}
+
+/// A small expression slice to exercise recursive typed trees and remapping.
+@derive(Eq, Show)
+pub enum Expr {
+    Const { value: u64, ty: TType, range: Range }
+    Var { val_id: ValId, ty: TType, range: Range }
+    App { func: Expr, arg: Expr, ty: TType, range: Range }
+    Lambda { param: ValId, body: Expr, ty: TType, range: Range }
+    If { cond: Expr, then_expr: Expr, else_expr: Expr, ty: TType, range: Range }
+    Let { binding: ValId, rhs: Expr, body: Expr, ty: TType, range: Range }
+}

@@ -1,0 +1,973 @@
+namespace syntax
+
+// ---------------------------------------------------------------------------
+// Local helpers for group g09 (productions 538..640).
+//
+// Several semantic values in this group are tuples/options/closures that have
+// no shared accessor in parser_context/parser_value. Tuple extraction uses
+// `pv_take_tuple` in descending index order so the swap-pop implementation
+// removes each requested component exactly once.
+// ---------------------------------------------------------------------------
+
+priv fn g09_opt_access_of_pv(move v: ParseValue) -> Option<SynAccess> {
+    match as_opt(move v) {
+        POpt.None => .None
+        POpt.Some(x) => .Some(as_access(x))
+    }
+}
+
+priv fn g09_as_atomic_pattern_long_ident(move v: ParseValue) -> (Option<SynAccess>, SynLongIdent) {
+    let parts = as_tuple_vec(move v)
+    let p1 = pv_take_tuple(mut parts, 1u64)
+    let p0 = pv_take_tuple(mut parts, 0u64)
+    (g09_opt_access_of_pv(p0), as_long_ident(p1))
+}
+
+priv fn g09_as_arg_pats_range(move v: ParseValue) -> (SynArgPats, util.Range) {
+    let parts = as_tuple_vec(move v)
+    let p1 = pv_take_tuple(mut parts, 1u64)
+    let p0 = pv_take_tuple(mut parts, 0u64)
+    (as_arg_pats(p0), as_range(p1))
+}
+
+priv fn g09_pv_binding_list(move xs: Vec<SynBinding>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_binding(x)) }
+    pv_any_list(move vs)
+}
+
+priv fn g09_as_binding_list(move v: ParseValue) -> Vec<SynBinding> {
+    let src = as_any_list_vec(move v)
+    let out = Vec.with_capacity<SynBinding>(src.len())
+    for x in move src { out.push(as_binding(x)) }
+    out
+}
+
+priv fn g09_pv_pat_cons(move head: SynPat, move tail: Vec<SynPat>) -> ParseValue {
+    let out = Vec.with_capacity<SynPat>(tail.len() + 1u64)
+    out.push(head)
+    for p in move tail { out.push(p) }
+    pv_pat_list(move out)
+}
+
+priv fn g09_pv_pat_range_list_pair(move pats: Vec<SynPat>, move commas: Vec<util.Range>) -> ParseValue {
+    pv_tuple2(pv_pat_list(move pats), pv_range_list(move commas))
+}
+
+priv fn g09_unpack_pat_range_list_pair(move v: ParseValue) -> (Vec<SynPat>, Vec<util.Range>) {
+    let parts = as_tuple_vec(move v)
+    let p1 = pv_take_tuple(mut parts, 1u64)
+    let p0 = pv_take_tuple(mut parts, 0u64)
+    (as_pat_list(p0), as_range_list(p1))
+}
+
+priv fn g09_unpack_record_pattern_element(move v: ParseValue) -> (SynLongIdent, Option<util.Range>, SynPat) {
+    let parts = as_tuple_vec(move v)
+    let p2 = pv_take_tuple(mut parts, 2u64)
+    let p1 = pv_take_tuple(mut parts, 1u64)
+    let p0 = pv_take_tuple(mut parts, 0u64)
+    (as_long_ident(p0), as_opt_range(p1), as_pat(p2))
+}
+
+priv fn g09_unpack_constant(move v: ParseValue) -> (SynConst, util.Range) {
+    let parts = as_tuple_vec(move v)
+    let p1 = pv_take_tuple(mut parts, 1u64)
+    let p0 = pv_take_tuple(mut parts, 0u64)
+    (as_syn_const(p0), as_range(p1))
+}
+
+priv fn g09_unpack_ce_binding_core(move v: ParseValue) -> (SynPat, util.Range, bool, bool, Option<SynBindingReturnInfo>) {
+    let parts = as_tuple_vec(move v)
+    let p4 = pv_take_tuple(mut parts, 4u64)
+    let p3 = pv_take_tuple(mut parts, 3u64)
+    let p2 = pv_take_tuple(mut parts, 2u64)
+    let p1 = pv_take_tuple(mut parts, 1u64)
+    let p0 = pv_take_tuple(mut parts, 0u64)
+    let pat = as_pat(p0)
+    let m_pat = as_range(p1)
+    let is_inline = as_bool(p2)
+    let is_mutable = as_bool(p3)
+    let return_info: Option<SynBindingReturnInfo> = match as_opt(p4) {
+        POpt.None => .None
+        POpt.Some(x) => .Some(as_binding_return_info(x))
+    }
+    (pat, m_pat, is_inline, is_mutable, return_info)
+}
+
+priv fn g09_unpack_terminator_reporter(move v: ParseValue) -> ParseFn {
+    let parts = as_tuple_vec(move v)
+    let p2 = pv_take_tuple(mut parts, 2u64)
+    let p1 = pv_take_tuple(mut parts, 1u64)
+    let p0 = pv_take_tuple(mut parts, 0u64)
+    let m_in = as_opt_range(p1)
+    let m_token = as_opt_range(p2)
+    let _ = m_in
+    let _ = m_token
+    as_fn(p0)
+}
+
+priv fn g09_unpack_hardwhite_let_bindings(move v: ParseValue) -> (BindingSetPreAttrs, util.Range, Option<util.Range>) {
+    let parts = as_tuple_vec(move v)
+    let p2 = pv_take_tuple(mut parts, 2u64)
+    let p1 = pv_take_tuple(mut parts, 1u64)
+    let p0 = pv_take_tuple(mut parts, 0u64)
+    let bs = as_binding_set_pre_attrs(p0)
+    let m = as_range(p1)
+    let m_in = as_opt_range(p2)
+    (bs, m, m_in)
+}
+
+priv fn g09_unpack_hardwhite_do_binding_expr(move v: ParseValue) -> (util.Range, SynExpr) {
+    let parts = as_tuple_vec(move v)
+    let p1 = pv_take_tuple(mut parts, 1u64)
+    let p0 = pv_take_tuple(mut parts, 0u64)
+    let e = as_expr(p1)
+    let bs = as_binding_set_pre_attrs(p0)
+    let m = match move bs {
+        BindingSetPreAttrs { binding_set_range, .. } => binding_set_range
+    }
+    (m, e)
+}
+
+priv fn g09_unpack_with_clauses(move v: ParseValue) -> (util.Range, Vec<SynMatchClause>, util.Range) {
+    let parts = as_tuple_vec(move v)
+    let inner = pv_take_tuple(mut parts, 1u64)
+    let m_with = as_range(pv_take_tuple(mut parts, 0u64))
+    let ip = as_tuple_vec(inner)
+    let m_last = as_range(pv_take_tuple(mut ip, 1u64))
+    let clauses = as_match_clause_list(pv_take_tuple(mut ip, 0u64))
+    (m_with, clauses, m_last)
+}
+
+priv fn g09_as_i32_any(move v: ParseValue) -> i32 {
+    match move v {
+        ParseValue.I32(x) => x,
+        ParseValue.U32(x) => x.to_i32(),
+        ParseValue.I64(x) => x.to_i32(),
+        ParseValue.U64(x) => x.to_i32(),
+        ParseValue.U16(x) => x.to_i32(),
+        ParseValue.I16(x) => x.to_i32(),
+        _ => 0i32
+    }
+}
+
+priv fn g09_decode_position(move v: ParseValue) -> util.Position {
+    match move v {
+        ParseValue.I32(x) => util.mk_pos(x, 0i32),
+        ParseValue.I64(code) => util.Position.from_encoding(code),
+        ParseValue.Range(r) => util.Range.start(r),
+        ParseValue.Tuple(b) => {
+            let parts = plist_to_vec(b.take())
+            if parts.len() >= 2u64 {
+                let c = pv_take_tuple(mut parts, parts.len() - 1u64)
+                let l = pv_take_tuple(mut parts, 0u64)
+                util.mk_pos(g09_as_i32_any(l), g09_as_i32_any(c))
+            } else {
+                util.mk_pos(0i32, 0i32)
+            }
+        }
+        _ => util.mk_pos(0i32, 0i32)
+    }
+}
+
+priv fn g09_unpack_block_separator(move v: ParseValue) -> (util.Range, Option<util.Position>) {
+    let parts = as_tuple_vec(move v)
+    let p1 = pv_take_tuple(mut parts, 1u64)
+    let p0 = pv_take_tuple(mut parts, 0u64)
+    let r = as_range(p0)
+    let pos: Option<util.Position> = match as_opt(p1) {
+        POpt.None => .None
+        POpt.Some(x) => .Some(g09_decode_position(x))
+    }
+    (r, pos)
+}
+
+priv fn g09_as_opt_block_separator(move v: ParseValue) -> Option<(util.Range, Option<util.Position>)> {
+    match as_opt(move v) {
+        POpt.None => .None
+        POpt.Some(x) => .Some(g09_unpack_block_separator(x))
+    }
+}
+
+pub fn reduce_g09(prod: u32, mut ctx: ReduceCtx, mut env: ParseEnv) -> ParseValue fails { ParseAbort } {
+    match prod {
+        538u32 => {
+            let (vis, lid) = g09_as_atomic_pattern_long_ident(ctx.arg(1))
+            let td = ctx.arg_val_typar_decls(2)
+            let (args, args_m) = g09_as_arg_pats_range(ctx.arg(3))
+            let m = util.union_ranges(ctx.rhs2_range(1, 2), args_m)
+            pv_pat(SynPat.LongIdent {
+                long_dot_id: lid
+                extra_id: .None
+                typar_decls: .Some(td)
+                arg_pats: args
+                accessibility: vis
+                range: m
+            })
+        }
+        539u32 => {
+            let (vis, lid) = g09_as_atomic_pattern_long_ident(ctx.arg(1))
+            let td = ctx.arg_val_typar_decls(2)
+            let (args, args_m) = g09_as_arg_pats_range(ctx.arg(4))
+            let m = util.union_ranges(ctx.rhs2_range(1, 2), args_m)
+            pv_pat(SynPat.LongIdent {
+                long_dot_id: lid
+                extra_id: .None
+                typar_decls: .Some(td)
+                arg_pats: args
+                accessibility: vis
+                range: m
+            })
+        }
+        540u32 => {
+            let (vis, lid) = g09_as_atomic_pattern_long_ident(ctx.arg(1))
+            let td = ctx.arg_val_typar_decls(2)
+            let (args, args_m) = g09_as_arg_pats_range(ctx.arg(4))
+            let m = util.union_ranges(ctx.rhs2_range(1, 2), args_m)
+            pv_pat(SynPat.LongIdent {
+                long_dot_id: lid
+                extra_id: .None
+                typar_decls: .Some(td)
+                arg_pats: args
+                accessibility: vis
+                range: m
+            })
+        }
+        541u32 => {
+            let (vis, lid) = g09_as_atomic_pattern_long_ident(ctx.arg(1))
+            let (args, args_m) = g09_as_arg_pats_range(ctx.arg(2))
+            let m = util.union_ranges(ctx.rhs_range(1), args_m)
+            pv_pat(SynPat.LongIdent {
+                long_dot_id: lid
+                extra_id: .None
+                typar_decls: .None
+                arg_pats: args
+                accessibility: vis
+                range: m
+            })
+        }
+        542u32 => {
+            let (vis, lid) = g09_as_atomic_pattern_long_ident(ctx.arg(1))
+            let (args, args_m) = g09_as_arg_pats_range(ctx.arg(3))
+            let m = util.union_ranges(ctx.rhs_range(1), args_m)
+            pv_pat(SynPat.LongIdent {
+                long_dot_id: lid
+                extra_id: .None
+                typar_decls: .None
+                arg_pats: args
+                accessibility: vis
+                range: m
+            })
+        }
+        543u32 => {
+            let (vis, lid) = g09_as_atomic_pattern_long_ident(ctx.arg(1))
+            let (args, args_m) = g09_as_arg_pats_range(ctx.arg(3))
+            let m = util.union_ranges(ctx.rhs_range(1), args_m)
+            pv_pat(SynPat.LongIdent {
+                long_dot_id: lid
+                extra_id: .None
+                typar_decls: .None
+                arg_pats: args
+                accessibility: vis
+                range: m
+            })
+        }
+        544u32 => {
+            let ty = ctx.arg_type(2)
+            let m = util.union_ranges(ctx.rhs_range(1), SynType.range(ty))
+            pv_pat(SynPat.IsInst { pat: ty, range: m })
+        }
+        545u32 => {
+            let m_colon = ctx.rhs_range(1)
+            let is_ok = ctx.arg_bool(2)
+            if !is_ok {
+                report_parse_error_at(mut env, m_colon, util.fscomp.pars_expecting_pattern())
+            }
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_colon) }
+            pv_pat(SynPat.IsInst { pat: ty, range: m_colon })
+        }
+        546u32 => {
+            let m_colon = ctx.rhs_range(1)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_colon) }
+            report_parse_error_at(mut env, m_colon, util.fscomp.pars_expecting_type())
+            pv_pat(SynPat.IsInst { pat: ty, range: m_colon })
+        }
+        547u32 => {
+            pv_pat(ctx.arg_pat(1))
+        }
+        548u32 => {
+            let pats = as_name_pat_pair_list(ctx.arg(2))
+            let m_paren = ctx.rhs2_range(1, 3)
+            let arg_pats = SynArgPats.NamePatPairs {
+                pats
+                range: ctx.rhs_range(2)
+                trivia: SynArgPatsNamePatPairsTrivia { paren_range: m_paren }
+            }
+            pv_tuple2(pv_arg_pats(arg_pats), pv_range(m_paren))
+        }
+        549u32 => {
+            let pats = ctx.arg_pat_list(1)
+            let m_parsed = ctx.rhs_range(1)
+            let m_all = union_range_with_list_by(util.Range.start_range(m_parsed), pats, { p => SynPat.range(p) })
+            let arg_pats = SynArgPats.Pats { pats }
+            pv_tuple2(pv_arg_pats(arg_pats), pv_range(m_all))
+        }
+        550u32 => {
+            let p = ctx.arg_pat(1)
+            let rest = ctx.arg_pat_list(2)
+            g09_pv_pat_cons(move p, move rest)
+        }
+        551u32 => {
+            let p = ctx.arg_pat(1)
+            let rest = ctx.arg_pat_list(3)
+            report_parse_error_at(mut env, ctx.rhs_range(1), util.fscomp.pars_successive_patterns_should_be_spaced_or_tupled())
+            g09_pv_pat_cons(move p, move rest)
+        }
+        552u32 => {
+            let p = ctx.arg_pat(1)
+            let rest = ctx.arg_pat_list(3)
+            report_parse_error_at(mut env, ctx.rhs_range(1), util.fscomp.pars_successive_patterns_should_be_spaced_or_tupled())
+            g09_pv_pat_cons(move p, move rest)
+        }
+        553u32 => {
+            let p = ctx.arg_pat(1)
+            let out = Vec.with_capacity<SynPat>(1u64)
+            out.push(p)
+            pv_pat_list(move out)
+        }
+        554u32 => {
+            let expr = ctx.arg_expr(1)
+            pv_pat(SynPat.QuoteExpr { expr, range: ctx.lhs_range() })
+        }
+        555u32 => {
+            let field_pats = as_name_pat_pair_list(ctx.arg(2))
+            pv_pat(SynPat.Record { field_pats, range: ctx.rhs2_range(1, 3) })
+        }
+        556u32 => {
+            pv_pat(SynPat.Record { field_pats: Vec.new<NamePatPairField>(), range: ctx.rhs2_range(1, 3) })
+        }
+        557u32 => {
+            let pats = ctx.arg_pat_list(2)
+            pv_pat(SynPat.ArrayOrList { is_array: false, element_pats: pats, range: ctx.lhs_range() })
+        }
+        558u32 => {
+            let pats = ctx.arg_pat_list(2)
+            pv_pat(SynPat.ArrayOrList { is_array: true, element_pats: pats, range: ctx.lhs_range() })
+        }
+        559u32 => {
+            pv_pat(SynPat.Wild { range: ctx.lhs_range() })
+        }
+        560u32 => {
+            let id = ctx.arg_ident(2)
+            pv_pat(SynPat.OptionalVal { ident: id, range: ctx.lhs_range() })
+        }
+        561u32 => {
+            let (vis, lidwd) = g09_as_atomic_pattern_long_ident(ctx.arg(1))
+            let ids = SynLongIdent.long_ident(lidwd)
+            let make_long = ids.len() > 1u64 || is_leading_identifier_character_upper_case(ids[0u64].id_text)
+            let m = ctx.lhs_range()
+            if make_long {
+                pv_pat(mk_syn_pat_maybe_var(move lidwd, vis, m))
+            } else {
+                let syn_idents = SynLongIdent.idents_with_trivia(lidwd)
+                let syn_ident = syn_idents[0u64].clone()
+                let m2 = match vis {
+                    .Some(v) => util.union_ranges(SynAccess.range(v), SynIdent.range(syn_ident))
+                    .None => SynIdent.range(syn_ident)
+                }
+                pv_pat(SynPat.Named {
+                    ident: syn_ident
+                    is_this_val: false
+                    accessibility: vis
+                    range: m2
+                })
+            }
+        }
+        562u32 => {
+            let (constant, r) = g09_unpack_constant(ctx.arg(1))
+            pv_pat(SynPat.Const { constant, range: r })
+        }
+        563u32 => {
+            pv_pat(SynPat.Const { constant: SynConst.Bool(false), range: ctx.lhs_range() })
+        }
+        564u32 => {
+            pv_pat(SynPat.Const { constant: SynConst.Bool(true), range: ctx.lhs_range() })
+        }
+        565u32 => {
+            pv_pat(SynPat.Null { range: ctx.lhs_range() })
+        }
+        566u32 => {
+            let m = ctx.lhs_range()
+            let paren_fn = ctx.arg_fn(2)
+            let inner = apply_paren_pattern_body(paren_fn, m)
+            pv_pat(SynPat.Paren { pat: inner, range: m })
+        }
+        567u32 => {
+            report_parse_error_at(mut env, ctx.rhs_range(1), util.fscomp.pars_unmatched_paren())
+            let m = ctx.rhs2_range(1, 2)
+            let paren_fn = ctx.arg_fn(2)
+            let inner = apply_paren_pattern_body(paren_fn, m)
+            let paren_pat = SynPat.Paren { pat: inner, range: m }
+            pv_pat(pat_from_parse_error(paren_pat))
+        }
+        568u32 => {
+            let inner = pat_from_parse_error(SynPat.Wild { range: ctx.rhs_range(2) })
+            pv_pat(SynPat.Paren { pat: inner, range: ctx.lhs_range() })
+        }
+        569u32 => {
+            let paren_m = ctx.rhs_range(1)
+            report_parse_error_at(mut env, paren_m, util.fscomp.pars_unmatched_paren())
+            let inner = pat_from_parse_error(SynPat.Wild { range: util.Range.end_range(paren_m) })
+            let paren_pat = SynPat.Paren { pat: inner, range: paren_m }
+            pv_pat(pat_from_parse_error(paren_pat))
+        }
+        570u32 => {
+            let (pats, commas) = g09_unpack_pat_range_list_pair(ctx.arg(3))
+            std.Vec.reverse(mut pats)
+            std.Vec.reverse(mut commas)
+            pv_pat(SynPat.Tuple { is_struct: true, element_pats: pats, comma_ranges: commas, range: ctx.lhs_range() })
+        }
+        571u32 => {
+            report_parse_error_at(mut env, ctx.rhs_range(2), util.fscomp.pars_unmatched_paren())
+            let (pats, commas) = g09_unpack_pat_range_list_pair(ctx.arg(3))
+            std.Vec.reverse(mut pats)
+            std.Vec.reverse(mut commas)
+            pv_pat(SynPat.Tuple { is_struct: true, element_pats: pats, comma_ranges: commas, range: ctx.lhs_range() })
+        }
+        572u32 => {
+            pv_pat(SynPat.Wild { range: ctx.lhs_range() })
+        }
+        573u32 => {
+            report_parse_error_at(mut env, ctx.rhs_range(2), util.fscomp.pars_unmatched_paren())
+            pv_pat(SynPat.Wild { range: ctx.lhs_range() })
+        }
+        574u32 => {
+            let p = ctx.arg_pat(1)
+            pv_fn(ParseFn.ParenPatternBody(AstRef.new(CapParenPatternBody { pat: .Some(p) })))
+        }
+        575u32 => {
+            pv_fn(ParseFn.ParenPatternBody(AstRef.new(CapParenPatternBody { pat: .None })))
+        }
+        576u32 => {
+            let lhs = ctx.arg_pat(1)
+            let rhs = ctx.arg_pat(3)
+            pv_pat(SynPat.As { lhs_pat: lhs, rhs_pat: rhs, range: ctx.rhs2_range(1, 3) })
+        }
+        577u32 => {
+            let lhs = ctx.arg_pat(1)
+            let m_as = ctx.rhs_range(2)
+            let pat2 = SynPat.Wild { range: util.Range.end_range(m_as) }
+            pv_pat(SynPat.As { lhs_pat: lhs, rhs_pat: pat2, range: ctx.rhs2_range(1, 2) })
+        }
+        578u32 => {
+            let lhs = ctx.arg_pat(1)
+            let m_as = ctx.rhs_range(2)
+            let pat2 = SynPat.Wild { range: util.Range.end_range(m_as) }
+            report_parse_error_at(mut env, m_as, util.fscomp.pars_expecting_pattern())
+            pv_pat(SynPat.As { lhs_pat: lhs, rhs_pat: pat2, range: ctx.rhs2_range(1, 2) })
+        }
+        579u32 => {
+            let lhs = ctx.arg_pat(1)
+            let rhs = ctx.arg_pat(3)
+            let m_bar = ctx.rhs_range(2)
+            pv_pat(SynPat.Or {
+                lhs_pat: lhs
+                rhs_pat: rhs
+                range: ctx.rhs2_range(1, 3)
+                trivia: SynPatOrTrivia { bar_range: m_bar }
+            })
+        }
+        580u32 => {
+            let (pats, commas) = g09_unpack_pat_range_list_pair(ctx.arg(1))
+            let (norm_pats, norm_commas) = normalize_tuple_pat(move pats, move commas)
+            let m = union_range_with_list_by(ctx.rhs_range(1), norm_pats, { p => SynPat.range(p) })
+            std.Vec.reverse(mut norm_pats)
+            std.Vec.reverse(mut norm_commas)
+            pv_pat(SynPat.Tuple { is_struct: false, element_pats: norm_pats, comma_ranges: norm_commas, range: m })
+        }
+        581u32 => {
+            let pats = ctx.arg_pat_list(1)
+            std.Vec.reverse(mut pats)
+            pv_pat(SynPat.Ands { pats, range: ctx.rhs_range(1) })
+        }
+        582u32 => {
+            let pat = ctx.arg_pat(1)
+            let ty = ctx.arg_type(3)
+            let m = ctx.lhs_range()
+            pv_pat(SynPat.Typed { pat, target_type: ty, range: m })
+        }
+        583u32 => {
+            let pat = ctx.arg_pat(1)
+            let m_colon = ctx.rhs_range(2)
+            let is_ok = ctx.arg_bool(3)
+            if !is_ok {
+                report_parse_error_at(mut env, m_colon, util.fscomp.pars_expecting_pattern())
+            }
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_colon) }
+            let pat_range = SynPat.range(pat)
+            pv_pat(SynPat.Typed { pat, target_type: ty, range: util.union_ranges(pat_range, m_colon) })
+        }
+        584u32 => {
+            let attrs = as_attr_list_vec(ctx.arg(1))
+            let pat = ctx.arg_pat(2)
+            let m = ctx.lhs_range()
+            pv_pat(SynPat.Attrib { pat, attributes: attrs, range: m })
+        }
+        585u32 => {
+            let lhs = ctx.arg_pat(1)
+            let rhs = ctx.arg_pat(3)
+            let m_cc = ctx.rhs_range(2)
+            pv_pat(SynPat.ListCons {
+                lhs_pat: lhs
+                rhs_pat: rhs
+                range: ctx.rhs2_range(1, 3)
+                trivia: SynPatListConsTrivia { colon_colon_range: m_cc }
+            })
+        }
+        586u32 => {
+            let lhs = ctx.arg_pat(1)
+            let m_cc = ctx.rhs_range(2)
+            let is_ok = ctx.arg_bool(3)
+            if !is_ok {
+                report_parse_error_at(mut env, m_cc, util.fscomp.pars_expecting_pattern())
+            }
+            let pat2 = SynPat.Wild { range: util.Range.end_range(m_cc) }
+            pv_pat(SynPat.ListCons {
+                lhs_pat: lhs
+                rhs_pat: pat2
+                range: ctx.rhs2_range(1, 2)
+                trivia: SynPatListConsTrivia { colon_colon_range: m_cc }
+            })
+        }
+        587u32 => {
+            let lhs = ctx.arg_pat(1)
+            let m_cc = ctx.rhs_range(2)
+            report_parse_error_at(mut env, m_cc, util.fscomp.pars_expecting_pattern())
+            let pat2 = SynPat.Wild { range: util.Range.end_range(m_cc) }
+            pv_pat(SynPat.ListCons {
+                lhs_pat: lhs
+                rhs_pat: pat2
+                range: ctx.rhs2_range(1, 2)
+                trivia: SynPatListConsTrivia { colon_colon_range: m_cc }
+            })
+        }
+        588u32 => {
+            pv_pat(ctx.arg_pat(1))
+        }
+        589u32 => {
+            let (pats, commas) = g09_unpack_pat_range_list_pair(ctx.arg(1))
+            let p3 = ctx.arg_pat(3)
+            let m_comma = ctx.rhs_range(2)
+            let new_pats = Vec.with_capacity<SynPat>(pats.len() + 1u64)
+            new_pats.push(p3)
+            for x in move pats { new_pats.push(x) }
+            let new_commas = Vec.with_capacity<util.Range>(commas.len() + 1u64)
+            new_commas.push(m_comma)
+            for x in move commas { new_commas.push(x) }
+            g09_pv_pat_range_list_pair(move new_pats, move new_commas)
+        }
+        590u32 => {
+            let p1 = ctx.arg_pat(1)
+            let p3 = ctx.arg_pat(3)
+            let m_comma = ctx.rhs_range(2)
+            let pats = Vec.with_capacity<SynPat>(2u64)
+            pats.push(p3)
+            pats.push(p1)
+            let commas = Vec.with_capacity<util.Range>(1u64)
+            commas.push(m_comma)
+            g09_pv_pat_range_list_pair(move pats, move commas)
+        }
+        591u32 => {
+            let (pats, commas) = g09_unpack_pat_range_list_pair(ctx.arg(1))
+            let m_comma = ctx.rhs_range(2)
+            report_parse_error_at(mut env, m_comma, util.fscomp.pars_expecting_pattern())
+            let pat2 = SynPat.Wild { range: util.Range.end_range(m_comma) }
+            let new_pats = Vec.with_capacity<SynPat>(pats.len() + 1u64)
+            new_pats.push(pat2)
+            for x in move pats { new_pats.push(x) }
+            let new_commas = Vec.with_capacity<util.Range>(commas.len() + 1u64)
+            new_commas.push(m_comma)
+            for x in move commas { new_commas.push(x) }
+            g09_pv_pat_range_list_pair(move new_pats, move new_commas)
+        }
+        592u32 => {
+            let p1 = ctx.arg_pat(1)
+            let m_comma = ctx.rhs_range(2)
+            report_parse_error_at(mut env, m_comma, util.fscomp.pars_expecting_pattern())
+            let pat2 = SynPat.Wild { range: util.Range.end_range(m_comma) }
+            let pats = Vec.with_capacity<SynPat>(2u64)
+            pats.push(pat2)
+            pats.push(p1)
+            let commas = Vec.with_capacity<util.Range>(1u64)
+            commas.push(m_comma)
+            g09_pv_pat_range_list_pair(move pats, move commas)
+        }
+        593u32 => {
+            let m_comma = ctx.rhs_range(1)
+            report_parse_error_at(mut env, m_comma, util.fscomp.pars_expecting_pattern())
+            let pat1 = SynPat.Wild { range: util.Range.start_range(m_comma) }
+            let p2 = ctx.arg_pat(2)
+            let pats = Vec.with_capacity<SynPat>(2u64)
+            pats.push(p2)
+            pats.push(pat1)
+            let commas = Vec.with_capacity<util.Range>(1u64)
+            commas.push(m_comma)
+            g09_pv_pat_range_list_pair(move pats, move commas)
+        }
+        594u32 => {
+            let m_comma = ctx.rhs_range(1)
+            let is_ok = ctx.arg_bool(2)
+            if !is_ok {
+                report_parse_error_at(mut env, m_comma, util.fscomp.pars_expected_pattern_after_token())
+            }
+            let pat1 = SynPat.Wild { range: util.Range.start_range(m_comma) }
+            let pat2 = SynPat.Wild { range: util.Range.end_range(m_comma) }
+            let pats = Vec.with_capacity<SynPat>(2u64)
+            pats.push(pat2)
+            pats.push(pat1)
+            let commas = Vec.with_capacity<util.Range>(1u64)
+            commas.push(m_comma)
+            g09_pv_pat_range_list_pair(move pats, move commas)
+        }
+        595u32 => {
+            let rest = ctx.arg_pat_list(1)
+            let p3 = ctx.arg_pat(3)
+            g09_pv_pat_cons(move p3, move rest)
+        }
+        596u32 => {
+            let p1 = ctx.arg_pat(1)
+            let p3 = ctx.arg_pat(3)
+            let out = Vec.with_capacity<SynPat>(2u64)
+            out.push(p3)
+            out.push(p1)
+            pv_pat_list(move out)
+        }
+        597u32 => {
+            let (lid, m_eq, pat) = g09_unpack_record_pattern_element(ctx.arg(1))
+            let sep = g09_as_opt_block_separator(ctx.arg(2))
+            let m = util.union_ranges(SynLongIdent.range(lid), SynPat.range(pat))
+            let field = NamePatPairField.NamePatPairField {
+                field_name: lid
+                equals_range: m_eq
+                range: m
+                pat
+                block_separator: sep
+            }
+            let out = Vec.with_capacity<NamePatPairField>(1u64)
+            out.push(field)
+            pv_name_pat_pair_list(move out)
+        }
+        598u32 => {
+            let (lid, m_eq, pat) = g09_unpack_record_pattern_element(ctx.arg(1))
+            let sep = g09_unpack_block_separator(ctx.arg(2))
+            let rest = as_name_pat_pair_list(ctx.arg(3))
+            let m = util.union_ranges(SynLongIdent.range(lid), SynPat.range(pat))
+            let field = NamePatPairField.NamePatPairField {
+                field_name: lid
+                equals_range: m_eq
+                range: m
+                pat
+                block_separator: .Some(sep)
+            }
+            let out = Vec.with_capacity<NamePatPairField>(rest.len() + 1u64)
+            out.push(field)
+            for x in move rest { out.push(x) }
+            pv_name_pat_pair_list(move out)
+        }
+        599u32 => {
+            report_parse_error_at(mut env, ctx.rhs_range(3), util.fscomp.pars_expecting_pattern())
+            let (lid, m_eq, pat) = g09_unpack_record_pattern_element(ctx.arg(1))
+            let sep = g09_unpack_block_separator(ctx.arg(2))
+            let rest = as_name_pat_pair_list(ctx.arg(4))
+            let m = util.union_ranges(SynLongIdent.range(lid), SynPat.range(pat))
+            let field = NamePatPairField.NamePatPairField {
+                field_name: lid
+                equals_range: m_eq
+                range: m
+                pat
+                block_separator: .Some(sep)
+            }
+            let out = Vec.with_capacity<NamePatPairField>(rest.len() + 1u64)
+            out.push(field)
+            for x in move rest { out.push(x) }
+            pv_name_pat_pair_list(move out)
+        }
+        600u32 => {
+            let lid = ctx.arg_long_ident(1)
+            let m_eq = ctx.rhs_range(2)
+            let pat = ctx.arg_pat(3)
+            pv_tuple3(pv_long_ident(lid), pv_opt_range(.Some(m_eq)), pv_pat(pat))
+        }
+        601u32 => {
+            let lid = ctx.arg_long_ident(1)
+            let m_eq = ctx.rhs_range(2)
+            let pat = pat_from_parse_error(SynPat.Wild { range: util.Range.end_range(m_eq) })
+            pv_tuple3(pv_long_ident(lid), pv_opt_range(.Some(m_eq)), pv_pat(pat))
+        }
+        602u32 => {
+            let lid = ctx.arg_long_ident(1)
+            let m_lid = SynLongIdent.range(lid)
+            let pat = pat_from_parse_error(SynPat.Wild { range: util.Range.end_range(m_lid) })
+            pv_tuple3(pv_long_ident(lid), pv_none(), pv_pat(pat))
+        }
+        603u32 => {
+            pv_pat_list(Vec.new<SynPat>())
+        }
+        604u32 => {
+            let p = ctx.arg_pat(1)
+            let out = Vec.with_capacity<SynPat>(1u64)
+            out.push(p)
+            pv_pat_list(move out)
+        }
+        605u32 => {
+            let p = ctx.arg_pat(1)
+            let rest = ctx.arg_pat_list(3)
+            g09_pv_pat_cons(move p, move rest)
+        }
+        606u32 => {
+            let expr = ctx.arg_expr(2)
+            pv_expr(expr)
+        }
+        607u32 => {
+            let expr = ctx.arg_expr(2)
+            let is_ok = ctx.arg_bool(3)
+            if !is_ok {
+                report_parse_error_at(mut env, ctx.rhs_range(3), util.fscomp.pars_unexpected_end_of_file_expression())
+            }
+            pv_expr(expr_from_parse_error(expr))
+        }
+        608u32 => {
+            let m = ctx.rhs_range(1)
+            report_parse_error_at(mut env, ctx.rhs_range(2), util.fscomp.pars_expecting_expression())
+            pv_expr(arb_expr("typedSequentialExprBlock1", util.Range.end_range(m)))
+        }
+        609u32 => {
+            pv_expr(ctx.arg_expr(1))
+        }
+        610u32 => {
+            let expr = ctx.arg_expr(2)
+            pv_expr(expr)
+        }
+        611u32 => {
+            let m = ctx.rhs_range(1)
+            report_parse_error_at(mut env, ctx.rhs_range(2), util.fscomp.pars_expecting_expression())
+            pv_expr(arb_expr("declExprBlock1", util.Range.end_range(m)))
+        }
+        612u32 => {
+            pv_expr(ctx.arg_expr(1))
+        }
+        613u32 => {
+            let expr = ctx.arg_expr(1)
+            pv_fn(ParseFn.TypedBlockRExpr(AstRef.new(CapTypedBlockRExpr { expr: .Some(expr) })))
+        }
+        614u32 => {
+            let expr = ctx.arg_expr(1)
+            pv_fn(ParseFn.TypedBlockRExpr(AstRef.new(CapTypedBlockRExpr { expr: .Some(expr) })))
+        }
+        615u32 => {
+            pv_fn(ParseFn.TypedBlockRExpr(AstRef.new(CapTypedBlockRExpr { expr: .None })))
+        }
+        616u32 => {
+            let expr = ctx.arg_expr(1)
+            let ty = ctx.arg_type(3)
+            let m = util.union_ranges(SynExpr.range(expr), SynType.range(ty))
+            pv_expr(SynExpr.Typed { expr, target_type: ty, range: m })
+        }
+        617u32 => {
+            let expr = ctx.arg_expr(1)
+            let m_colon = ctx.rhs_range(2)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_colon) }
+            let m = util.union_ranges(SynExpr.range(expr), m_colon)
+            pv_expr(SynExpr.Typed { expr, target_type: ty, range: m })
+        }
+        618u32 => {
+            pv_expr(ctx.arg_expr(1))
+        }
+        619u32 => {
+            let expr = ctx.arg_expr(1)
+            let cont = as_cont(ctx.arg(2))
+            check_end_of_file_error(mut env, move cont)
+            pv_expr(expr)
+        }
+        620u32 => {
+            let e1 = ctx.arg_expr(1)
+            let sep = ctx.arg_opt_range(2)
+            let e3 = ctx.arg_expr(3)
+            let m = util.union_ranges(SynExpr.range(e1), SynExpr.range(e3))
+            pv_expr(SynExpr.Sequential {
+                debug_point: DebugPointAtSequential.SuppressNeither
+                is_true_seq: true
+                expr1: e1
+                expr2: e3
+                range: m
+                trivia: SynExprSequentialTrivia { separator_range: sep }
+            })
+        }
+        621u32 => {
+            pv_expr(ctx.arg_expr(1))
+        }
+        622u32 => {
+            pv_expr(ctx.arg_expr(1))
+        }
+        623u32 => {
+            let e1 = ctx.arg_expr(1)
+            let e3 = ctx.arg_expr(3)
+            let m = util.union_ranges(SynExpr.range(e1), SynExpr.range(e3))
+            pv_expr(SynExpr.Sequential {
+                debug_point: DebugPointAtSequential.SuppressNeither
+                is_true_seq: false
+                expr1: e1
+                expr2: e3
+                range: m
+                trivia: SynExprSequentialTrivia { separator_range: .Some(ctx.rhs_range(2)) }
+            })
+        }
+        624u32 => {
+            let e1 = ctx.arg_expr(1)
+            let e4 = ctx.arg_expr(4)
+            let m = util.union_ranges(SynExpr.range(e1), SynExpr.range(e4))
+            pv_expr(SynExpr.Sequential {
+                debug_point: DebugPointAtSequential.SuppressNeither
+                is_true_seq: false
+                expr1: e1
+                expr2: e4
+                range: m
+                trivia: SynExprSequentialTrivia { separator_range: .Some(ctx.rhs_range(2)) }
+            })
+        }
+        625u32 => {
+            let (bs, m, m_in) = g09_unpack_hardwhite_let_bindings(ctx.arg(1))
+            let m_let_kwd = bs.m
+            let is_use = bs.is_use
+            let used_keyword = if is_use { "use" } else { "let" }
+            report_parse_error_at(mut env, m_let_kwd, util.fscomp.pars_expected_expression_after_let(used_keyword, used_keyword))
+            let body = arb_expr("seqExpr", util.Range.end_range(m))
+            let result = mk_let_expression(mut env, m_in, m, move body, move bs)?
+            pv_expr(result)
+        }
+        626u32 => {
+            debug_print("recovering via error")
+            pv_bool(true)
+        }
+        627u32 => {
+            debug_print("recovering via EOF")
+            pv_bool(false)
+        }
+        628u32 => {
+            let (pat, _m_pat, is_inline, is_mutable, return_info) = g09_unpack_ce_binding_core(ctx.arg(2))
+            if is_inline {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_invalid_declaration_syntax())
+            }
+            if is_mutable {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_invalid_declaration_syntax())
+            }
+            let m_keyword = ctx.rhs_range(1)
+            let m_equals = ctx.rhs_range(3)
+            let expr4 = ctx.arg_expr(4)
+            let rest = g09_as_binding_list(ctx.arg(6))
+            let m = util.union_ranges(m_keyword, SynExpr.range(expr4))
+            let binding = mk_and_bang(m_keyword, move pat, move return_info, move expr4, m, m_equals)
+            let out = Vec.with_capacity<SynBinding>(rest.len() + 1u64)
+            out.push(binding)
+            for b in move rest { out.push(b) }
+            g09_pv_binding_list(move out)
+        }
+        629u32 => {
+            let (pat, _m_pat, is_inline, is_mutable, return_info) = g09_unpack_ce_binding_core(ctx.arg(2))
+            if is_inline {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_invalid_declaration_syntax())
+            }
+            if is_mutable {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_invalid_declaration_syntax())
+            }
+            let report_fn = g09_unpack_terminator_reporter(ctx.arg(5))
+            apply_reporter(mut env, report_fn, "and!", ctx.rhs_range(1))
+            let m_keyword = ctx.rhs_range(1)
+            let m_equals = ctx.rhs_range(3)
+            let expr4 = ctx.arg_expr(4)
+            let rest = g09_as_binding_list(ctx.arg(7))
+            let m = util.union_ranges(m_keyword, SynExpr.range(expr4))
+            let binding = mk_and_bang(m_keyword, move pat, move return_info, move expr4, m, m_equals)
+            let out = Vec.with_capacity<SynBinding>(rest.len() + 1u64)
+            out.push(binding)
+            for b in move rest { out.push(b) }
+            g09_pv_binding_list(move out)
+        }
+        630u32 => {
+            g09_pv_binding_list(Vec.new<SynBinding>())
+        }
+        631u32 => {
+            let bs = ctx.arg_binding_set_pre_attrs(1)
+            let m_in: Option<util.Range> = .Some(ctx.rhs_range(2))
+            let expr = ctx.arg_expr(3)
+            let m_whole = util.union_ranges(ctx.rhs2_range(1, 2), SynExpr.range(expr))
+            let result = mk_let_expression(mut env, m_in, m_whole, move expr, move bs)?
+            pv_expr(result)
+        }
+        632u32 => {
+            let bs = ctx.arg_binding_set_pre_attrs(1)
+            let m_in: Option<util.Range> = .Some(ctx.rhs_range(2))
+            let m_whole = ctx.rhs2_range(1, 2)
+            let body = arb_expr("declExpr1", ctx.rhs_range(3))
+            let result = mk_let_expression(mut env, m_in, m_whole, move body, move bs)?
+            pv_expr(result)
+        }
+        633u32 => {
+            let (bs, m, m_in) = g09_unpack_hardwhite_let_bindings(ctx.arg(1))
+            let expr = ctx.arg_expr(2)
+            let m_whole = util.union_ranges(m, SynExpr.range(expr))
+            let result = mk_let_expression(mut env, m_in, m_whole, move expr, move bs)?
+            pv_expr(result)
+        }
+        634u32 => {
+            let (bs, m, m_in) = g09_unpack_hardwhite_let_bindings(ctx.arg(1))
+            let m_let_kwd = bs.m
+            report_parse_error_at(mut env, m_let_kwd, util.fscomp.pars_error_in_return_for_let_incorrect_indentation())
+            let body = arb_expr("declExpr2", ctx.rhs_range(2))
+            let result = mk_let_expression(mut env, m_in, m, move body, move bs)?
+            pv_expr(result)
+        }
+        635u32 => {
+            let (bs, m, m_in) = g09_unpack_hardwhite_let_bindings(ctx.arg(1))
+            let expr = ctx.arg_expr(3)
+            let m_whole = util.union_ranges(m, SynExpr.range(expr))
+            let result = mk_let_expression(mut env, m_in, m_whole, move expr, move bs)?
+            pv_expr(result)
+        }
+        636u32 => {
+            let (bs, m, m_in) = g09_unpack_hardwhite_let_bindings(ctx.arg(1))
+            let m_err = ctx.rhs_range(3)
+            let m_whole = util.union_ranges(m, m_err)
+            let body = arb_expr("declExpr3", m_err)
+            let result = mk_let_expression(mut env, m_in, m_whole, move body, move bs)?
+            pv_expr(result)
+        }
+        637u32 => {
+            let (m, expr) = g09_unpack_hardwhite_do_binding_expr(ctx.arg(1))
+            let range = util.union_ranges(util.Range.start_range(ctx.rhs_range(1)), SynExpr.range(expr))
+            pv_expr(SynExpr.Do { expr, range })
+        }
+        638u32 => {
+            pv_expr(ctx.arg_expr(1))
+        }
+        639u32 => {
+            pv_expr(ctx.arg_expr(1))
+        }
+        640u32 => {
+            let m_match = ctx.rhs_range(1)
+            let expr = ctx.arg_expr(2)
+            let (m_with, clauses, m_last) = g09_unpack_with_clauses(ctx.arg(3))
+            let sp_bind = DebugPointAtBinding.Yes { range: util.union_ranges(m_match, m_with) }
+            let trivia = SynExprMatchTrivia { match_keyword: m_match, with_keyword: m_with }
+            let range = util.union_ranges(m_match, m_last)
+            pv_expr(SynExpr.Match {
+                match_debug_point: sp_bind
+                expr
+                clauses
+                range
+                trivia
+            })
+        }
+        _ => { assert false }
+    }
+}

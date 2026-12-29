@@ -1,0 +1,39 @@
+namespace typed.tt
+
+fn bytes_action_ok(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+test "FSharp.Core signature and optimization resources round-trip" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+        let res = load_fsharp_core_resources(bytes.clone(), "FSharp.Core.dll")?
+        let sig_u = unpack_signature(res)?
+        let opt_u = unpack_optimization(res)?
+        assert sig_u.info.mspec_id < sig_u.model.entities.len().to_u32()
+        assert sig_u.info.mspec.logical_name == "FSharp.Core"
+        assert sig_u.model.entities.len() == 424u64
+        assert sig_u.model.typars.len() == 4797u64
+        assert sig_u.model.vals.len() == 2553u64
+        assert opt_u.model.vals.len() == 5416u64
+        assert opt_u.model.typars.len() == 5724u64
+        let sig_blob = repickle_signature(sig_u, res.scope, res.primary_assembly_ref)
+        let opt_blob = repickle_optimization(opt_u, res.scope, res.primary_assembly_ref)
+        // The optimization data has no non-idempotent measure normalization to apply.
+        assert bytes_action_ok(opt_blob.phase2, res.optimization_a_data)
+        assert bytes_action_ok(opt_blob.b, res.optimization_b_data)
+        let patched = rewrite_fsharp_core_assembly(move bytes, res, move sig_blob, move opt_blob)?
+        let res2 = load_fsharp_core_resources(patched, "FSharp.Core.patched.dll")?
+        let sig_v = unpack_signature(res2)?
+        let opt_v = unpack_optimization(res2)?
+        assert sig_v.info.mspec.logical_name == "FSharp.Core"
+        assert sig_v.model.entities.len() == 424u64
+        assert opt_v.model.vals.len() == 5416u64
+    }
+}

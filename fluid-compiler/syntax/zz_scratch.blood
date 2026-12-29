@@ -1,0 +1,36 @@
+namespace syntax.graph
+fn zz_get_decls_borrowed(inp: syntax.ParsedInput) -> u64 {
+    match inp {
+        syntax.ParsedInput.ImplFile(f) => match f {
+            syntax.ParsedImplFileInput.ParsedImplFileInput { contents, .. } => {
+                let n = 0u64
+                for m in contents {
+                    match m {
+                        syntax.SynModuleOrNamespace.SynModuleOrNamespace { decls, .. } => {
+                            let ds = decls.get()
+                            n += ds.len()
+                        }
+                    }
+                }
+                n
+            }
+        }
+        syntax.ParsedInput.SigFile(_) => 0u64
+    }
+}
+fn zz_mk(file: FileInProject) -> u64 {
+    let inp = file.parsed_input.clone()
+    zz_get_decls_borrowed(inp)
+}
+test "zz mk helper" {
+    let opts = syntax.ParseOptions.new("T.fs")
+    let out = syntax.parse_input("module X\n", opts)
+    match out.input {
+        .Some(inp) => {
+            let f = FileInProject { idx: 0u32, file_name: "T.fs".clone(), parsed_input: inp }
+            let n = zz_mk(f)
+            assert n == 0u64
+        }
+        .None => assert false
+    }
+}

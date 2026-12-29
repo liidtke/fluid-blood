@@ -1,0 +1,2732 @@
+/// ECMA-335 metadata-only assembly reader (port of reference
+/// `AbstractIL/ilread.fs` metadata paths).
+namespace il
+
+pub struct ILReadResult {
+    pub module: ILModuleDef
+    pub assembly_refs: Vec<ILAssemblyRef>
+}
+
+priv struct ILSection {
+    virt_size: i32
+    virt_addr: i32
+    phys_size: i32
+    phys_loc: i32
+}
+
+pub struct ILMetadataReader {
+    pub data: Vec<u8>,
+    pub file_name: str,
+    pub metadata_version: str,
+    pub strings_loc: u64,
+    pub blobs_loc: u64,
+    pub blobs_size: u64,
+    pub guids_loc: u64,
+    pub userstrings_loc: u64,
+    pub table_locs: Vec<u64>,
+    pub row_counts: Vec<u32>,
+    pub row_sizes: Vec<u32>,
+    pub strings_big: bool,
+    pub guids_big: bool,
+    pub blobs_big: bool,
+    pub rs_big: bool,
+    pub tdor_big: bool,
+    pub tomd_big: bool,
+    pub hc_big: bool,
+    pub hca_big: bool,
+    pub hfm_big: bool,
+    pub hds_big: bool,
+    pub mrp_big: bool,
+    pub hs_big: bool,
+    pub mdor_big: bool,
+    pub mf_big: bool,
+    pub i_big: bool,
+    pub cat_big: bool,
+    pub table_big: Vec<bool>,
+    pub subsystem_flags: i32,
+    pub subsystem_version: (i32, i32),
+    pub use_high_entropy_va: bool,
+    pub is_dll: bool,
+    pub is_il_only: bool,
+    pub platform: Option<ILPlatform>,
+    pub stack_reserve_size: Option<i32>,
+    pub is32_bit: bool,
+    pub is32_bit_preferred: bool,
+    pub is64_bit: bool,
+    pub virtual_alignment: i32,
+    pub physical_alignment: i32,
+    pub image_base: i32,
+    pub entry_point_token: u32,
+    pub resources_addr: i32,
+    pub native_resources_addr: i32,
+    pub native_resources_size: i32,
+    pub sections: Vec<ILSection>,
+    pub nested_parent: Vec<u32>,
+    pub nested_keys: Vec<u64>,
+    pub interface_impl_keys: Vec<u64>,
+    pub generic_param_keys: Vec<u64>,
+    pub generic_param_constraint_keys: Vec<u64>,
+    pub method_impl_keys: Vec<u64>,
+    pub event_map_keys: Vec<u64>,
+    pub property_map_keys: Vec<u64>,
+    pub custom_attr_keys: Vec<u64>,
+    pub constant_keys: Vec<u64>,
+    pub field_marshal_keys: Vec<u64>,
+    pub decl_security_keys: Vec<u64>,
+    pub method_semantics_keys: Vec<u64>,
+    pub field_layout_keys: Vec<u64>,
+    pub class_layout_keys: Vec<u64>,
+    pub impl_map_keys: Vec<u64>,
+    pub pe_fh: u64,
+    pub pe_oh: u64,
+    pub cli_phys: u64,
+    pub section_headers_start: u64,
+    pub num_sections: u32,
+}
+
+// ---------------------------------------------------------------------------
+// Low-level byte/data helpers
+// ---------------------------------------------------------------------------
+
+priv fn il_align4(n: u64) -> u64 {
+    ((n + 3u64) / 4u64) * 4u64
+}
+
+priv fn read_u8(data: [u8], addr: u64) -> u8 fails { std.Malformed } {
+    if addr >= data.len {
+        fail std.Malformed { at: addr }
+    }
+    data[addr]
+}
+
+priv fn read_u16(data: [u8], addr: u64) -> u16 fails { std.Malformed } {
+    if addr + 2u64 > data.len {
+        fail std.Malformed { at: addr }
+    }
+    data[addr].to_u16() | (data[addr + 1u64].to_u16() << 8u16)
+}
+
+priv fn read_u32(data: [u8], addr: u64) -> u32 fails { std.Malformed } {
+    if addr + 4u64 > data.len {
+        fail std.Malformed { at: addr }
+    }
+    data[addr].to_u32()
+        | (data[addr + 1u64].to_u32() << 8u32)
+        | (data[addr + 2u64].to_u32() << 16u32)
+        | (data[addr + 3u64].to_u32() << 24u32)
+}
+
+priv fn read_i32(data: [u8], addr: u64) -> i32 fails { std.Malformed } {
+    read_u32(data, addr)?.to_i32()
+}
+
+priv fn read_u64(data: [u8], addr: u64) -> u64 fails { std.Malformed } {
+    if addr + 8u64 > data.len {
+        fail std.Malformed { at: addr }
+    }
+    let lo = read_u32(data, addr)?.to_u64()
+    let hi = read_u32(data, addr + 4u64)?.to_u64()
+    lo | (hi << 32u64)
+}
+
+priv fn read_compressed_u32(data: [u8], addr: u64) -> (u32, u64) fails { std.Malformed } {
+    let b0 = read_u8(data, addr)?
+    if b0 <= 0x7Fu8 {
+        (b0.to_u32(), addr + 1u64)
+    } else if b0 <= 0xBFu8 {
+        let b1 = read_u8(data, addr + 1u64)?
+        (((b0 & 0x7Fu8).to_u32() << 8u32) | b1.to_u32(), addr + 2u64)
+    } else {
+        let b1 = read_u8(data, addr + 1u64)?
+        let b2 = read_u8(data, addr + 2u64)?
+        let b3 = read_u8(data, addr + 3u64)?
+        (
+            ((b0 & 0x3Fu8).to_u32() << 24u32)
+                | (b1.to_u32() << 16u32)
+                | (b2.to_u32() << 8u32)
+                | b3.to_u32(),
+            addr + 4u64,
+        )
+    }
+}
+
+priv fn utf8_decode_range(data: [u8], start: u64, len: u64) -> str fails { std.Malformed } {
+    let out = "".clone()
+    let end = start + len
+    let i = start
+    while i < end {
+        let b0 = read_u8(data, i)?.to_u32()
+        i += 1u64
+        if b0 < 0x80u32 {
+            std.text.push_scalar(mut out, b0)
+        } else if b0 < 0xE0u32 {
+            if i >= end { fail std.Malformed { at: i } }
+            let b1 = read_u8(data, i)?.to_u32()
+            i += 1u64
+            let cp = ((b0 & 0x1Fu32) << 6u32) | (b1 & 0x3Fu32)
+            std.text.push_scalar(mut out, cp)
+        } else if b0 < 0xF0u32 {
+            if i + 1u64 >= end { fail std.Malformed { at: i } }
+            let b1 = read_u8(data, i)?.to_u32()
+            let b2 = read_u8(data, i + 1u64)?.to_u32()
+            i += 2u64
+            let cp = ((b0 & 0x0Fu32) << 12u32) | ((b1 & 0x3Fu32) << 6u32) | (b2 & 0x3Fu32)
+            std.text.push_scalar(mut out, cp)
+        } else {
+            if i + 2u64 >= end { fail std.Malformed { at: i } }
+            let b1 = read_u8(data, i)?.to_u32()
+            let b2 = read_u8(data, i + 1u64)?.to_u32()
+            let b3 = read_u8(data, i + 2u64)?.to_u32()
+            i += 3u64
+            let cp = ((b0 & 0x07u32) << 18u32)
+                | ((b1 & 0x3Fu32) << 12u32)
+                | ((b2 & 0x3Fu32) << 6u32)
+                | (b3 & 0x3Fu32)
+            std.text.push_scalar(mut out, cp)
+        }
+    }
+    out
+}
+
+priv fn read_string_heap(s: ILMetadataReader, idx: u32) -> str fails { std.Malformed } {
+    let data = s.data.view_of()
+    let start = s.strings_loc + idx.to_u64()
+    if start >= data.len {
+        fail std.Malformed { at: start }
+    }
+    let i = start
+    while i < data.len && data[i] != 0u8 {
+        i += 1u64
+    }
+    utf8_decode_range(data, start, i - start)?
+}
+
+priv fn read_string_heap_opt(s: ILMetadataReader, idx: u32) -> Option<str> fails { std.Malformed } {
+    if idx == 0u32 { .None } else { .Some(read_string_heap(s, idx)?) }
+}
+
+priv fn read_blob_heap(s: ILMetadataReader, idx: u32) -> Vec<u8> fails { std.Malformed } {
+    let out = Vec.new<u8>()
+    if idx == 0u32 || idx.to_u64() >= s.blobs_size {
+        return out
+    }
+    let data = s.data.view_of()
+    let start = s.blobs_loc + idx.to_u64()
+    let (len, p) = read_compressed_u32(data, start)?
+    let n = len.to_u64()
+    out.reserve(n)
+    let i = 0u64
+    while i < n {
+        out.push(read_u8(data, p + i)?)
+        i += 1u64
+    }
+    out
+}
+
+priv fn read_blob_heap_opt(s: ILMetadataReader, idx: u32) -> Option<Vec<u8>> fails { std.Malformed } {
+    if idx == 0u32 { .None } else { .Some(read_blob_heap(s, idx)?) }
+}
+
+priv fn read_idx(data: [u8], addr: u64, big: bool) -> u32 fails { std.Malformed } {
+    if big { read_u32(data, addr)? } else { read_u16(data, addr)?.to_u32() }
+}
+
+priv fn idx_size(big: bool) -> u64 {
+    if big { 4u64 } else { 2u64 }
+}
+
+priv fn read_string_idx(s: ILMetadataReader, data: [u8], addr: u64) -> u32 fails { std.Malformed } {
+    read_idx(data, addr, s.strings_big)?
+}
+
+priv fn read_blob_idx(s: ILMetadataReader, data: [u8], addr: u64) -> u32 fails { std.Malformed } {
+    read_idx(data, addr, s.blobs_big)?
+}
+
+priv fn read_coded_idx(s: ILMetadataReader, data: [u8], addr: u64, big: bool, nbits: u32) -> (u32, u32) fails { std.Malformed } {
+    let tok = read_idx(data, addr, big)?
+    let mask = (1u32 << nbits) - 1u32
+    (tok & mask, tok >> nbits)
+}
+
+// ---------------------------------------------------------------------------
+// PE and metadata header parsing
+// ---------------------------------------------------------------------------
+
+priv fn any_v2p(data: [u8], sections: Vec<ILSection>, rva: i32) -> u64 fails { std.Malformed } {
+    let v = rva.to_u64()
+    for sec in sections {
+        let va = sec.virt_addr.to_u64()
+        let vs = sec.virt_size.to_u64()
+        if v >= va && v < va + vs {
+            return (v - va) + sec.phys_loc.to_u64()
+        }
+    }
+    fail std.Malformed { at: v }
+}
+
+priv fn find_stream(
+    data: [u8],
+    md_base: u64,
+    headers_start: u64,
+    num_streams: u32,
+    name: str,
+) -> Option<(u64, u64)> fails { std.Malformed } {
+    let i = 0u32
+    let pos = headers_start
+    while i < num_streams {
+        let offset = read_i32(data, pos)?
+        let length = read_i32(data, pos + 4u64)?
+        let res = true
+        let fin = false
+        let n = 0u64
+        while !fin {
+            let c = read_u8(data, pos + 8u64 + n)?.to_u32()
+            if c == 0u32 {
+                fin = true
+            } else {
+                if n >= name.len() || c != name.byte(n).to_u32() {
+                    res = false
+                }
+            }
+            n += 1u64
+        }
+        if res {
+            return .Some((md_base + offset.to_u64(), length.to_u64()))
+        }
+        pos = md_base * 0u64 + headers_start + ((pos - headers_start + 8u64 + n + 3u64) / 4u64) * 4u64
+        i += 1u32
+    }
+    .None
+}
+
+priv fn md_stream(size: Option<(u64, u64)>) -> (u64, u64) {
+    match size {
+        .Some(x) => x,
+        .None => (0u64, 0u64)
+    }
+}
+
+priv fn coded_big(rows: Vec<u32>, nbits: u32, tabs: [u32]) -> bool {
+    let limit = 0x10000u32 >> nbits
+    for tab in tabs {
+        if rows[tab.to_u64()] >= limit {
+            return true
+        }
+    }
+    false
+}
+
+priv fn s_str_sz(s: ILMetadataReader) -> u32 { if s.strings_big { 4u32 } else { 2u32 } }
+priv fn s_guid_sz(s: ILMetadataReader) -> u32 { if s.guids_big { 4u32 } else { 2u32 } }
+priv fn s_blob_sz(s: ILMetadataReader) -> u32 { if s.blobs_big { 4u32 } else { 2u32 } }
+priv fn s_idx_sz(s: ILMetadataReader, tab: u32) -> u32 { if s.table_big[tab.to_u64()] { 4u32 } else { 2u32 } }
+priv fn s_coded_sz(big: bool) -> u32 { if big { 4u32 } else { 2u32 } }
+
+priv fn row_size_for(s: ILMetadataReader, tab: u32) -> u32 {
+    let ss = s_str_sz(s)
+    let gs = s_guid_sz(s)
+    let bs = s_blob_sz(s)
+    let rs = s_coded_sz(s.rs_big)
+    let tdor = s_coded_sz(s.tdor_big)
+    let tomd = s_coded_sz(s.tomd_big)
+    let hc = s_coded_sz(s.hc_big)
+    let hca = s_coded_sz(s.hca_big)
+    let hfm = s_coded_sz(s.hfm_big)
+    let hds = s_coded_sz(s.hds_big)
+    let mrp = s_coded_sz(s.mrp_big)
+    let hs = s_coded_sz(s.hs_big)
+    let mdor = s_coded_sz(s.mdor_big)
+    let mf = s_coded_sz(s.mf_big)
+    let imp = s_coded_sz(s.i_big)
+    let cat = s_coded_sz(s.cat_big)
+    match tab {
+        0u32 => 2u32 + ss + gs + gs + gs,
+        1u32 => rs + ss + ss,
+        2u32 => 4u32 + ss + ss + tdor + s_idx_sz(s, TAB_FIELD) + s_idx_sz(s, TAB_METHOD),
+        4u32 => 2u32 + ss + bs,
+        6u32 => 4u32 + 2u32 + 2u32 + ss + bs + s_idx_sz(s, TAB_PARAM),
+        8u32 => 2u32 + 2u32 + ss,
+        9u32 => s_idx_sz(s, TAB_TYPEDEF) + tdor,
+        10u32 => mrp + ss + bs,
+        11u32 => 2u32 + hc + bs,
+        12u32 => hca + cat + bs,
+        13u32 => hfm + bs,
+        14u32 => 2u32 + hds + bs,
+        15u32 => 2u32 + 4u32 + s_idx_sz(s, TAB_TYPEDEF),
+        16u32 => 4u32 + s_idx_sz(s, TAB_FIELD),
+        17u32 => bs,
+        18u32 => s_idx_sz(s, TAB_TYPEDEF) + s_idx_sz(s, TAB_EVENT),
+        20u32 => 2u32 + ss + tdor,
+        21u32 => s_idx_sz(s, TAB_TYPEDEF) + s_idx_sz(s, TAB_PROPERTY),
+        23u32 => 2u32 + ss + bs,
+        24u32 => 2u32 + s_idx_sz(s, TAB_METHOD) + hs,
+        25u32 => s_idx_sz(s, TAB_TYPEDEF) + mdor + mdor,
+        26u32 => ss,
+        27u32 => bs,
+        28u32 => 2u32 + mf + ss + s_idx_sz(s, TAB_MODULEREF),
+        29u32 => 4u32 + s_idx_sz(s, TAB_FIELD),
+        32u32 => 4u32 + 2u32 + 2u32 + 2u32 + 2u32 + 4u32 + bs + ss + ss,
+        35u32 => 2u32 + 2u32 + 2u32 + 2u32 + 4u32 + bs + ss + ss + bs,
+        38u32 => 4u32 + ss + bs,
+        39u32 => 4u32 + 4u32 + ss + ss + imp,
+        40u32 => 4u32 + 4u32 + ss + imp,
+        41u32 => s_idx_sz(s, TAB_TYPEDEF) + s_idx_sz(s, TAB_TYPEDEF),
+        42u32 => 2u32 + 2u32 + tomd + ss,
+        43u32 => mdor + bs,
+        44u32 => s_idx_sz(s, TAB_GENERICPARAM) + tdor,
+        _ => 0u32
+    }
+}
+
+priv fn row_addr(s: ILMetadataReader, tab: u32, idx: u32) -> u64 {
+    s.table_locs[tab.to_u64()] + (idx.to_u64() - 1u64) * s.row_sizes[tab.to_u64()].to_u64()
+}
+
+priv fn row_count(s: ILMetadataReader, tab: u32) -> u32 {
+    s.row_counts[tab.to_u64()]
+}
+
+priv fn make_reader(move bytes: Vec<u8>, file_name: str) -> ILMetadataReader fails { std.Malformed } {
+    let data = bytes.view_of()
+    if data.len < 0x40u64 {
+        fail std.Malformed { at: 0u64 }
+    }
+    let pe_sig_phys = read_i32(data, 0x3cu64)?.to_u64()
+    if read_i32(data, pe_sig_phys)?.to_u32() != 0x4550u32 {
+        fail std.Malformed { at: pe_sig_phys }
+    }
+    let pe_fh = pe_sig_phys + 4u64
+    let pe_oh = pe_fh + 20u64
+    let machine = read_u16(data, pe_fh)?.to_u32()
+    let num_sections = read_u16(data, pe_fh + 2u64)?.to_u32()
+    let header_size = read_u16(data, pe_fh + 16u64)?.to_u32()
+    if header_size != 0xe0u32 && header_size != 0xf0u32 {
+        fail std.Malformed { at: pe_fh + 16u64 }
+    }
+    let x64adjust = header_size.to_i32() - 0xe0i32
+    let only64 = header_size == 0xf0u32
+    let platform: Option<ILPlatform> = match machine {
+        0x8664u32 => .Some(ILPlatform.AMD64),
+        0xaa64u32 => .Some(ILPlatform.ARM64),
+        0x200u32 => .Some(ILPlatform.IA64),
+        0x1c0u32 => .Some(ILPlatform.ARM),
+        _ => .Some(ILPlatform.X86)
+    }
+    let pe_flags = read_u16(data, pe_fh + 18u64)?.to_u32()
+    let is_dll = (pe_flags & 0x2000u32) != 0u32
+    let section_headers_start = pe_oh + header_size.to_u64()
+    let data_segment_addr = read_i32(data, pe_oh + 24u64)?
+    let image_base = if only64 { data_segment_addr } else { read_i32(data, pe_oh + 28u64)? }
+    let align_virt = read_i32(data, pe_oh + 32u64)?
+    let align_phys = read_i32(data, pe_oh + 36u64)?
+    let subsys_major = read_u16(data, pe_oh + 48u64)?.to_i32()
+    let subsys_minor = read_u16(data, pe_oh + 50u64)?.to_i32()
+    let subsys = read_u16(data, pe_oh + 68u64)?.to_i32()
+    let dll_chars = read_u16(data, pe_oh + 70u64)?.to_u32()
+    let use_high_entropy_va = (dll_chars & 0x20u32) == 0x20u32
+    let native_resources_addr = read_i32(data, pe_oh + 112u64 + x64adjust.to_u64())?
+    let native_resources_size = read_i32(data, pe_oh + 116u64 + x64adjust.to_u64())?
+    let cli_header_addr = read_i32(data, pe_oh + 208u64 + x64adjust.to_u64())?
+    let sections = Vec.with_capacity<ILSection>(num_sections.to_u64())
+    let si = 0u32
+    while si < num_sections {
+        let pos = section_headers_start + si.to_u64() * 0x28u64
+        sections.push(ILSection {
+            virt_size: read_i32(data, pos + 8u64)?
+            virt_addr: read_i32(data, pos + 12u64)?
+            phys_size: read_i32(data, pos + 16u64)?
+            phys_loc: read_i32(data, pos + 20u64)?
+        })
+        si += 1u32
+    }
+    let cli_phys = any_v2p(data, sections, cli_header_addr)?
+    let metadata_addr = read_i32(data, cli_phys + 8u64)?
+    let cli_flags = read_i32(data, cli_phys + 16u64)?
+    let il_only = (cli_flags & 0x01i32) != 0i32
+    let only32 = (cli_flags & 0x02i32) != 0i32
+    let is32bitpreferred = (cli_flags & 0x00020003i32) != 0i32
+    let entry_point_token = read_u32(data, cli_phys + 20u64)?
+    let resources_addr = read_i32(data, cli_phys + 24u64)?
+    let md_base = any_v2p(data, sections, metadata_addr)?
+    if read_u16(data, md_base)?.to_u32() != 0x5342u32 || read_u16(data, md_base + 2u64)?.to_u32() != 0x424au32 {
+        fail std.Malformed { at: md_base }
+    }
+    let version_len = read_i32(data, md_base + 12u64)?.to_u64()
+    let vbuf = Vec.with_capacity<u8>(version_len)
+    let vi = 0u64
+    while vi < version_len {
+        let bb = read_u8(data, md_base + 16u64 + vi)?
+        if bb != 0u8 { vbuf.push(bb) }
+        vi += 1u64
+    }
+    let metadata_version = utf8_decode_range(vbuf.view_of(), 0u64, vbuf.len())?
+    let x = il_align4(16u64 + version_len)
+    let num_streams = read_u16(data, md_base + x + 2u64)?.to_u32()
+    let headers_start = md_base + x + 4u64
+    let tables_stream: Option<(u64, u64)> = match find_stream(data, md_base, headers_start, num_streams, "#~")? {
+        .Some(v) => .Some(v),
+        .None => find_stream(data, md_base, headers_start, num_streams, "#-")?
+    }
+    let tables_loc = match tables_stream {
+        .Some(v) => {
+            let (loc, _len) = v
+            loc
+        }
+        .None => {
+            let off = read_i32(data, headers_start)?.to_u64()
+            md_base + off
+        }
+    }
+    let (strings_loc, _ssz) = md_stream(find_stream(data, md_base, headers_start, num_streams, "#Strings")?)
+    let (guids_loc, _gsz) = md_stream(find_stream(data, md_base, headers_start, num_streams, "#GUID")?)
+    let (blobs_loc, blobs_size) = md_stream(find_stream(data, md_base, headers_start, num_streams, "#Blob")?)
+    let (userstrings_loc, _usz) = md_stream(find_stream(data, md_base, headers_start, num_streams, "#US")?)
+    let heap_sizes = read_u8(data, tables_loc + 6u64)?.to_u32()
+    let valid = read_u64(data, tables_loc + 8u64)?
+    let sorted = read_u64(data, tables_loc + 16u64)?
+    let row_counts = Vec.new<u32>()
+    let ci = 0u32
+    while ci < 64u32 { row_counts.push(0u32); ci += 1u32 }
+    let counts_pos = tables_loc + 24u64
+    let ti = 0u32
+    while ti < 64u32 {
+        if (valid & (1u64 << ti.to_u64())) != 0u64 {
+            row_counts[ti.to_u64()] = read_i32(data, counts_pos)?.to_u32()
+            counts_pos += 4u64
+        }
+        ti += 1u32
+    }
+    let table_start = counts_pos
+    let strings_big = (heap_sizes & 1u32) != 0u32
+    let guids_big = (heap_sizes & 2u32) != 0u32
+    let blobs_big = (heap_sizes & 4u32) != 0u32
+    let table_big = Vec.new<bool>()
+    let bi = 0u32
+    while bi < 64u32 {
+        table_big.push(row_counts[bi.to_u64()] >= 0x10000u32)
+        bi += 1u32
+    }
+    let rs_big = coded_big(row_counts.clone(), 2u32, [TAB_MODULE, TAB_MODULEREF, TAB_ASSEMBLYREF, TAB_TYPEREF])
+    let tdor_big = coded_big(row_counts.clone(), 2u32, [TAB_TYPEDEF, TAB_TYPEREF, TAB_TYPESPEC])
+    let tomd_big = coded_big(row_counts.clone(), 1u32, [TAB_TYPEDEF, TAB_METHOD])
+    let hc_big = coded_big(row_counts.clone(), 2u32, [TAB_FIELD, TAB_PARAM, TAB_PROPERTY])
+    let hca_big = coded_big(row_counts.clone(), 5u32, [
+        TAB_METHOD, TAB_FIELD, TAB_TYPEREF, TAB_TYPEDEF, TAB_PARAM, TAB_INTERFACEIMPL,
+        TAB_MEMBERREF, TAB_MODULE, TAB_DECLSECURITY, TAB_PROPERTY, TAB_EVENT, TAB_STANDALONESIG,
+        TAB_MODULEREF, TAB_TYPESPEC, TAB_ASSEMBLY, TAB_ASSEMBLYREF, TAB_FILE, TAB_EXPORTEDTYPE,
+        TAB_MANIFESTRESOURCE, TAB_GENERICPARAM, TAB_GENERICPARAMCONSTRAINT, TAB_METHODSPEC,
+    ])
+    let hfm_big = coded_big(row_counts.clone(), 1u32, [TAB_FIELD, TAB_PARAM])
+    let hds_big = coded_big(row_counts.clone(), 2u32, [TAB_TYPEDEF, TAB_METHOD, TAB_ASSEMBLY])
+    let mrp_big = coded_big(row_counts.clone(), 3u32, [TAB_TYPEDEF, TAB_TYPEREF, TAB_MODULEREF, TAB_METHOD, TAB_TYPESPEC])
+    let hs_big = coded_big(row_counts.clone(), 1u32, [TAB_EVENT, TAB_PROPERTY])
+    let mdor_big = coded_big(row_counts.clone(), 1u32, [TAB_METHOD, TAB_MEMBERREF])
+    let mf_big = coded_big(row_counts.clone(), 1u32, [TAB_FIELD, TAB_METHOD])
+    let i_big = coded_big(row_counts.clone(), 2u32, [TAB_FILE, TAB_ASSEMBLYREF, TAB_EXPORTEDTYPE])
+    let cat_big = coded_big(row_counts.clone(), 3u32, [TAB_METHOD, TAB_MEMBERREF])
+
+    // Type placeholder for row-size computation; fill the remaining fields below.
+    let cc = ILCallingConv.static()
+    let empty_layout = ILTypeDefLayout.Auto
+    let s = ILMetadataReader {
+        data: move bytes
+        file_name: file_name.clone()
+        metadata_version
+        strings_loc
+        blobs_loc
+        blobs_size
+        guids_loc
+        userstrings_loc
+        table_locs: Vec.new<u64>()
+        row_counts
+        row_sizes: Vec.new<u32>()
+        strings_big
+        guids_big
+        blobs_big
+        rs_big
+        tdor_big
+        tomd_big
+        hc_big
+        hca_big
+        hfm_big
+        hds_big
+        mrp_big
+        hs_big
+        mdor_big
+        mf_big
+        i_big
+        cat_big
+        table_big
+        subsystem_flags: subsys
+        subsystem_version: (subsys_major, subsys_minor)
+        use_high_entropy_va
+        is_dll
+        is_il_only: il_only
+        platform
+        stack_reserve_size: .None
+        is32_bit: only32
+        is32_bit_preferred: is32bitpreferred
+        is64_bit: only64
+        virtual_alignment: align_virt
+        physical_alignment: align_phys
+        image_base
+        entry_point_token
+        resources_addr
+        native_resources_addr
+        native_resources_size
+        sections
+        nested_parent: Vec.new<u32>()
+        nested_keys: Vec.new<u64>()
+        interface_impl_keys: Vec.new<u64>()
+        generic_param_keys: Vec.new<u64>()
+        generic_param_constraint_keys: Vec.new<u64>()
+        method_impl_keys: Vec.new<u64>()
+        event_map_keys: Vec.new<u64>()
+        property_map_keys: Vec.new<u64>()
+        custom_attr_keys: Vec.new<u64>()
+        constant_keys: Vec.new<u64>()
+        field_marshal_keys: Vec.new<u64>()
+        decl_security_keys: Vec.new<u64>()
+        method_semantics_keys: Vec.new<u64>()
+        field_layout_keys: Vec.new<u64>()
+        class_layout_keys: Vec.new<u64>()
+        impl_map_keys: Vec.new<u64>()
+        pe_fh
+        pe_oh
+        cli_phys
+        section_headers_start
+        num_sections
+    }
+    let sizes = Vec.new<u32>()
+    let tj = 0u32
+    while tj < 64u32 {
+        sizes.push(row_size_for(s, tj))
+        tj += 1u32
+    }
+    s.row_sizes = sizes
+    let locs = Vec.new<u64>()
+    let prev = table_start
+    let tk = 0u32
+    while tk < 64u32 {
+        locs.push(prev)
+        prev = prev + s.row_counts[tk.to_u64()].to_u64() * s.row_sizes[tk.to_u64()].to_u64()
+        tk += 1u32
+    }
+    s.table_locs = locs
+    s
+}
+
+// ---------------------------------------------------------------------------
+// Index tables / key lookup
+// ---------------------------------------------------------------------------
+
+priv fn push_key(mut v: Vec<u64>, key: u32, row: u32) {
+    v.push((key.to_u64() << 32u64) | row.to_u64())
+}
+
+priv fn lookup_key(keys: Vec<u64>, key: u32) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    let base = key.to_u64() << 32u64
+    let limit = base + 0x1_0000_0000u64
+    let n = keys.len()
+    let lo = 0u64
+    let hi = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if keys[mid] < base { lo = mid + 1u64 } else { hi = mid }
+    }
+    let i = lo
+    while i < n && keys[i] < limit {
+        out.push((keys[i] & 0xffff_ffffu64).to_u32())
+        i += 1u64
+    }
+    out
+}
+
+priv fn pair_key(idx: u32, tag: u32) -> u32 {
+    (idx << 8u32) | tag
+}
+
+priv fn build_maps(mut s: ILMetadataReader, data: [u8]) -> () fails { std.Malformed } {
+    let td_count = row_count(s, TAB_TYPEDEF).to_u64()
+    let parent = Vec.with_capacity<u32>(td_count + 1u64)
+    let pi = 0u64
+    while pi <= td_count { parent.push(0u32); pi += 1u64 }
+
+    let tdsz = idx_size(s.table_big[TAB_TYPEDEF.to_u64()])
+    let fsz = idx_size(s.table_big[TAB_FIELD.to_u64()])
+    let msz = idx_size(s.table_big[TAB_METHOD.to_u64()])
+    let psz = idx_size(s.table_big[TAB_PARAM.to_u64()])
+    let evsz = idx_size(s.table_big[TAB_EVENT.to_u64()])
+    let prsz = idx_size(s.table_big[TAB_PROPERTY.to_u64()])
+    let mrsz = idx_size(s.table_big[TAB_MODULEREF.to_u64()])
+    let gpsz = idx_size(s.table_big[TAB_GENERICPARAM.to_u64()])
+    let tomd_sz = idx_size(s.tomd_big)
+    let hc_sz = idx_size(s.hc_big)
+    let hca_sz = idx_size(s.hca_big)
+    let hfm_sz = idx_size(s.hfm_big)
+    let hds_sz = idx_size(s.hds_big)
+    let hs_sz = idx_size(s.hs_big)
+    let cat_sz = idx_size(s.cat_big)
+    let imp_sz = idx_size(s.i_big)
+    let mf_sz = idx_size(s.mf_big)
+
+    let n_nested = row_count(s, TAB_NESTED)
+    let i = 1u32
+    while i <= n_nested {
+        let addr = row_addr(s, TAB_NESTED, i)
+        let nested_idx = read_idx(data, addr, s.table_big[TAB_TYPEDEF.to_u64()])?
+        let encl_idx = read_idx(data, addr + tdsz, s.table_big[TAB_TYPEDEF.to_u64()])?
+        if nested_idx.to_u64() < parent.len() {
+            parent[nested_idx.to_u64()] = encl_idx
+        }
+        push_key(mut s.nested_keys, encl_idx, i)
+        i += 1u32
+    }
+    s.nested_parent = parent
+
+    let n_if = row_count(s, TAB_INTERFACEIMPL)
+    let i2 = 1u32
+    while i2 <= n_if {
+        let addr = row_addr(s, TAB_INTERFACEIMPL, i2)
+        let class_idx = read_idx(data, addr, s.table_big[TAB_TYPEDEF.to_u64()])?
+        push_key(mut s.interface_impl_keys, class_idx, i2)
+        i2 += 1u32
+    }
+
+    let n_gp = row_count(s, TAB_GENERICPARAM)
+    let i3 = 1u32
+    while i3 <= n_gp {
+        let addr = row_addr(s, TAB_GENERICPARAM, i3)
+        let (owner_tag, owner_idx) = read_coded_idx(s, data, addr + 4u64, s.tomd_big, 1u32)?
+        push_key(mut s.generic_param_keys, pair_key(owner_idx, owner_tag), i3)
+        i3 += 1u32
+    }
+
+    let n_gpc = row_count(s, TAB_GENERICPARAMCONSTRAINT)
+    let i4 = 1u32
+    while i4 <= n_gpc {
+        let addr = row_addr(s, TAB_GENERICPARAMCONSTRAINT, i4)
+        let pid = read_idx(data, addr, s.table_big[TAB_GENERICPARAM.to_u64()])?
+        push_key(mut s.generic_param_constraint_keys, pid, i4)
+        i4 += 1u32
+    }
+
+    let n_mi = row_count(s, TAB_METHODIMPL)
+    let i5 = 1u32
+    while i5 <= n_mi {
+        let addr = row_addr(s, TAB_METHODIMPL, i5)
+        let tidx = read_idx(data, addr, s.table_big[TAB_TYPEDEF.to_u64()])?
+        push_key(mut s.method_impl_keys, tidx, i5)
+        i5 += 1u32
+    }
+
+    let n_em = row_count(s, TAB_EVENTMAP)
+    let i6 = 1u32
+    while i6 <= n_em {
+        let addr = row_addr(s, TAB_EVENTMAP, i6)
+        let tidx = read_idx(data, addr, s.table_big[TAB_TYPEDEF.to_u64()])?
+        push_key(mut s.event_map_keys, tidx, i6)
+        i6 += 1u32
+    }
+    let n_pm = row_count(s, TAB_PROPERTYMAP)
+    let i7 = 1u32
+    while i7 <= n_pm {
+        let addr = row_addr(s, TAB_PROPERTYMAP, i7)
+        let tidx = read_idx(data, addr, s.table_big[TAB_TYPEDEF.to_u64()])?
+        push_key(mut s.property_map_keys, tidx, i7)
+        i7 += 1u32
+    }
+
+    let n_ca = row_count(s, TAB_CUSTOMATTRIBUTE)
+    let i8 = 1u32
+    while i8 <= n_ca {
+        let addr = row_addr(s, TAB_CUSTOMATTRIBUTE, i8)
+        let (tag, idx) = read_coded_idx(s, data, addr, s.hca_big, 5u32)?
+        push_key(mut s.custom_attr_keys, pair_key(idx, tag), i8)
+        i8 += 1u32
+    }
+    let n_co = row_count(s, TAB_CONSTANT)
+    let i9 = 1u32
+    while i9 <= n_co {
+        let addr = row_addr(s, TAB_CONSTANT, i9)
+        let (tag, idx) = read_coded_idx(s, data, addr + 2u64, s.hc_big, 2u32)?
+        push_key(mut s.constant_keys, pair_key(idx, tag), i9)
+        i9 += 1u32
+    }
+    let n_fm = row_count(s, TAB_FIELDMARSHAL)
+    let i10 = 1u32
+    while i10 <= n_fm {
+        let addr = row_addr(s, TAB_FIELDMARSHAL, i10)
+        let (tag, idx) = read_coded_idx(s, data, addr, s.hfm_big, 1u32)?
+        push_key(mut s.field_marshal_keys, pair_key(idx, tag), i10)
+        i10 += 1u32
+    }
+    let n_ds = row_count(s, TAB_DECLSECURITY)
+    let i11 = 1u32
+    while i11 <= n_ds {
+        let addr = row_addr(s, TAB_DECLSECURITY, i11)
+        let (tag, idx) = read_coded_idx(s, data, addr + 2u64, s.hds_big, 2u32)?
+        push_key(mut s.decl_security_keys, pair_key(idx, tag), i11)
+        i11 += 1u32
+    }
+    let n_ms = row_count(s, TAB_METHODSEMANTICS)
+    let i12 = 1u32
+    while i12 <= n_ms {
+        let addr = row_addr(s, TAB_METHODSEMANTICS, i12)
+        let (tag, idx) = read_coded_idx(s, data, addr + 2u64 + msz, s.hs_big, 1u32)?
+        push_key(mut s.method_semantics_keys, pair_key(idx, tag), i12)
+        i12 += 1u32
+    }
+    let n_fl = row_count(s, TAB_FIELDLAYOUT)
+    let i13 = 1u32
+    while i13 <= n_fl {
+        let addr = row_addr(s, TAB_FIELDLAYOUT, i13)
+        let fidx = read_idx(data, addr + 4u64, s.table_big[TAB_FIELD.to_u64()])?
+        push_key(mut s.field_layout_keys, fidx, i13)
+        i13 += 1u32
+    }
+    let n_cl = row_count(s, TAB_CLASSLAYOUT)
+    let i14 = 1u32
+    while i14 <= n_cl {
+        let addr = row_addr(s, TAB_CLASSLAYOUT, i14)
+        let tidx = read_idx(data, addr + 6u64, s.table_big[TAB_TYPEDEF.to_u64()])?
+        push_key(mut s.class_layout_keys, tidx, i14)
+        i14 += 1u32
+    }
+    let n_im = row_count(s, TAB_IMPLMAP)
+    let i15 = 1u32
+    while i15 <= n_im {
+        let addr = row_addr(s, TAB_IMPLMAP, i15)
+        let (tag, idx) = read_coded_idx(s, data, addr + 2u64, s.mf_big, 1u32)?
+        push_key(mut s.impl_map_keys, pair_key(idx, tag), i15)
+        i15 += 1u32
+    }
+    std.Vec.sort(mut s.nested_keys)
+    std.Vec.sort(mut s.interface_impl_keys)
+    std.Vec.sort(mut s.generic_param_keys)
+    std.Vec.sort(mut s.generic_param_constraint_keys)
+    std.Vec.sort(mut s.method_impl_keys)
+    std.Vec.sort(mut s.event_map_keys)
+    std.Vec.sort(mut s.property_map_keys)
+    std.Vec.sort(mut s.custom_attr_keys)
+    std.Vec.sort(mut s.constant_keys)
+    std.Vec.sort(mut s.field_marshal_keys)
+    std.Vec.sort(mut s.decl_security_keys)
+    std.Vec.sort(mut s.method_semantics_keys)
+    std.Vec.sort(mut s.field_layout_keys)
+    std.Vec.sort(mut s.class_layout_keys)
+    std.Vec.sort(mut s.impl_map_keys)
+    ()
+}
+
+// ---------------------------------------------------------------------------
+// Type-name / signature resolution
+// ---------------------------------------------------------------------------
+
+priv fn read_type_name(s: ILMetadataReader, name_idx: u32, ns_idx: u32) -> str fails { std.Malformed } {
+    let name = read_string_heap(s, name_idx)?
+    let ns = read_string_heap_opt(s, ns_idx)?
+    match ns {
+        .None => name,
+        .Some(n) => {
+            let out = n
+            out.push(".")
+            out.push(name)
+            out
+        }
+    }
+}
+
+priv fn prim_ref(name: str) -> ILTypeRef {
+    ILTypeRef { scope: .PrimaryAssembly, enclosing: Vec.new<str>(), name: name.clone() }
+}
+
+priv fn prim_type(name: str, boxed: bool) -> ILType {
+    let spec = ILTypeSpec {
+        type_ref: prim_ref(name)
+        generic_args: Vec.new<ILType>()
+    }
+    if boxed { ILType.Boxed { spec } } else { ILType.Value { spec } }
+}
+
+priv fn type_def_row_offsets(s: ILMetadataReader) -> (u64, u64, u64, u64, u64, u64) {
+    let ssz = s_str_sz(s).to_u64()
+    let tdor = s_coded_sz(s.tdor_big).to_u64()
+    let fsz = idx_size(s.table_big[TAB_FIELD.to_u64()])
+    let msz = idx_size(s.table_big[TAB_METHOD.to_u64()])
+    // flags(4), name(str), ns(str), extends(tdor), fieldList, methodList
+    let o_name = 4u64
+    let o_ns = o_name + ssz
+    let o_ext = o_ns + ssz
+    let o_fields = o_ext + tdor
+    let o_methods = o_fields + fsz
+    (o_name, o_ns, o_ext, o_fields, o_methods, 0u64)
+}
+
+priv fn read_type_def_row(s: ILMetadataReader, data: [u8], idx: u32) -> (u32, u32, u32, u32, u32, u32, u32) fails { std.Malformed } {
+    let addr = row_addr(s, TAB_TYPEDEF, idx)
+    let (o_name, o_ns, o_ext, o_fields, o_methods, _) = type_def_row_offsets(s)
+    let flags = read_u32(data, addr)?
+    let name_idx = read_string_idx(s, data, addr + o_name)?
+    let ns_idx = read_string_idx(s, data, addr + o_ns)?
+    let (ext_tag, ext_idx) = read_coded_idx(s, data, addr + o_ext, s.tdor_big, 2u32)?
+    let fields_idx = read_idx(data, addr + o_fields, s.table_big[TAB_FIELD.to_u64()])?
+    let methods_idx = read_idx(data, addr + o_methods, s.table_big[TAB_METHOD.to_u64()])?
+    (flags, name_idx, ns_idx, ext_tag, ext_idx, fields_idx, methods_idx)
+}
+
+priv fn type_def_name(s: ILMetadataReader, idx: u32) -> str fails { std.Malformed } {
+    let data = s.data.view_of()
+    let (_, name_idx, ns_idx, _, _, _, _) = read_type_def_row(s, data, idx)?
+    read_type_name(s, name_idx, ns_idx)?
+}
+
+priv fn type_def_as_type_ref(s: ILMetadataReader, idx: u32) -> ILTypeRef fails { std.Malformed } {
+    let enclosing = Vec.new<str>()
+    let par = s.nested_parent[idx.to_u64()]
+    if par != 0u32 {
+        let pt = type_def_as_type_ref(s, par)?
+        for e in move pt.enclosing { enclosing.push(e) }
+        enclosing.push(pt.name)
+    }
+    let nm = type_def_name(s, idx)?
+    ILTypeRef { scope: .Local, enclosing, name: nm }
+}
+
+priv fn type_ref_row(s: ILMetadataReader, data: [u8], idx: u32) -> (u32, u32, u32, u32) fails { std.Malformed } {
+    let addr = row_addr(s, TAB_TYPEREF, idx)
+    let rssz = idx_size(s.rs_big)
+    let ssz = s_str_sz(s).to_u64()
+    let (tag, scope_idx) = read_coded_idx(s, data, addr, s.rs_big, 2u32)?
+    let name_idx = read_string_idx(s, data, addr + rssz)?
+    let ns_idx = read_string_idx(s, data, addr + rssz + ssz)?
+    (tag, scope_idx, name_idx, ns_idx)
+}
+
+priv fn read_module_ref(s: ILMetadataReader, idx: u32) -> ILModuleRef fails { std.Malformed } {
+    let data = s.data.view_of()
+    let addr = row_addr(s, TAB_MODULEREF, idx)
+    let name_idx = read_string_idx(s, data, addr)?
+    ILModuleRef { name: read_string_heap(s, name_idx)?, has_metadata: true, hash: .None }
+}
+
+priv fn read_file_ref(s: ILMetadataReader, idx: u32) -> ILModuleRef fails { std.Malformed } {
+    let data = s.data.view_of()
+    let addr = row_addr(s, TAB_FILE, idx)
+    let flags = read_u32(data, addr)?
+    let ssz = s_str_sz(s).to_u64()
+    let name_idx = read_string_idx(s, data, addr + 4u64)?
+    let hash_idx = read_blob_idx(s, data, addr + 4u64 + ssz)?
+    ILModuleRef {
+        name: read_string_heap(s, name_idx)?
+        has_metadata: (flags & 1u32) == 0u32
+        hash: read_blob_heap_opt(s, hash_idx)?
+    }
+}
+
+priv fn read_assembly_ref(s: ILMetadataReader, idx: u32) -> ILAssemblyRef fails { std.Malformed } {
+    let data = s.data.view_of()
+    let addr = row_addr(s, TAB_ASSEMBLYREF, idx)
+    let v1 = read_u16(data, addr)?
+    let v2 = read_u16(data, addr + 2u64)?
+    let v3 = read_u16(data, addr + 4u64)?
+    let v4 = read_u16(data, addr + 6u64)?
+    let flags = read_u32(data, addr + 8u64)?
+    let bsz = s_blob_sz(s).to_u64()
+    let ssz = s_str_sz(s).to_u64()
+    let pk_idx = read_blob_idx(s, data, addr + 12u64)?
+    let name_idx = read_string_idx(s, data, addr + 12u64 + bsz)?
+    let locale_idx = read_string_idx(s, data, addr + 12u64 + bsz + ssz)?
+    let hash_idx = read_blob_idx(s, data, addr + 12u64 + bsz + ssz + ssz)?
+    let nm = read_string_heap(s, name_idx)?
+    let pk: Option<PublicKey> = match read_blob_heap_opt(s, pk_idx)? {
+        .None => .None,
+        .Some(blob) => {
+            if (flags & 1u32) != 0u32 {
+                .Some(PublicKey.Key { bytes: blob })
+            } else {
+                .Some(PublicKey.Token { bytes: blob })
+            }
+        }
+    }
+    ILAssemblyRef {
+        name: nm
+        hash: read_blob_heap_opt(s, hash_idx)?
+        public_key: pk
+        retargetable: (flags & 0x0100u32) != 0u32
+        version: .Some(ILVersionInfo { major: v1, minor: v2, build: v3, revision: v4 })
+        locale: read_string_heap_opt(s, locale_idx)?
+    }
+}
+
+priv fn read_type_ref(s: ILMetadataReader, idx: u32) -> ILTypeRef fails { std.Malformed } {
+    let data = s.data.view_of()
+    let (tag, scope_idx, name_idx, ns_idx) = type_ref_row(s, data, idx)?
+    let enclosing = Vec.new<str>()
+    let scope: ILScopeRef = match tag {
+        0u32 => .Local,
+        1u32 => .Module { module_ref: read_module_ref(s, scope_idx)? },
+        2u32 => .Assembly { assembly_ref: read_assembly_ref(s, scope_idx)? },
+        3u32 => {
+            let tref = read_type_ref(s, scope_idx)?
+            for e in move tref.enclosing { enclosing.push(e) }
+            enclosing.push(tref.name)
+            tref.scope
+        }
+        _ => fail std.Malformed { at: idx.to_u64() }
+    }
+    ILTypeRef {
+        scope
+        enclosing
+        name: read_type_name(s, name_idx, ns_idx)?
+    }
+}
+
+priv fn type_spec_blob_idx(s: ILMetadataReader, idx: u32) -> u32 fails { std.Malformed } {
+    let data = s.data.view_of()
+    read_blob_idx(s, data, row_addr(s, TAB_TYPESPEC, idx))?
+}
+
+priv fn il_type_generic_args(x: ILType) -> Vec<ILType> {
+    match x {
+        ILType.Value { spec } => spec.generic_args.clone(),
+        ILType.Boxed { spec } => spec.generic_args.clone(),
+        _ => Vec.new<ILType>()
+    }
+}
+
+priv fn il_type_type_ref(x: ILType) -> ILTypeRef {
+    match x {
+        ILType.Value { spec } => spec.type_ref.clone(),
+        ILType.Boxed { spec } => spec.type_ref.clone(),
+        _ => { assert false; prim_ref("System.Object") }
+    }
+}
+
+priv fn read_type_def_as_type(s: ILMetadataReader, boxity_value: bool, move ginst: Vec<ILType>, idx: u32) -> ILType fails { std.Malformed } {
+    let tref = type_def_as_type_ref(s, idx)?
+    let spec = ILTypeSpec { type_ref: tref, generic_args: ginst }
+    if boxity_value { ILType.Value { spec } } else { ILType.Boxed { spec } }
+}
+
+priv fn read_type_ref_as_type(s: ILMetadataReader, boxity_value: bool, move ginst: Vec<ILType>, idx: u32) -> ILType fails { std.Malformed } {
+    let tref = read_type_ref(s, idx)?
+    let spec = ILTypeSpec { type_ref: tref, generic_args: ginst }
+    if boxity_value { ILType.Value { spec } } else { ILType.Boxed { spec } }
+}
+
+priv fn read_type_def_or_ref_as_type_ref(s: ILMetadataReader, tag: u32, idx: u32) -> ILTypeRef fails { std.Malformed } {
+    match tag {
+        TDOR_TYPEDEF => type_def_as_type_ref(s, idx)?,
+        TDOR_TYPEREF => read_type_ref(s, idx)?,
+        TDOR_TYPESPEC => { assert false; prim_ref("System.Object") },
+        _ => fail std.Malformed { at: idx.to_u64() }
+    }
+}
+
+priv fn sig_read_byte(bytes: [u8], ptr: u64) -> (u8, u64) fails { std.Malformed } {
+    (read_u8(bytes, ptr)?, ptr + 1u64)
+}
+
+priv fn sig_read_compressed(bytes: [u8], ptr: u64) -> (u32, u64) fails { std.Malformed } {
+    read_compressed_u32(bytes, ptr)?
+}
+
+priv fn read_type_def_or_ref(
+    s: ILMetadataReader,
+    num_typars: u64,
+    boxity_value: bool,
+    move ginst: Vec<ILType>,
+    tag: u32,
+    idx: u32,
+) -> ILType fails { std.Malformed } {
+    match tag {
+        TDOR_TYPEDEF => read_type_def_as_type(s, boxity_value, move ginst, idx)?
+        TDOR_TYPEREF => read_type_ref_as_type(s, boxity_value, move ginst, idx)?
+        TDOR_TYPESPEC => {
+            let blob_idx = type_spec_blob_idx(s, idx)?
+            read_type_sig_blob(s, num_typars, blob_idx)?
+        }
+        _ => fail std.Malformed { at: idx.to_u64() }
+    }
+}
+
+priv fn sig_read_tdor_token(bytes: [u8], ptr: u64) -> (u32, u32, u64) fails { std.Malformed } {
+    let (n, p) = sig_read_compressed(bytes, ptr)?
+    if (n & 1u32) == 0u32 {
+        (TDOR_TYPEDEF, n >> 2u32, p)
+    } else {
+        (TDOR_TYPEREF, n >> 2u32, p)
+    }
+}
+
+priv fn read_type_def_or_ref_by_compressed(s: ILMetadataReader, num_typars: u64, tag: u32, idx: u32, move ginst: Vec<ILType>) -> ILType fails { std.Malformed } {
+    match tag {
+        TDOR_TYPEDEF => read_type_def_as_type(s, false, move ginst, idx)?
+        TDOR_TYPEREF => read_type_ref_as_type(s, false, move ginst, idx)?
+        _ => fail std.Malformed { at: idx.to_u64() }
+    }
+}
+
+priv fn sig_read_type(s: ILMetadataReader, num_typars: u64, bytes: [u8], ptr: u64) -> (ILType, u64) fails { std.Malformed } {
+    let (b0, p0) = sig_read_byte(bytes, ptr)?
+    match b0 {
+        ET_OBJECT => (prim_type("System.Object", true), p0),
+        ET_STRING => (prim_type("System.String", true), p0),
+        ET_I1 => (prim_type("System.SByte", false), p0),
+        ET_I2 => (prim_type("System.Int16", false), p0),
+        ET_I4 => (prim_type("System.Int32", false), p0),
+        ET_I8 => (prim_type("System.Int64", false), p0),
+        ET_I => (prim_type("System.IntPtr", false), p0),
+        ET_U1 => (prim_type("System.Byte", false), p0),
+        ET_U2 => (prim_type("System.UInt16", false), p0),
+        ET_U4 => (prim_type("System.UInt32", false), p0),
+        ET_U8 => (prim_type("System.UInt64", false), p0),
+        ET_U => (prim_type("System.UIntPtr", false), p0),
+        ET_R4 => (prim_type("System.Single", false), p0),
+        ET_R8 => (prim_type("System.Double", false), p0),
+        ET_CHAR => (prim_type("System.Char", false), p0),
+        ET_BOOLEAN => (prim_type("System.Boolean", false), p0),
+        ET_WITH => {
+            let (box_byte, p1) = sig_read_byte(bytes, p0)?
+            let (ttag, tidx, p2) = sig_read_tdor_token(bytes, p1)?
+            let (n, p3) = sig_read_compressed(bytes, p2)?
+            let args = Vec.with_capacity<ILType>(n.to_u64())
+            let p = p3
+            let i = 0u32
+            while i < n {
+                let (ty, pn) = sig_read_type(s, num_typars, bytes, p)?
+                args.push(ty)
+                p = pn
+                i += 1u32
+            }
+            let ty = read_type_def_or_ref(s, num_typars, box_byte == ET_VALUETYPE, args, ttag, tidx)?
+            (ty, p)
+        }
+        ET_CLASS => {
+            let (ttag, tidx, p1) = sig_read_tdor_token(bytes, p0)?
+            let ty = read_type_def_or_ref(s, num_typars, false, Vec.new<ILType>(), ttag, tidx)?
+            (ty, p1)
+        }
+        ET_VALUETYPE => {
+            let (ttag, tidx, p1) = sig_read_tdor_token(bytes, p0)?
+            let ty = read_type_def_or_ref(s, num_typars, true, Vec.new<ILType>(), ttag, tidx)?
+            (ty, p1)
+        }
+        ET_VAR => {
+            let (n, p1) = sig_read_compressed(bytes, p0)?
+            (ILType.TypeVar { index: n.to_u16() }, p1)
+        }
+        ET_MVAR => {
+            let (n, p1) = sig_read_compressed(bytes, p0)?
+            (ILType.TypeVar { index: (n.to_u64() + num_typars).to_u16() }, p1)
+        }
+        ET_BYREF => {
+            let (ty, p1) = sig_read_type(s, num_typars, bytes, p0)?
+            (ILType.Byref { ty }, p1)
+        }
+        ET_PTR => {
+            let (ty, p1) = sig_read_type(s, num_typars, bytes, p0)?
+            (ILType.Ptr { ty }, p1)
+        }
+        ET_SZARRAY => {
+            let (ty, p1) = sig_read_type(s, num_typars, bytes, p0)?
+            (ILType.Array { shape: ILArrayShape.single_dimensional(), elem: ty }, p1)
+        }
+        ET_ARRAY => {
+            let (elem, p1) = sig_read_type(s, num_typars, bytes, p0)?
+            let (rank, p2) = sig_read_compressed(bytes, p1)?
+            let (num_sized, p3) = sig_read_compressed(bytes, p2)?
+            let sizes = Vec.with_capacity<u32>(num_sized.to_u64())
+            let p = p3
+            let i = 0u32
+            while i < num_sized {
+                let (v, pn) = sig_read_compressed(bytes, p)?
+                sizes.push(v)
+                p = pn
+                i += 1u32
+            }
+            let (num_lob, p4) = sig_read_compressed(bytes, p)?
+            let lobs = Vec.with_capacity<u32>(num_lob.to_u64())
+            let p5 = p4
+            let j = 0u32
+            while j < num_lob {
+                let (v, pn) = sig_read_compressed(bytes, p5)?
+                lobs.push(v)
+                p5 = pn
+                j += 1u32
+            }
+            let bounds = Vec.with_capacity<ILArrayBound>(rank.to_u64())
+            let d = 0u32
+            while d < rank {
+                let du = d.to_u64()
+                let lower: Option<i32> = if du < lobs.len() { .Some(lobs[du].to_i32()) } else { .None }
+                let size: Option<i32> = if du < sizes.len() { .Some(sizes[du].to_i32()) } else { .None }
+                bounds.push(ILArrayBound { lower, size })
+                d += 1u32
+            }
+            (ILType.Array { shape: ILArrayShape { bounds }, elem }, p5)
+        }
+        ET_VOID => (ILType.Void, p0),
+        ET_TYPEDBYREF => (prim_type("System.TypedReference", false), p0),
+        ET_CMOD_REQD | ET_CMOD_OPT => {
+            let (ttag, tidx, p1) = sig_read_tdor_token(bytes, p0)?
+            let modifier = read_type_def_or_ref_as_type_ref(s, ttag, tidx)?
+            let (ty, p2) = sig_read_type(s, num_typars, bytes, p1)?
+            (ILType.Modified { required: b0 == ET_CMOD_REQD, modifier, ty }, p2)
+        }
+        ET_FNPTR => {
+            let (cc_byte, p1) = sig_read_byte(bytes, p0)?
+            let (generic, cc) = byte_as_call_conv(cc_byte)
+            if generic { fail std.Malformed { at: p0 } }
+            let (num_params, p2) = sig_read_compressed(bytes, p1)?
+            let (ret_ty, p3) = sig_read_type(s, num_typars, bytes, p2)?
+            let arg_tys = Vec.with_capacity<ILType>(num_params.to_u64())
+            let p = p3
+            let i = 0u32
+            while i < num_params {
+                let (ty, pn) = sig_read_type(s, num_typars, bytes, p)?
+                arg_tys.push(ty)
+                p = pn
+                i += 1u32
+            }
+            let sig = ILCallingSignature { calling_conv: cc, arg_types: arg_tys, return_type: ret_ty }
+            (ILType.FunctionPointer { sig }, p)
+        }
+        _ => (ILType.Void, p0)
+    }
+}
+
+priv fn byte_as_this_conv(b: u8) -> ILThisConvention {
+    let m = b & 0x60u8
+    if m == CC_INSTANCE { .Instance } else if m == CC_INSTANCE_EXPLICIT { .InstanceExplicit } else { .Static }
+}
+
+priv fn byte_as_call_conv(b: u8) -> (bool, ILCallingConv) {
+    let m = b & 0x0Fu8
+    let arg_conv: ILArgConvention = if m == CC_FASTCALL { .FastCall }
+        else if m == CC_STDCALL { .StdCall }
+        else if m == CC_THISCALL { .ThisCall }
+        else if m == CC_CDECL { .CDecl }
+        else if m == CC_VARARG { .VarArg }
+        else { .Default }
+    let generic = (b & CC_GENERIC) != 0u8
+    (generic, ILCallingConv { this_conv: byte_as_this_conv(b), arg_conv })
+}
+
+priv struct ILMethodSig {
+    generic: bool
+    genarity: u32
+    cc: ILCallingConv
+    ret_ty: ILType
+    arg_tys: Vec<ILType>
+    varargs: Option<Vec<ILType>>
+}
+
+priv fn read_method_sig_blob(s: ILMetadataReader, num_typars: u64, blob_idx: u32) -> ILMethodSig fails { std.Malformed } {
+    let blob = read_blob_heap(s, blob_idx)?
+    let bytes = blob.view_of()
+    let (cc_byte, p0) = sig_read_byte(bytes, 0u64)?
+    let (generic, cc) = byte_as_call_conv(cc_byte)
+    let p1 = p0
+    let genarity: u32 = 0u32
+    if generic {
+        let (n, pn) = sig_read_compressed(bytes, p1)?
+        genarity = n
+        p1 = pn
+    }
+    let (num_params, p2) = sig_read_compressed(bytes, p1)?
+    let (ret_ty, p3) = sig_read_type(s, num_typars, bytes, p2)?
+    let args = Vec.with_capacity<ILType>(num_params.to_u64())
+    let varargs: Option<Vec<ILType>> = .None
+    let p = p3
+    let remaining = num_params
+    while remaining > 0u32 {
+        let (pb, pn) = sig_read_byte(bytes, p)?
+        if pb == ET_SENTINEL {
+            let va = Vec.with_capacity<ILType>(remaining.to_u64())
+            let pv = pn
+            let k = 0u32
+            while k < remaining {
+                let (ty, pk) = sig_read_type(s, num_typars, bytes, pv)?
+                va.push(ty)
+                pv = pk
+                k += 1u32
+            }
+            varargs = .Some(va)
+            break
+        } else {
+            let (ty, pt) = sig_read_type(s, num_typars, bytes, p)?
+            args.push(ty)
+            p = pt
+            remaining -= 1u32
+        }
+    }
+    ILMethodSig { generic, genarity, cc, ret_ty, arg_tys: args, varargs }
+}
+
+priv fn read_type_sig_blob(s: ILMetadataReader, num_typars: u64, blob_idx: u32) -> ILType fails { std.Malformed } {
+    let blob = read_blob_heap(s, blob_idx)?
+    let bytes = blob.view_of()
+    let (ty, _) = sig_read_type(s, num_typars, bytes, 0u64)?
+    ty
+}
+
+priv fn read_field_sig_blob(s: ILMetadataReader, num_typars: u64, blob_idx: u32) -> ILType fails { std.Malformed } {
+    let blob = read_blob_heap(s, blob_idx)?
+    let bytes = blob.view_of()
+    let (_, p0) = sig_read_byte(bytes, 0u64)?
+    let (ty, _) = sig_read_type(s, num_typars, bytes, p0)?
+    ty
+}
+
+priv fn read_property_sig_blob(s: ILMetadataReader, num_typars: u64, blob_idx: u32) -> (ILThisConvention, ILType, Vec<ILType>) fails { std.Malformed } {
+    let blob = read_blob_heap(s, blob_idx)?
+    let bytes = blob.view_of()
+    let (cc_byte, p0) = sig_read_byte(bytes, 0u64)?
+    let this_conv = byte_as_this_conv(cc_byte)
+    let (num_params, p1) = sig_read_compressed(bytes, p0)?
+    let (ret_ty, p2) = sig_read_type(s, num_typars, bytes, p1)?
+    let args = Vec.with_capacity<ILType>(num_params.to_u64())
+    let p = p2
+    let i = 0u32
+    while i < num_params {
+        let (ty, pn) = sig_read_type(s, num_typars, bytes, p)?
+        args.push(ty)
+        p = pn
+        i += 1u32
+    }
+    (this_conv, ret_ty, args)
+}
+
+priv fn read_method_spec_inst(s: ILMetadataReader, num_typars: u64, blob_idx: u32) -> Vec<ILType> fails { std.Malformed } {
+    let blob = read_blob_heap(s, blob_idx)?
+    let bytes = blob.view_of()
+    let (cc_byte, p0) = sig_read_byte(bytes, 0u64)?
+    let (n, p1) = sig_read_compressed(bytes, p0)?
+    let out = Vec.with_capacity<ILType>(n.to_u64())
+    let p = p1
+    let i = 0u32
+    while i < n {
+        let (ty, pn) = sig_read_type(s, num_typars, bytes, p)?
+        out.push(ty)
+        p = pn
+        i += 1u32
+    }
+    let _ = cc_byte
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Method data / MemberRef / MethodSpec
+// ---------------------------------------------------------------------------
+
+priv struct ILMethodData {
+    encl_ty: ILType
+    cc: ILCallingConv
+    name: str
+    arg_types: Vec<ILType>
+    return_type: ILType
+    meth_inst: Vec<ILType>
+}
+
+priv fn find_type_def_for_method(s: ILMetadataReader, method_idx: u32) -> u32 fails { std.Malformed } {
+    let data = s.data.view_of()
+    let n = row_count(s, TAB_TYPEDEF)
+    let nm = row_count(s, TAB_METHOD)
+    let low = 0u32
+    let high = n + 1u32
+    while high - low > 1u32 {
+        let mid = (low + high) / 2u32
+        let (_, _, _, _, _, _, methods_idx) = read_type_def_row(s, data, mid)?
+        if methods_idx > method_idx {
+            high = mid
+        } else {
+            let end_methods = if mid >= n {
+                nm + 1u32
+            } else {
+                let (_, _, _, _, _, _, next_methods) = read_type_def_row(s, data, mid + 1u32)?
+                next_methods
+            }
+            if end_methods <= method_idx {
+                low = mid
+            } else {
+                return mid
+            }
+        }
+    }
+    fail std.Malformed { at: method_idx.to_u64() }
+}
+
+priv fn read_method_def_row(s: ILMetadataReader, data: [u8], idx: u32) -> (u32, u32, u32, u32, u32, u32) fails { std.Malformed } {
+    let addr = row_addr(s, TAB_METHOD, idx)
+    let ssz = s_str_sz(s).to_u64()
+    let bsz = s_blob_sz(s).to_u64()
+    let code_rva = read_u32(data, addr)?
+    let impl_flags = read_u16(data, addr + 4u64)?.to_u32()
+    let flags = read_u16(data, addr + 6u64)?.to_u32()
+    let name_idx = read_string_idx(s, data, addr + 8u64)?
+    let type_idx = read_blob_idx(s, data, addr + 8u64 + ssz)?
+    let param_idx = read_idx(data, addr + 8u64 + ssz + bsz, s.table_big[TAB_PARAM.to_u64()])?
+    (code_rva, impl_flags, flags, name_idx, type_idx, param_idx)
+}
+
+priv fn read_method_def_as_method_data(s: ILMetadataReader, idx: u32) -> ILMethodData fails { std.Malformed } {
+    let data = s.data.view_of()
+    let tidx = find_type_def_for_method(s, idx)?
+    let type_gps_rows = lookup_key(s.generic_param_keys, pair_key(tidx, TOMD_TYPEDEF))
+    let method_gps_rows = lookup_key(s.generic_param_keys, pair_key(idx, TOMD_METHODDEF))
+    let type_count = type_gps_rows.len()
+    let method_count = method_gps_rows.len()
+    let finst = Vec.with_capacity<ILType>(type_count)
+    let fi = 0u64
+    while fi < type_count {
+        finst.push(ILType.TypeVar { index: fi.to_u16() })
+        fi += 1u64
+    }
+    let encl_ty = read_type_def_as_type(s, false, finst, tidx)?
+    let meth_inst = Vec.with_capacity<ILType>(method_count)
+    let mi = 0u64
+    while mi < method_count {
+        meth_inst.push(ILType.TypeVar { index: (type_count + mi).to_u16() })
+        mi += 1u64
+    }
+    let (_, _, _, name_idx, type_idx, _) = read_method_def_row(s, data, idx)?
+    let nm = read_string_heap(s, name_idx)?
+    let sig = read_method_sig_blob(s, type_count, type_idx)?
+    let ILMethodSig { generic: _, genarity: _, cc, ret_ty, arg_tys, varargs: _ } = sig
+    ILMethodData { encl_ty, cc, name: nm, arg_types: arg_tys, return_type: ret_ty, meth_inst }
+}
+
+priv fn method_spec_of_data(move d: ILMethodData) -> ILMethodSpec {
+    let tref = il_type_type_ref(d.encl_ty)
+    let g_arity = d.meth_inst.len().to_i32()
+    let mref = ILMethodRef {
+        declaring_type_ref: tref
+        calling_conv: d.cc
+        name: d.name
+        generic_arity: g_arity
+        arg_types: d.arg_types
+        return_type: d.return_type
+    }
+    ILMethodSpec { declaring_type: d.encl_ty, method_ref: mref, generic_args: d.meth_inst }
+}
+
+priv fn read_member_ref_row(s: ILMetadataReader, data: [u8], idx: u32) -> (u32, u32, u32, u32) fails { std.Malformed } {
+    let addr = row_addr(s, TAB_MEMBERREF, idx)
+    let mrsz = idx_size(s.mrp_big)
+    let ssz = s_str_sz(s).to_u64()
+    let (tag, parent_idx) = read_coded_idx(s, data, addr, s.mrp_big, 3u32)?
+    let name_idx = read_string_idx(s, data, addr + mrsz)?
+    let type_idx = read_blob_idx(s, data, addr + mrsz + ssz)?
+    (tag, parent_idx, name_idx, type_idx)
+}
+
+priv fn read_member_ref_as_method_data(s: ILMetadataReader, num_typars: u64, idx: u32) -> ILMethodData fails { std.Malformed } {
+    let data = s.data.view_of()
+    let (tag, parent_idx, name_idx, type_idx) = read_member_ref_row(s, data, idx)?
+    let nm = read_string_heap(s, name_idx)?
+    let encl_ty = read_method_ref_parent(s, num_typars, tag, parent_idx)?
+    let encl_arg_count = il_type_generic_args(encl_ty).len()
+    let sig = read_method_sig_blob(s, encl_arg_count, type_idx)?
+    let ILMethodSig { generic: _, genarity, cc, ret_ty, arg_tys, varargs: _ } = sig
+    let meth_inst = Vec.with_capacity<ILType>(genarity.to_u64())
+    let i = 0u32
+    while i < genarity {
+        meth_inst.push(ILType.TypeVar { index: (num_typars + i.to_u64()).to_u16() })
+        i += 1u32
+    }
+    ILMethodData { encl_ty, cc, name: nm, arg_types: arg_tys, return_type: ret_ty, meth_inst }
+}
+
+priv fn read_method_ref_parent(s: ILMetadataReader, num_typars: u64, tag: u32, idx: u32) -> ILType fails { std.Malformed } {
+    match tag {
+        MRP_TYPEREF => read_type_ref_as_type(s, false, Vec.new<ILType>(), idx)?
+        MRP_MODULEREF => {
+            let mref = read_module_ref(s, idx)?
+            let tref = ILTypeRef { scope: .Module { module_ref: mref }, enclosing: Vec.new<str>(), name: "<Module>".clone() }
+            let spec = ILTypeSpec { type_ref: tref, generic_args: Vec.new<ILType>() }
+            ILType.Boxed { spec }
+        }
+        MRP_METHODDEF => {
+            let d = read_method_def_as_method_data(s, idx)?
+            let ILMethodData { encl_ty, cc: _, name: _, arg_types: _, return_type: _, meth_inst: _ } = d
+            encl_ty
+        }
+        MRP_TYPESPEC => {
+            let blob_idx = type_spec_blob_idx(s, idx)?
+            read_type_sig_blob(s, num_typars, blob_idx)?
+        }
+        _ => fail std.Malformed { at: idx.to_u64() }
+    }
+}
+
+priv fn read_method_def_or_ref(s: ILMetadataReader, num_typars: u64, tag: u32, idx: u32) -> ILMethodData fails { std.Malformed } {
+    match tag {
+        MDOR_METHODDEF => read_method_def_as_method_data(s, idx)?
+        MDOR_MEMBERREF => read_member_ref_as_method_data(s, num_typars, idx)?
+        _ => fail std.Malformed { at: idx.to_u64() }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Custom attributes
+// ---------------------------------------------------------------------------
+
+priv fn read_custom_attr_type(s: ILMetadataReader, tag: u32, idx: u32) -> ILMethodSpec fails { std.Malformed } {
+    if tag == CAT_METHODDEF {
+        let d = read_method_def_as_method_data(s, idx)?
+        method_spec_of_data(move d)
+    } else if tag == CAT_MEMBERREF {
+        let d = read_member_ref_as_method_data(s, 0u64, idx)?
+        method_spec_of_data(move d)
+    } else {
+        fail std.Malformed { at: idx.to_u64() }
+    }
+}
+
+priv fn read_custom_attrs(s: ILMetadataReader, parent_tag: u32, parent_idx: u32) -> Vec<ILAttribute> fails { std.Malformed } {
+    let out = Vec.new<ILAttribute>()
+    let rows = lookup_key(s.custom_attr_keys, pair_key(parent_idx, parent_tag))
+    if rows.len() == 0u64 { return out }
+    let data = s.data.view_of()
+    let hca_sz = idx_size(s.hca_big)
+    let cat_sz = idx_size(s.cat_big)
+    for row in rows {
+        let addr = row_addr(s, TAB_CUSTOMATTRIBUTE, row)
+        let (ctag, cidx) = read_coded_idx(s, data, addr + hca_sz, s.cat_big, 3u32)?
+        let val_idx = read_blob_idx(s, data, addr + hca_sz + cat_sz)?
+        let method = read_custom_attr_type(s, ctag, cidx)?
+        let bytes = read_blob_heap(s, val_idx)?
+        out.push(ILAttribute.Encoded { method, data: bytes, elements: Vec.new<ILAttribElem>() })
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Constants, native types, security declarations
+// ---------------------------------------------------------------------------
+
+priv fn utf16_bytes_to_str(bytes: Vec<u8>) -> str {
+    let data = bytes.view_of()
+    let out = "".clone()
+    let n = data.len
+    let i = 0u64
+    while i + 1u64 < n {
+        let cu = data[i].to_u32() | (data[i + 1u64].to_u32() << 8u32)
+        i += 2u64
+        let cp = if cu >= 0xD800u32 && cu <= 0xDBFFu32 && i + 1u64 < n {
+            let lo = data[i].to_u32() | (data[i + 1u64].to_u32() << 8u32)
+            if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
+                i += 2u64
+                0x10000u32 + ((cu - 0xD800u32) << 10u32) + (lo - 0xDC00u32)
+            } else {
+                0xFFFDu32
+            }
+        } else if cu >= 0xD800u32 && cu <= 0xDFFFu32 {
+            0xFFFDu32
+        } else {
+            cu
+        }
+        std.text.push_scalar(mut out, cp)
+    }
+    out
+}
+
+priv fn read_constant(s: ILMetadataReader, parent_tag: u32, parent_idx: u32) -> ILFieldInit fails { std.Malformed } {
+    let rows = lookup_key(s.constant_keys, pair_key(parent_idx, parent_tag))
+    if rows.len() == 0u64 { fail std.Malformed { at: parent_idx.to_u64() } }
+    let row = rows[0u64]
+    let data = s.data.view_of()
+    let hc_sz = idx_size(s.hc_big)
+    let addr = row_addr(s, TAB_CONSTANT, row)
+    let kind = read_u16(data, addr)?
+    let vidx = read_blob_idx(s, data, addr + 2u64 + hc_sz)?
+    let blob = read_blob_heap(s, vidx)?
+    let b = blob.view_of()
+    match kind {
+        14u16 => ILFieldInit.String { value: utf16_bytes_to_str(blob) }
+        2u16 => ILFieldInit.Bool { value: (if b.len > 0u64 { b[0u64] == 1u8 } else { false }) }
+        3u16 => ILFieldInit.Char { value: read_u16(b, 0u64)? }
+        4u16 => ILFieldInit.Int8 { value: read_u8(b, 0u64)?.to_i8() }
+        5u16 => ILFieldInit.UInt8 { value: read_u8(b, 0u64)? }
+        6u16 => ILFieldInit.Int16 { value: read_u16(b, 0u64)?.to_i16() }
+        7u16 => ILFieldInit.UInt16 { value: read_u16(b, 0u64)? }
+        8u16 => ILFieldInit.Int32 { value: read_i32(b, 0u64)? }
+        9u16 => ILFieldInit.UInt32 { value: read_u32(b, 0u64)? }
+        10u16 => ILFieldInit.Int64 { value: read_u64(b, 0u64)?.to_i64() }
+        11u16 => ILFieldInit.UInt64 { value: read_u64(b, 0u64)? }
+        12u16 => ILFieldInit.Single { bits: read_u32(b, 0u64)? }
+        13u16 => ILFieldInit.Double { bits: read_u64(b, 0u64)? }
+        _ => ILFieldInit.Null
+    }
+}
+
+priv fn read_blob_heap_as_native_type(s: ILMetadataReader, blob_idx: u32) -> ILNativeType fails { std.Malformed } {
+    let blob = read_blob_heap(s, blob_idx)?
+    let bytes = blob.view_of()
+    let (nt, _) = sig_native_type(s, bytes, 0u64)?
+    nt
+}
+
+priv fn native_variant_of_i32(n: i32) -> ILNativeVariant {
+    let u = n.to_u32()
+    if (u & 0x4000u32) != 0u32 { return ILNativeVariant.Byref { elem: native_variant_of_i32((u & 0x3FFFu32).to_i32()) } }
+    if (u & 0x2000u32) != 0u32 { return ILNativeVariant.Array { elem: native_variant_of_i32((u & 0x1FFFu32).to_i32()) } }
+    if (u & 0x1000u32) != 0u32 { return ILNativeVariant.Vector { elem: native_variant_of_i32((u & 0x0FFFu32).to_i32()) } }
+    match u {
+        0u32 => ILNativeVariant.Empty,
+        1u32 => ILNativeVariant.Null,
+        2u32 => ILNativeVariant.Int16,
+        3u32 => ILNativeVariant.Int32,
+        4u32 => ILNativeVariant.Single,
+        5u32 => ILNativeVariant.Double,
+        6u32 => ILNativeVariant.Currency,
+        7u32 => ILNativeVariant.Date,
+        8u32 => ILNativeVariant.BSTR,
+        9u32 => ILNativeVariant.IDispatch,
+        10u32 => ILNativeVariant.Error,
+        11u32 => ILNativeVariant.Bool,
+        12u32 => ILNativeVariant.Variant,
+        13u32 => ILNativeVariant.IUnknown,
+        14u32 => ILNativeVariant.Decimal,
+        16u32 => ILNativeVariant.Int8,
+        17u32 => ILNativeVariant.UInt8,
+        18u32 => ILNativeVariant.UInt16,
+        19u32 => ILNativeVariant.UInt32,
+        20u32 => ILNativeVariant.Int64,
+        21u32 => ILNativeVariant.UInt64,
+        22u32 => ILNativeVariant.Int,
+        23u32 => ILNativeVariant.UInt,
+        24u32 => ILNativeVariant.Void,
+        25u32 => ILNativeVariant.HRESULT,
+        26u32 => ILNativeVariant.PTR,
+        27u32 => ILNativeVariant.SafeArray,
+        28u32 => ILNativeVariant.CArray,
+        29u32 => ILNativeVariant.UserDefined,
+        30u32 => ILNativeVariant.LPSTR,
+        31u32 => ILNativeVariant.LPWSTR,
+        36u32 => ILNativeVariant.Record,
+        64u32 => ILNativeVariant.FileTime,
+        65u32 => ILNativeVariant.Blob,
+        66u32 => ILNativeVariant.Stream,
+        67u32 => ILNativeVariant.Storage,
+        68u32 => ILNativeVariant.StreamedObject,
+        69u32 => ILNativeVariant.StoredObject,
+        70u32 => ILNativeVariant.BlobObject,
+        71u32 => ILNativeVariant.CF,
+        72u32 => ILNativeVariant.CLSID,
+        _ => ILNativeVariant.Empty
+    }
+}
+
+priv fn sig_native_type(s: ILMetadataReader, bytes: [u8], ptr: u64) -> (ILNativeType, u64) fails { std.Malformed } {
+    let (ntb, p0) = sig_read_byte(bytes, ptr)?
+    let simple: Option<ILNativeType> = match ntb {
+        NT_CURRENCY => .Some(ILNativeType.Currency),
+        NT_BSTR => .Some(ILNativeType.BSTR),
+        NT_LPSTR => .Some(ILNativeType.LPSTR),
+        NT_LPWSTR => .Some(ILNativeType.LPWSTR),
+        NT_LPTSTR => .Some(ILNativeType.LPTSTR),
+        NT_LPUTF8STR => .Some(ILNativeType.LPUTF8STR),
+        NT_IUNKNOWN => .Some(ILNativeType.IUnknown),
+        NT_IDISPATCH => .Some(ILNativeType.IDispatch),
+        NT_BYVALSTR => .Some(ILNativeType.ByValStr),
+        NT_TBSTR => .Some(ILNativeType.TBSTR),
+        NT_LPSTRUCT => .Some(ILNativeType.LPSTRUCT),
+        NT_INTF => .Some(ILNativeType.Interface),
+        NT_STRUCT => .Some(ILNativeType.Struct),
+        NT_ERROR => .Some(ILNativeType.Error),
+        NT_VOID => .Some(ILNativeType.Void),
+        NT_BOOLEAN => .Some(ILNativeType.Bool),
+        NT_I1 => .Some(ILNativeType.Int8),
+        NT_I2 => .Some(ILNativeType.Int16),
+        NT_I4 => .Some(ILNativeType.Int32),
+        NT_I8 => .Some(ILNativeType.Int64),
+        NT_R4 => .Some(ILNativeType.Single),
+        NT_R8 => .Some(ILNativeType.Double),
+        NT_U1 => .Some(ILNativeType.Byte),
+        NT_U2 => .Some(ILNativeType.UInt16),
+        NT_U4 => .Some(ILNativeType.UInt32),
+        NT_U8 => .Some(ILNativeType.UInt64),
+        NT_INT => .Some(ILNativeType.Int),
+        NT_UINT => .Some(ILNativeType.UInt),
+        NT_ANSIBSTR => .Some(ILNativeType.ANSIBSTR),
+        NT_VARIANTBOOL => .Some(ILNativeType.VariantBool),
+        NT_FUNC => .Some(ILNativeType.Method),
+        NT_ASANY => .Some(ILNativeType.AsAny),
+        _ => .None
+    }
+    match simple {
+        .Some(nt) => (nt, p0)
+        .None => {
+            if ntb == NT_EMPTY {
+                (ILNativeType.Empty, p0)
+            } else if ntb == NT_CUSTOMMARSHALER {
+                let (guid_len, p1) = sig_read_compressed(bytes, p0)?
+                let guid = Vec.with_capacity<u8>(guid_len.to_u64())
+                let p = p1
+                let i = 0u32
+                while i < guid_len {
+                    guid.push(read_u8(bytes, p)?)
+                    p += 1u64
+                    i += 1u32
+                }
+                let (nt_len, p2) = sig_read_compressed(bytes, p)?
+                let nt_name = if nt_len > 0u32 { utf8_decode_range(bytes, p2, nt_len.to_u64())? } else { "".clone() }
+                let p3 = p2 + nt_len.to_u64()
+                let (cm_len, p4) = sig_read_compressed(bytes, p3)?
+                let cm = if cm_len > 0u32 { utf8_decode_range(bytes, p4, cm_len.to_u64())? } else { "".clone() }
+                let p5 = p4 + cm_len.to_u64()
+                let (cookie_len, p6) = sig_read_compressed(bytes, p5)?
+                let cookie = Vec.with_capacity<u8>(cookie_len.to_u64())
+                let pc = p6
+                let j = 0u32
+                while j < cookie_len {
+                    cookie.push(read_u8(bytes, pc)?)
+                    pc += 1u64
+                    j += 1u32
+                }
+                (ILNativeType.Custom { guid, native_type_name: nt_name, cust_marshaller_name: cm, cookie_string: cookie }, pc)
+            } else if ntb == NT_FIXEDSYSSTRING {
+                let (i, p1) = sig_read_compressed(bytes, p0)?
+                (ILNativeType.FixedSysString { size: i.to_i32() }, p1)
+            } else if ntb == NT_FIXEDARRAY {
+                let (i, p1) = sig_read_compressed(bytes, p0)?
+                (ILNativeType.FixedArray { size: i.to_i32() }, p1)
+            } else if ntb == NT_SAFEARRAY {
+                if p0 >= bytes.len {
+                    (ILNativeType.SafeArray { variant: ILNativeVariant.Empty, user_defined_subtype: .None }, p0)
+                } else {
+                    let (i, p1) = sig_read_compressed(bytes, p0)?
+                    if p1 >= bytes.len {
+                        (ILNativeType.SafeArray { variant: native_variant_of_i32(i.to_i32()), user_defined_subtype: .None }, p1)
+                    } else {
+                        let (len, p2) = sig_read_compressed(bytes, p1)?
+                        let sub = utf8_decode_range(bytes, p2, len.to_u64())?
+                        (ILNativeType.SafeArray { variant: native_variant_of_i32(i.to_i32()), user_defined_subtype: .Some(sub) }, p2 + len.to_u64())
+                    }
+                }
+            } else if ntb == NT_ARRAY {
+                if p0 >= bytes.len {
+                    (ILNativeType.Array { elem: .None, size_param_index: .None }, p0)
+                } else {
+                    let (u, p1) = sig_read_compressed(bytes, p0)?
+                    let (elem, p2): (Option<ILNativeType>, u64) = if u == NT_MAX.to_u32() {
+                        (.Some(ILNativeType.Empty), p1)
+                    } else {
+                        let (nt, pn) = sig_native_type(s, bytes, p0)?
+                        (.Some(nt), pn)
+                    }
+                    if p2 >= bytes.len {
+                        (ILNativeType.Array { elem, size_param_index: .None }, p2)
+                    } else {
+                        let (pnum, p3) = sig_read_compressed(bytes, p2)?
+                        if p3 >= bytes.len {
+                            (ILNativeType.Array { elem, size_param_index: .Some((pnum.to_i32(), .None)) }, p3)
+                        } else {
+                            let (add, p4) = sig_read_compressed(bytes, p3)?
+                            (ILNativeType.Array { elem, size_param_index: .Some((pnum.to_i32(), .Some(add.to_i32()))) }, p4)
+                        }
+                    }
+                }
+            } else {
+                (ILNativeType.Empty, p0)
+            }
+        }
+    }
+}
+
+priv fn read_security_action(raw: u16) -> ILSecurityAction fails { std.Malformed } {
+    match raw {
+        0x0001u16 => ILSecurityAction.Request
+        0x0002u16 => ILSecurityAction.Demand
+        0x0003u16 => ILSecurityAction.Assert
+        0x0004u16 => ILSecurityAction.Deny
+        0x0005u16 => ILSecurityAction.PermitOnly
+        0x0006u16 => ILSecurityAction.LinkCheck
+        0x0007u16 => ILSecurityAction.InheritCheck
+        0x0008u16 => ILSecurityAction.ReqMin
+        0x0009u16 => ILSecurityAction.ReqOpt
+        0x000au16 => ILSecurityAction.ReqRefuse
+        0x000bu16 => ILSecurityAction.PreJitGrant
+        0x000cu16 => ILSecurityAction.PreJitDeny
+        0x000du16 => ILSecurityAction.NonCasDemand
+        0x000eu16 => ILSecurityAction.NonCasLinkDemand
+        0x000fu16 => ILSecurityAction.NonCasInheritance
+        0x0010u16 => ILSecurityAction.LinkDemandChoice
+        0x0011u16 => ILSecurityAction.InheritanceDemandChoice
+        0x0012u16 => ILSecurityAction.DemandChoice
+        _ => fail std.Malformed { at: raw.to_u64() }
+    }
+}
+
+priv fn read_security_decls(s: ILMetadataReader, parent_tag: u32, parent_idx: u32) -> Vec<ILSecurityDecl> fails { std.Malformed } {
+    let out = Vec.new<ILSecurityDecl>()
+    let rows = lookup_key(s.decl_security_keys, pair_key(parent_idx, parent_tag))
+    if rows.len() == 0u64 { return out }
+    let data = s.data.view_of()
+    let hds_sz = idx_size(s.hds_big)
+    for row in rows {
+        let addr = row_addr(s, TAB_DECLSECURITY, row)
+        let action_raw = read_u16(data, addr)?
+        let blob_idx = read_blob_idx(s, data, addr + 2u64 + hds_sz)?
+        let blob = read_blob_heap(s, blob_idx)?
+        out.push(ILSecurityDecl { action: read_security_action(action_raw)?, data: blob })
+    }
+    out
+}
+
+priv fn read_marshal_for(s: ILMetadataReader, tag: u32, idx: u32) -> Option<ILNativeType> fails { std.Malformed } {
+    let rows = lookup_key(s.field_marshal_keys, pair_key(idx, tag))
+    if rows.len() == 0u64 { return .None }
+    let data = s.data.view_of()
+    let hfm_sz = idx_size(s.hfm_big)
+    let addr = row_addr(s, TAB_FIELDMARSHAL, rows[0u64])
+    let blob_idx = read_blob_idx(s, data, addr + hfm_sz)?
+    .Some(read_blob_heap_as_native_type(s, blob_idx)?)
+}
+
+// ---------------------------------------------------------------------------
+// Generic parameters, parameters, fields, methods
+// ---------------------------------------------------------------------------
+
+priv fn sort_generic_param_rows(s: ILMetadataReader, data: [u8], mut rows: Vec<u32>) -> () fails { std.Malformed } {
+    let n = rows.len()
+    let i = 1u64
+    while i < n {
+        let j = i
+        let stop = false
+        while j > 0u64 && !stop {
+            let ra = rows[j - 1u64]
+            let rb = rows[j]
+            let sa = read_u16(data, row_addr(s, TAB_GENERICPARAM, ra))?
+            let sb = read_u16(data, row_addr(s, TAB_GENERICPARAM, rb))?
+            if sa > sb {
+                rows[j - 1u64] = rb
+                rows[j] = ra
+                j -= 1u64
+            } else {
+                stop = true
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn read_generic_params(s: ILMetadataReader, owner_tag: u32, owner_idx: u32, num_typars: u64) -> Vec<ILGenericParameterDef> fails { std.Malformed } {
+    let out = Vec.new<ILGenericParameterDef>()
+    let rows = lookup_key(s.generic_param_keys, pair_key(owner_idx, owner_tag))
+    if rows.len() == 0u64 { return out }
+    let data = s.data.view_of()
+    sort_generic_param_rows(s, data, mut rows)?
+    let tomdsz = idx_size(s.tomd_big)
+    let ssz = s_str_sz(s)
+    let gpsz = idx_size(s.table_big[TAB_GENERICPARAM.to_u64()])
+    for gpidx in move rows {
+        let addr = row_addr(s, TAB_GENERICPARAM, gpidx)
+        let flags = read_u16(data, addr + 2u64)?
+        let name_idx = read_string_idx(s, data, addr + 4u64 + tomdsz)?
+        let v = flags & 3u16
+        let variance: ILGenericVariance = if v == 0u16 { .NonVariant } else if v == 1u16 { .CoVariant } else if v == 2u16 { .ContraVariant } else { .NonVariant }
+        let constraints = Vec.new<ILType>()
+        let crows = lookup_key(s.generic_param_constraint_keys, gpidx)
+        let cdata = s.data.view_of()
+        for crow in crows {
+            let caddr = row_addr(s, TAB_GENERICPARAMCONSTRAINT, crow)
+            let (ctag, cidx) = read_coded_idx(s, cdata, caddr + gpsz, s.tdor_big, 2u32)?
+            let cty = read_type_def_or_ref(s, num_typars, false, Vec.new<ILType>(), ctag, cidx)?
+            constraints.push(cty)
+        }
+        out.push(ILGenericParameterDef {
+            name: read_string_heap(s, name_idx)?
+            constraints
+            variance
+            has_reference_type_constraint: (flags & 0x0004u16) != 0u16
+            has_not_nullable_value_type_constraint: (flags & 0x0008u16) != 0u16
+            has_default_constructor_constraint: (flags & 0x0010u16) != 0u16
+            has_allows_ref_struct: (flags & 0x0020u16) != 0u16
+            custom_attrs: read_custom_attrs(s, HCA_GENERICPARAM, gpidx)?
+            metadata_index: gpidx.to_i32()
+        })
+    }
+    out
+}
+
+priv fn read_params(
+    s: ILMetadataReader,
+    move ret_ty: ILType,
+    move arg_types: Vec<ILType>,
+    pidx1: u32,
+    pidx2: u32,
+) -> (ILReturn, Vec<ILParameter>) fails { std.Malformed } {
+    let ret = ILReturn {
+        marshal: .None
+        ty: ret_ty
+        custom_attrs: Vec.new<ILAttribute>()
+        metadata_index: -1i32
+    }
+    let params = Vec.with_capacity<ILParameter>(arg_types.len())
+    for aty in move arg_types {
+        params.push(ILParameter {
+            name: .None
+            ty: aty
+            default: .None
+            marshal: .None
+            is_in: false
+            is_out: false
+            is_optional: false
+            custom_attrs: Vec.new<ILAttribute>()
+            metadata_index: -1i32
+        })
+    }
+    let data = s.data.view_of()
+    let idx = pidx1
+    while idx < pidx2 {
+        let addr = row_addr(s, TAB_PARAM, idx)
+        let flags = read_u16(data, addr)?.to_u32()
+        let seq = read_u16(data, addr + 2u64)?.to_u32()
+        let name_idx = read_string_idx(s, data, addr + 4u64)?
+        let in_out = flags & 0x00FFu32
+        let has_marshal = (flags & 0x2000u32) != 0u32
+        let has_default = (flags & 0x1000u32) != 0u32
+        if seq == 0u32 {
+            ret.marshal = if has_marshal { read_marshal_for(s, HFM_PARAM, idx)? } else { .None }
+            ret.custom_attrs = read_custom_attrs(s, HCA_PARAM, idx)?
+            ret.metadata_index = idx.to_i32()
+        } else if seq.to_u64() <= params.len() {
+            let p = seq - 1u32
+            params[p.to_u64()].name = read_string_heap_opt(s, name_idx)?
+            params[p.to_u64()].marshal = if has_marshal { read_marshal_for(s, HFM_PARAM, idx)? } else { .None }
+            params[p.to_u64()].default = if has_default { .Some(read_constant(s, HC_PARAM, idx)?) } else { .None }
+            params[p.to_u64()].is_in = (in_out & 0x0001u32) != 0u32
+            params[p.to_u64()].is_out = (in_out & 0x0002u32) != 0u32
+            params[p.to_u64()].is_optional = (in_out & 0x0010u32) != 0u32
+            params[p.to_u64()].custom_attrs = read_custom_attrs(s, HCA_PARAM, idx)?
+            params[p.to_u64()].metadata_index = idx.to_i32()
+        }
+        idx += 1u32
+    }
+    (ret, params)
+}
+
+priv fn read_field_layout_offset(s: ILMetadataReader, fidx: u32) -> i32 fails { std.Malformed } {
+    let rows = lookup_key(s.field_layout_keys, fidx)
+    if rows.len() == 0u64 { fail std.Malformed { at: fidx.to_u64() } }
+    let data = s.data.view_of()
+    read_i32(data, row_addr(s, TAB_FIELDLAYOUT, rows[0u64]))?
+}
+
+priv fn read_fields(s: ILMetadataReader, num_typars: u64, has_layout: bool, fidx1: u32, fidx2: u32) -> Vec<ILFieldDef> fails { std.Malformed } {
+    let out = Vec.new<ILFieldDef>()
+    if fidx1 == 0u32 || fidx2 <= fidx1 { return out }
+    let data = s.data.view_of()
+    let ssz = s_str_sz(s).to_u64()
+    let i = fidx1
+    while i < fidx2 {
+        let addr = row_addr(s, TAB_FIELD, i)
+        let flags = read_u16(data, addr)?.to_u32()
+        let name_idx = read_string_idx(s, data, addr + 2u64)?
+        let type_idx = read_blob_idx(s, data, addr + 2u64 + ssz)?
+        let nm = read_string_heap(s, name_idx)?
+        let fty = read_field_sig_blob(s, num_typars, type_idx)?
+        let lit: Option<ILFieldInit> = if (flags & 0x8000u32) != 0u32 { .Some(read_constant(s, HC_FIELD, i)?) } else { .None }
+        let marshal: Option<ILNativeType> = if (flags & 0x1000u32) != 0u32 { read_marshal_for(s, HFM_FIELD, i)? } else { .None }
+        let offset: Option<i32> = if has_layout && (flags & 0x0010u32) == 0u32 { .Some(read_field_layout_offset(s, i)?) } else { .None }
+        out.push(ILFieldDef {
+            name: nm
+            field_type: fty
+            attributes: flags
+            data: .None
+            literal_value: lit
+            offset
+            marshal
+            custom_attrs: read_custom_attrs(s, HCA_FIELD, i)?
+            metadata_index: i.to_i32()
+        })
+        i += 1u32
+    }
+    out
+}
+
+priv fn read_impl_map(s: ILMetadataReader, nm: str, method_idx: u32) -> PInvokeMethod fails { std.Malformed } {
+    let rows = lookup_key(s.impl_map_keys, pair_key(method_idx, MF_METHOD))
+    if rows.len() == 0u64 { fail std.Malformed { at: method_idx.to_u64() } }
+    let row = rows[0u64]
+    let data = s.data.view_of()
+    let mfsz = idx_size(s.mf_big)
+    let ssz = s_str_sz(s).to_u64()
+    let addr = row_addr(s, TAB_IMPLMAP, row)
+    let flags = read_u16(data, addr)?.to_u32()
+    let name_idx = read_string_idx(s, data, addr + 2u64 + mfsz)?
+    let scope_idx = read_idx(data, addr + 2u64 + mfsz + ssz, s.table_big[TAB_MODULEREF.to_u64()])?
+    let m = flags & 0x0700u32
+    let cc: PInvokeCallingConvention = if m == 0x0000u32 { .None } else if m == 0x0200u32 { .Cdecl } else if m == 0x0300u32 { .Stdcall } else if m == 0x0400u32 { .Thiscall } else if m == 0x0500u32 { .Fastcall } else if m == 0x0100u32 { .WinApi } else { .None }
+    let e = flags & 0x0006u32
+    let enc: PInvokeCharEncoding = if e == 0x0000u32 { .None } else if e == 0x0002u32 { .Ansi } else if e == 0x0004u32 { .Unicode } else if e == 0x0006u32 { .Auto } else { .None }
+    let b = flags & 0x0030u32
+    let best: PInvokeCharBestFit = if b == 0x0000u32 { .UseAssembly } else if b == 0x0010u32 { .Enabled } else if b == 0x0020u32 { .Disabled } else { .UseAssembly }
+    let u = flags & 0x3000u32
+    let unm: PInvokeThrowOnUnmappableChar = if u == 0x0000u32 { .UseAssembly } else if u == 0x1000u32 { .Enabled } else if u == 0x2000u32 { .Disabled } else { .UseAssembly }
+    let pname = match read_string_heap_opt(s, name_idx)? { .Some(x) => x, .None => nm.clone() }
+    PInvokeMethod {
+        where_: read_module_ref(s, scope_idx)?
+        name: pname
+        calling_conv: cc
+        char_encoding: enc
+        no_mangle: (flags & 0x0001u32) != 0u32
+        last_error: (flags & 0x0040u32) != 0u32
+        throw_on_unmappable_char: unm
+        char_best_fit: best
+    }
+}
+
+priv fn read_methods(s: ILMetadataReader, num_typars: u64, midx1: u32, midx2: u32) -> Vec<ILMethodDef> fails { std.Malformed } {
+    let out = Vec.new<ILMethodDef>()
+    if midx1 == 0u32 || midx2 <= midx1 { return out }
+    let data = s.data.view_of()
+    let num_methods = row_count(s, TAB_METHOD)
+    let num_params = row_count(s, TAB_PARAM)
+    let i = midx1
+    while i < midx2 {
+        let (code_rva, implflags, flags, name_idx, type_idx, param_idx) = read_method_def_row(s, data, i)?
+        let nm = read_string_heap(s, name_idx)?
+        let abstr = (flags & 0x0400u32) != 0u32
+        let pinvoke = (flags & 0x2000u32) != 0u32
+        let codetype = implflags & 0x0003u32
+        let unmanaged = (implflags & 0x0004u32) != 0u32
+        let internalcall = (implflags & 0x1000u32) != 0u32
+        let sig = read_method_sig_blob(s, num_typars, type_idx)?
+        let ILMethodSig { generic: _, genarity: _, cc, ret_ty, arg_tys, varargs: _ } = sig
+        let end_param_idx = if i >= num_methods {
+            num_params + 1u32
+        } else {
+            let (_, _, _, _, _, next_param_idx) = read_method_def_row(s, data, i + 1u32)?
+            next_param_idx
+        }
+        let (ret, il_params) = read_params(s, move ret_ty, move arg_tys, param_idx, end_param_idx)?
+        let ep_tag = s.entry_point_token >> 24u32
+        let ep_idx = s.entry_point_token & 0x00ff_ffffu32
+        let is_ep = ep_tag == TAB_METHOD && ep_idx == i
+        let body: MethodBody = if codetype == 0x01u32 && pinvoke {
+            .Native
+        } else if pinvoke {
+            .PInvoke { value: read_impl_map(s, nm.clone(), i)? }
+        } else if internalcall || abstr || unmanaged || codetype != 0x00u32 {
+            .Abstract
+        } else {
+            .NotAvailable
+        }
+        let _ = code_rva
+        out.push(ILMethodDef {
+            name: nm
+            attributes: flags
+            impl_attributes: implflags
+            calling_conv: cc
+            parameters: il_params
+            return_: ret
+            body
+            is_entry_point: is_ep
+            generic_params: read_generic_params(s, TOMD_METHODDEF, i, num_typars)?
+            security_decls: read_security_decls(s, HDS_METHOD, i)?
+            custom_attrs: read_custom_attrs(s, HCA_METHOD, i)?
+            metadata_index: i.to_i32()
+        })
+        i += 1u32
+    }
+    out
+}
+
+priv fn method_ref_of_data(move d: ILMethodData) -> ILMethodRef {
+    let tref = il_type_type_ref(d.encl_ty)
+    ILMethodRef {
+        declaring_type_ref: tref
+        calling_conv: d.cc
+        name: d.name
+        generic_arity: d.meth_inst.len().to_i32()
+        arg_types: d.arg_types
+        return_type: d.return_type
+    }
+}
+
+priv fn read_semantics_list(s: ILMetadataReader, wanted_flags: u32, assoc_tag: u32, assoc_idx: u32) -> Vec<ILMethodRef> fails { std.Malformed } {
+    let out = Vec.new<ILMethodRef>()
+    let rows = lookup_key(s.method_semantics_keys, pair_key(assoc_idx, assoc_tag))
+    if rows.len() == 0u64 { return out }
+    let data = s.data.view_of()
+    let msz = idx_size(s.table_big[TAB_METHOD.to_u64()])
+    for row in rows {
+        let addr = row_addr(s, TAB_METHODSEMANTICS, row)
+        let flags = read_u16(data, addr)?.to_u32()
+        if flags == wanted_flags {
+            let midx = read_idx(data, addr + 2u64, s.table_big[TAB_METHOD.to_u64()])?
+            let d = read_method_def_as_method_data(s, midx)?
+            out.push(method_ref_of_data(move d))
+        }
+    }
+    out
+}
+
+priv fn read_optional_semantics(s: ILMetadataReader, flags: u32, assoc_tag: u32, assoc_idx: u32) -> Option<ILMethodRef> fails { std.Malformed } {
+    let xs = read_semantics_list(s, flags, assoc_tag, assoc_idx)?
+    if xs.len() > 0u64 { .Some(xs[0u64].clone()) } else { .None }
+}
+
+priv fn read_interface_impls(s: ILMetadataReader, num_typars: u64, tidx: u32) -> Vec<InterfaceImpl> fails { std.Malformed } {
+    let out = Vec.new<InterfaceImpl>()
+    let rows = lookup_key(s.interface_impl_keys, tidx)
+    if rows.len() == 0u64 { return out }
+    let data = s.data.view_of()
+    let tdsz = idx_size(s.table_big[TAB_TYPEDEF.to_u64()])
+    for row in rows {
+        let addr = row_addr(s, TAB_INTERFACEIMPL, row)
+        let (ttag, tidx2) = read_coded_idx(s, data, addr + tdsz, s.tdor_big, 2u32)?
+        let intf = read_type_def_or_ref(s, num_typars, false, Vec.new<ILType>(), ttag, tidx2)?
+        out.push(InterfaceImpl {
+            idx: row.to_i32()
+            ty: intf
+            custom_attrs: read_custom_attrs(s, HCA_INTERFACEIMPL, row)?
+        })
+    }
+    out
+}
+
+priv fn read_method_impls(s: ILMetadataReader, num_typars: u64, tidx: u32) -> Vec<ILMethodImplDef> fails { std.Malformed } {
+    let out = Vec.new<ILMethodImplDef>()
+    let rows = lookup_key(s.method_impl_keys, tidx)
+    if rows.len() == 0u64 { return out }
+    let data = s.data.view_of()
+    let tdsz = idx_size(s.table_big[TAB_TYPEDEF.to_u64()])
+    let mdorsz = idx_size(s.mdor_big)
+    for row in rows {
+        let addr = row_addr(s, TAB_METHODIMPL, row)
+        let (btag, bidx) = read_coded_idx(s, data, addr + tdsz, s.mdor_big, 1u32)?
+        let (ctag, cidx) = read_coded_idx(s, data, addr + tdsz + mdorsz, s.mdor_big, 1u32)?
+        let bd = read_method_def_or_ref(s, num_typars, btag, bidx)?
+        let cd = read_method_def_or_ref(s, num_typars, ctag, cidx)?
+        let bspec = method_spec_of_data(move bd)
+        let cspec = method_spec_of_data(move cd)
+        let overrides = ILOverridesSpec {
+            method_ref: cspec.method_ref
+            declaring_type: cspec.declaring_type
+        }
+        out.push(ILMethodImplDef { overrides, override_by: bspec })
+    }
+    // Reference stores method impls in a Map keyed by (override name, arg count);
+    // AsList yields entries in ascending key order (stable within duplicate keys).
+    let n = out.len()
+    let si = 1u64
+    while si < n {
+        let j = si
+        let stop = false
+        while j > 0u64 && !stop {
+            let an = out[j - 1u64].overrides.method_ref.name.clone()
+            let ad = out[j - 1u64].overrides.method_ref.arg_types.len()
+            let bn = out[j].overrides.method_ref.name.clone()
+            let bd = out[j].overrides.method_ref.arg_types.len()
+            if an > bn || (an == bn && ad > bd) {
+                std.Vec.swap(mut out, j - 1u64, j)
+                j -= 1u64
+            } else {
+                stop = true
+            }
+        }
+        si += 1u64
+    }
+    out
+}
+
+priv fn read_events(s: ILMetadataReader, num_typars: u64, tidx: u32) -> Vec<ILEventDef> fails { std.Malformed } {
+    let out = Vec.new<ILEventDef>()
+    let map_rows = lookup_key(s.event_map_keys, tidx)
+    if map_rows.len() == 0u64 { return out }
+    let map_row = map_rows[0u64]
+    let data = s.data.view_of()
+    let tdsz = idx_size(s.table_big[TAB_TYPEDEF.to_u64()])
+    let evsz = idx_size(s.table_big[TAB_EVENT.to_u64()])
+    let nmap = row_count(s, TAB_EVENTMAP)
+    let nevents = row_count(s, TAB_EVENT)
+    let maddr = row_addr(s, TAB_EVENTMAP, map_row)
+    let begin_ev = read_idx(data, maddr + tdsz, s.table_big[TAB_EVENT.to_u64()])?
+    let end_ev = if map_row >= nmap {
+        nevents + 1u32
+    } else {
+        let next_addr = row_addr(s, TAB_EVENTMAP, map_row + 1u32)
+        read_idx(data, next_addr + tdsz, s.table_big[TAB_EVENT.to_u64()])?
+    }
+    let _ = evsz
+    if begin_ev > 0u32 {
+        let ssz = s_str_sz(s).to_u64()
+        let i = begin_ev
+        while i < end_ev {
+            let addr = row_addr(s, TAB_EVENT, i)
+            let flags = read_u16(data, addr)?.to_u32()
+            let name_idx = read_string_idx(s, data, addr + 2u64)?
+            let (ttag, tidx2) = read_coded_idx(s, data, addr + 2u64 + ssz, s.tdor_big, 2u32)?
+            let ev_type: Option<ILType> = if ttag == TDOR_TYPEDEF && tidx2 == 0u32 {
+                .None
+            } else {
+                .Some(read_type_def_or_ref(s, num_typars, false, Vec.new<ILType>(), ttag, tidx2)?)
+            }
+            let add = read_semantics_list(s, 0x0008u32, HS_EVENT, i)?
+            if add.len() == 0u64 { fail std.Malformed { at: i.to_u64() } }
+            let rem = read_semantics_list(s, 0x0010u32, HS_EVENT, i)?
+            if rem.len() == 0u64 { fail std.Malformed { at: i.to_u64() } }
+            let fire = read_optional_semantics(s, 0x0020u32, HS_EVENT, i)?
+            let others = read_semantics_list(s, 0x0004u32, HS_EVENT, i)?
+            out.push(ILEventDef {
+                event_type: ev_type
+                name: read_string_heap(s, name_idx)?
+                attributes: flags
+                add_method: add[0u64].clone()
+                remove_method: rem[0u64].clone()
+                fire_method: fire
+                other_methods: others
+                custom_attrs: read_custom_attrs(s, HCA_EVENT, i)?
+                metadata_index: i.to_i32()
+            })
+            i += 1u32
+        }
+    }
+    out
+}
+
+priv fn read_properties(s: ILMetadataReader, num_typars: u64, tidx: u32) -> Vec<ILPropertyDef> fails { std.Malformed } {
+    let out = Vec.new<ILPropertyDef>()
+    let map_rows = lookup_key(s.property_map_keys, tidx)
+    if map_rows.len() == 0u64 { return out }
+    let map_row = map_rows[0u64]
+    let data = s.data.view_of()
+    let tdsz = idx_size(s.table_big[TAB_TYPEDEF.to_u64()])
+    let nmap = row_count(s, TAB_PROPERTYMAP)
+    let nprops = row_count(s, TAB_PROPERTY)
+    let maddr = row_addr(s, TAB_PROPERTYMAP, map_row)
+    let begin_prop = read_idx(data, maddr + tdsz, s.table_big[TAB_PROPERTY.to_u64()])?
+    let end_prop = if map_row >= nmap {
+        nprops + 1u32
+    } else {
+        let next_addr = row_addr(s, TAB_PROPERTYMAP, map_row + 1u32)
+        read_idx(data, next_addr + tdsz, s.table_big[TAB_PROPERTY.to_u64()])?
+    }
+    if begin_prop > 0u32 {
+        let ssz = s_str_sz(s).to_u64()
+        let i = begin_prop
+        while i < end_prop {
+            let addr = row_addr(s, TAB_PROPERTY, i)
+            let flags = read_u16(data, addr)?.to_u32()
+            let name_idx = read_string_idx(s, data, addr + 2u64)?
+            let type_idx = read_blob_idx(s, data, addr + 2u64 + ssz)?
+            let (cc, ret_ty, arg_tys) = read_property_sig_blob(s, num_typars, type_idx)?
+            let setter = read_optional_semantics(s, 0x0001u32, HS_PROPERTY, i)?
+            let getter = read_optional_semantics(s, 0x0002u32, HS_PROPERTY, i)?
+            let cc2: ILThisConvention = match getter {
+                .Some(m) => m.calling_conv.this_conv.clone(),
+                .None => match setter {
+                    .Some(m) => m.calling_conv.this_conv.clone(),
+                    .None => cc.clone()
+                }
+            }
+            let init: Option<ILFieldInit> = if (flags & 0x1000u32) != 0u32 { .Some(read_constant(s, HC_PROPERTY, i)?) } else { .None }
+            out.push(ILPropertyDef {
+                name: read_string_heap(s, name_idx)?
+                attributes: flags
+                set_method: setter
+                get_method: getter
+                calling_conv: cc2
+                property_type: ret_ty
+                init
+                args: arg_tys
+                custom_attrs: read_custom_attrs(s, HCA_PROPERTY, i)?
+                metadata_index: i.to_i32()
+            })
+            i += 1u32
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Type definitions
+// ---------------------------------------------------------------------------
+
+priv fn type_access_of_flags(flags: u32) -> ILTypeDefAccess {
+    let f = flags & 7u32
+    if f == 1u32 { .Public }
+    else if f == 2u32 { .Nested { access: .Public } }
+    else if f == 3u32 { .Nested { access: .Private } }
+    else if f == 4u32 { .Nested { access: .Family } }
+    else if f == 6u32 { .Nested { access: .FamilyAndAssembly } }
+    else if f == 7u32 { .Nested { access: .FamilyOrAssembly } }
+    else if f == 5u32 { .Nested { access: .Assembly } }
+    else { .Private }
+}
+
+priv fn is_top_type_flags(flags: u32) -> bool {
+    let f = flags & 7u32
+    f == 0u32 || f == 1u32
+}
+
+priv fn type_kind_by_names(extends_name: str, type_name: str) -> u32 {
+    if extends_name == "System.Enum" { 8u32 }
+    else if extends_name == "System.Delegate" && type_name != "System.MulticastDelegate" { 16u32 }
+    else if extends_name == "System.MulticastDelegate" { 16u32 }
+    else if extends_name == "System.ValueType" && type_name != "System.Enum" { 2u32 }
+    else { 1u32 }
+}
+
+priv fn read_class_layout(s: ILMetadataReader, tidx: u32) -> ILTypeDefLayoutInfo fails { std.Malformed } {
+    let rows = lookup_key(s.class_layout_keys, tidx)
+    if rows.len() == 0u64 {
+        return ILTypeDefLayoutInfo { size: .None, pack: .None }
+    }
+    let data = s.data.view_of()
+    let addr = row_addr(s, TAB_CLASSLAYOUT, rows[0u64])
+    let pack = read_u16(data, addr)?
+    let size = read_i32(data, addr + 2u64)?
+    ILTypeDefLayoutInfo { size: .Some(size), pack: .Some(pack) }
+}
+
+priv fn type_contains_extension_methods(s: ILMetadataReader, tidx: u32) -> bool fails { std.Malformed } {
+    let rows = lookup_key(s.custom_attr_keys, pair_key(tidx, HCA_TYPEDEF))
+    if rows.len() == 0u64 { return false }
+    let data = s.data.view_of()
+    let hca_sz = idx_size(s.hca_big)
+    for row in rows {
+        let addr = row_addr(s, TAB_CUSTOMATTRIBUTE, row)
+        let (ctag, cidx) = read_coded_idx(s, data, addr + hca_sz, s.cat_big, 3u32)?
+        let mut_name = "".clone()
+        if ctag == CAT_METHODDEF {
+            let owner = find_type_def_for_method(s, cidx)?
+            mut_name = type_def_name(s, owner)?
+        } else if ctag == CAT_MEMBERREF {
+            let mr_addr = row_addr(s, TAB_MEMBERREF, cidx)
+            let (mrp_tag, mrp_idx) = read_coded_idx(s, data, mr_addr, s.mrp_big, 3u32)?
+            if mrp_tag == MRP_TYPEREF {
+                let (_, _, name_idx, ns_idx) = type_ref_row(s, data, mrp_idx)?
+                mut_name = read_type_name(s, name_idx, ns_idx)?
+            }
+        }
+        if mut_name == "System.Runtime.CompilerServices.ExtensionAttribute" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn read_type_def(s: ILMetadataReader, tidx: u32) -> ILTypeDef fails { std.Malformed } {
+    let data = s.data.view_of()
+    let (flags, name_idx, ns_idx, ext_tag, ext_idx, fields_idx, methods_idx) = read_type_def_row(s, data, tidx)?
+    let nm = read_type_name(s, name_idx, ns_idx)?
+    let num_td = row_count(s, TAB_TYPEDEF)
+    let num_fields = row_count(s, TAB_FIELD)
+    let num_methods = row_count(s, TAB_METHOD)
+    let end_fields: u32 = 0u32
+    let end_methods: u32 = 0u32
+    if tidx >= num_td {
+        end_fields = num_fields + 1u32
+        end_methods = num_methods + 1u32
+    } else {
+        let (_, _, _, _, _, nf, nmeth) = read_type_def_row(s, data, tidx + 1u32)?
+        end_fields = nf
+        end_methods = nmeth
+    }
+    let typars = read_generic_params(s, TOMD_TYPEDEF, tidx, 0u64)?
+    let num_typars = typars.len()
+    let kind_flags: u32 = if (flags & 0x00000020u32) != 0u32 {
+        4u32
+    } else if ext_idx == 0u32 && ext_tag == TDOR_TYPEDEF {
+        1u32
+    } else {
+        let extends_name = if ext_tag == TDOR_TYPEDEF {
+            type_def_name(s, ext_idx)?
+        } else if ext_tag == TDOR_TYPEREF {
+            let (_, _, rn, rns) = type_ref_row(s, data, ext_idx)?
+            read_type_name(s, rn, rns)?
+        } else {
+            "".clone()
+        }
+        type_kind_by_names(extends_name, nm.clone())
+    }
+    let extends: Option<ILType> = if ext_tag == TDOR_TYPEDEF && ext_idx == 0u32 {
+        .None
+    } else {
+        .Some(read_type_def_or_ref(s, num_typars, false, Vec.new<ILType>(), ext_tag, ext_idx)?)
+    }
+    let layout_bits = flags & 0x00000018u32
+    let layout: ILTypeDefLayout = if layout_bits == 0x08u32 {
+        .Sequential { info: read_class_layout(s, tidx)? }
+    } else if layout_bits == 0x10u32 {
+        .Explicit { info: read_class_layout(s, tidx)? }
+    } else if layout_bits == 0x18u32 {
+        .Extended
+    } else {
+        .Auto
+    }
+    let has_layout = layout_bits == 0x10u32
+    let contains_ext = type_contains_extension_methods(s, tidx)?
+    let additional_flags: u32 = if contains_ext { kind_flags | 0x400u32 } else { kind_flags }
+
+    let methods = read_methods(s, num_typars, methods_idx, end_methods)?
+    let fields = read_fields(s, num_typars, has_layout, fields_idx, end_fields)?
+
+    let nested_ids = Vec.new<u32>()
+    let nrows = lookup_key(s.nested_keys, tidx)
+    if nrows.len() > 0u64 {
+        let tdsz = idx_size(s.table_big[TAB_TYPEDEF.to_u64()])
+        for nrow in nrows {
+            let naddr = row_addr(s, TAB_NESTED, nrow)
+            let nidx = read_idx(data, naddr, s.table_big[TAB_TYPEDEF.to_u64()])?
+            nested_ids.push(nidx)
+        }
+        std.Vec.sort(mut nested_ids)
+    }
+    let nested_types = Vec.with_capacity<ILTypeDef>(nested_ids.len())
+    for nidx in move nested_ids {
+        nested_types.push(read_type_def(s, nidx)?)
+    }
+    let implements = read_interface_impls(s, num_typars, tidx)?
+    let method_impls = read_method_impls(s, num_typars, tidx)?
+    let properties = read_properties(s, num_typars, tidx)?
+    let events = read_events(s, num_typars, tidx)?
+    let security = read_security_decls(s, HDS_TYPEDEF, tidx)?
+    let attrs = read_custom_attrs(s, HCA_TYPEDEF, tidx)?
+    ILTypeDef {
+        name: nm
+        attributes: flags
+        layout
+        implements
+        generic_params: typars
+        extends
+        methods
+        nested_types
+        fields
+        method_impls
+        events
+        properties
+        additional_flags
+        security_decls: security
+        custom_attrs: attrs
+        metadata_index: tidx.to_i32()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Exported types, resources, manifest, module
+// ---------------------------------------------------------------------------
+
+priv fn read_impl_scope(s: ILMetadataReader, tag: u32, idx: u32) -> ILScopeRef fails { std.Malformed } {
+    if idx == 0u32 {
+        return .Local
+    }
+    if tag == IMPL_FILE {
+        .Module { module_ref: read_file_ref(s, idx)? }
+    } else if tag == IMPL_ASSEMBLYREF {
+        .Assembly { assembly_ref: read_assembly_ref(s, idx)? }
+    } else {
+        fail std.Malformed { at: idx.to_u64() }
+    }
+}
+
+priv struct ILExportedRow {
+    flags: u32
+    name_idx: u32
+    ns_idx: u32
+    impl_tag: u32
+    impl_idx: u32
+}
+
+priv fn read_exported_row(s: ILMetadataReader, data: [u8], idx: u32) -> ILExportedRow fails { std.Malformed } {
+    let addr = row_addr(s, TAB_EXPORTEDTYPE, idx)
+    let ssz = s_str_sz(s).to_u64()
+    let flags = read_u32(data, addr)?
+    let _tdid = read_u32(data, addr + 4u64)?
+    let name_idx = read_string_idx(s, data, addr + 8u64)?
+    let ns_idx = read_string_idx(s, data, addr + 8u64 + ssz)?
+    let (impl_tag, impl_idx) = read_coded_idx(s, data, addr + 8u64 + 2u64 * ssz, s.i_big, 2u32)?
+    ILExportedRow { flags, name_idx, ns_idx, impl_tag, impl_idx }
+}
+
+priv fn sort_nested_exported(mut xs: Vec<ILNestedExportedType>) {
+    let n = xs.len()
+    let i = 1u64
+    while i < n {
+        let j = i
+        let stop = false
+        while j > 0u64 && !stop {
+            let a = xs[j - 1u64].name.clone()
+            let b = xs[j].name.clone()
+            if a > b {
+                std.Vec.swap(mut xs, j - 1u64, j)
+                j -= 1u64
+            } else {
+                stop = true
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn sort_exported(mut xs: Vec<ILExportedTypeOrForwarder>) {
+    let n = xs.len()
+    let i = 1u64
+    while i < n {
+        let j = i
+        let stop = false
+        while j > 0u64 && !stop {
+            let a = xs[j - 1u64].name.clone()
+            let b = xs[j].name.clone()
+            if a > b {
+                std.Vec.swap(mut xs, j - 1u64, j)
+                j -= 1u64
+            } else {
+                stop = true
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn read_nested_exported(s: ILMetadataReader, parent_row: u32) -> Vec<ILNestedExportedType> fails { std.Malformed } {
+    let out = Vec.new<ILNestedExportedType>()
+    let data = s.data.view_of()
+    let n = row_count(s, TAB_EXPORTEDTYPE)
+    let child_rows = Vec.new<u32>()
+    let i = 1u32
+    while i <= n {
+        let r = read_exported_row(s, data, i)?
+        if !is_top_type_flags(r.flags) && r.impl_tag == IMPL_EXPORTEDTYPE && r.impl_idx == parent_row {
+            child_rows.push(i)
+        }
+        i += 1u32
+    }
+    // Reference prepends while scanning ascending rows: children are in descending row order.
+    std.Vec.reverse(mut child_rows)
+    for ci in child_rows {
+        let r = read_exported_row(s, data, ci)?
+        let access: ILMemberAccess = match type_access_of_flags(r.flags) {
+            .Nested { access } => access,
+            _ => .CompilerControlled
+        }
+        let nested = read_nested_exported(s, ci)?
+        out.push(ILNestedExportedType {
+            name: read_type_name(s, r.name_idx, r.ns_idx)?
+            access
+            nested
+            custom_attrs: read_custom_attrs(s, HCA_EXPORTEDTYPE, ci)?
+            metadata_index: ci.to_i32()
+        })
+    }
+    sort_nested_exported(mut out)
+    out
+}
+
+priv fn read_exported_types(s: ILMetadataReader) -> Vec<ILExportedTypeOrForwarder> fails { std.Malformed } {
+    let out = Vec.new<ILExportedTypeOrForwarder>()
+    let data = s.data.view_of()
+    let n = row_count(s, TAB_EXPORTEDTYPE)
+    let i = 1u32
+    while i <= n {
+        let r = read_exported_row(s, data, i)?
+        if is_top_type_flags(r.flags) && r.impl_tag != IMPL_EXPORTEDTYPE {
+            let scope = read_impl_scope(s, r.impl_tag, r.impl_idx)?
+            out.push(ILExportedTypeOrForwarder {
+                scope_ref: scope
+                name: read_type_name(s, r.name_idx, r.ns_idx)?
+                attributes: r.flags
+                nested: read_nested_exported(s, i)?
+                custom_attrs: read_custom_attrs(s, HCA_EXPORTEDTYPE, i)?
+                metadata_index: i.to_i32()
+            })
+        }
+        i += 1u32
+    }
+    sort_exported(mut out)
+    out
+}
+
+priv fn read_resources(s: ILMetadataReader) -> Vec<ILResource> fails { std.Malformed } {
+    let out = Vec.new<ILResource>()
+    let data = s.data.view_of()
+    let n = row_count(s, TAB_MANIFESTRESOURCE)
+    let ssz = s_str_sz(s).to_u64()
+    let imp_sz = idx_size(s.i_big)
+    let i = 1u32
+    while i <= n {
+        let addr = row_addr(s, TAB_MANIFESTRESOURCE, i)
+        let offset = read_i32(data, addr)?
+        let flags = read_i32(data, addr + 4u64)?
+        let name_idx = read_string_idx(s, data, addr + 8u64)?
+        let (impl_tag, impl_idx) = read_coded_idx(s, data, addr + 8u64 + ssz, s.i_big, 2u32)?
+        let scope = read_impl_scope(s, impl_tag, impl_idx)?
+        let rva = s.resources_addr + offset
+        let location: ILResourceLocation = match scope {
+            .Local => {
+                let start = any_v2p(data, s.sections.clone(), rva)?
+                let rlen = read_u32(data, start)?.to_u64()
+                let bytes = Vec.with_capacity<u8>(rlen)
+                let k = 0u64
+                while k < rlen {
+                    bytes.push(read_u8(data, start + 4u64 + k)?)
+                    k += 1u64
+                }
+                ILResourceLocation.Local { bytes }
+            }
+            .Module { module_ref } => ILResourceLocation.File { module_ref, offset },
+            .Assembly { assembly_ref } => ILResourceLocation.Assembly { assembly_ref },
+            _ => fail std.Malformed { at: i.to_u64() }
+        }
+        let access: ILResourceAccess = if (flags & 1i32) != 0i32 { .Public } else { .Private }
+        out.push(ILResource {
+            name: read_string_heap(s, name_idx)?
+            location
+            access
+            custom_attrs: read_custom_attrs(s, HCA_MANIFESTRESOURCE, i)?
+            metadata_index: i.to_i32()
+        })
+        i += 1u32
+    }
+    let _ = imp_sz
+    out
+}
+
+priv fn read_native_resources(s: ILMetadataReader) -> Vec<ILNativeResource> fails { std.Malformed } {
+    let out = Vec.new<ILNativeResource>()
+    if s.native_resources_size != 0i32 && s.native_resources_addr != 0i32 {
+        let data = s.data.view_of()
+        let start = any_v2p(data, s.sections.clone(), s.native_resources_addr)?
+        out.push(ILNativeResource.In {
+            file_name: s.file_name.clone()
+            linked_resource_base: s.native_resources_addr
+            linked_resource_start: start.to_i32()
+            linked_resource_length: s.native_resources_size
+        })
+    }
+    out
+}
+
+priv fn read_assembly_manifest(s: ILMetadataReader) -> ILAssemblyManifest fails { std.Malformed } {
+    let data = s.data.view_of()
+    let addr = row_addr(s, TAB_ASSEMBLY, 1u32)
+    let hash = read_i32(data, addr)?
+    let v1 = read_u16(data, addr + 4u64)?
+    let v2 = read_u16(data, addr + 6u64)?
+    let v3 = read_u16(data, addr + 8u64)?
+    let v4 = read_u16(data, addr + 10u64)?
+    let flags = read_u32(data, addr + 12u64)?
+    let bsz = s_blob_sz(s).to_u64()
+    let ssz = s_str_sz(s).to_u64()
+    let pk_idx = read_blob_idx(s, data, addr + 16u64)?
+    let name_idx = read_string_idx(s, data, addr + 16u64 + bsz)?
+    let locale_idx = read_string_idx(s, data, addr + 16u64 + bsz + ssz)?
+    let public_key: Option<Vec<u8>> = match read_blob_heap_opt(s, pk_idx)? {
+        .Some(b) => if b.len() > 0u64 { .Some(b) } else { .None },
+        .None => .None
+    }
+    let masked = flags & 0x000eu32
+    let longevity: ILAssemblyLongevity = if masked == 0x0000u32 { .Unspecified }
+        else if masked == 0x0002u32 { .Library }
+        else if masked == 0x0004u32 { .PlatformAppDomain }
+        else if masked == 0x0006u32 { .PlatformProcess }
+        else if masked == 0x0008u32 { .PlatformSystem }
+        else { .Unspecified }
+    let ep_tag = s.entry_point_token >> 24u32
+    let ep_idx = s.entry_point_token & 0x00ff_ffffu32
+    let elsewhere: Option<ILModuleRef> = if ep_tag == TAB_FILE {
+        .Some(read_file_ref(s, ep_idx)?)
+    } else {
+        .None
+    }
+    ILAssemblyManifest {
+        name: read_string_heap(s, name_idx)?
+        aux_module_hash_algorithm: hash
+        security_decls: read_security_decls(s, HDS_ASSEMBLY, 1u32)?
+        public_key
+        version: .Some(ILVersionInfo { major: v1, minor: v2, build: v3, revision: v4 })
+        locale: read_string_heap_opt(s, locale_idx)?
+        custom_attrs: read_custom_attrs(s, HCA_ASSEMBLY, 1u32)?
+        assembly_longevity: longevity
+        disable_jit_optimizations: (flags & 0x4000u32) != 0u32
+        jit_tracking: (flags & 0x8000u32) != 0u32
+        ignore_symbol_store_sequence_points: false
+        retargetable: (flags & 0x0100u32) != 0u32
+        exported_types: read_exported_types(s)?
+        entrypoint_elsewhere: elsewhere
+        metadata_index: 1i32
+    }
+}
+
+priv fn module_name_of(s: ILMetadataReader) -> str fails { std.Malformed } {
+    let data = s.data.view_of()
+    let addr = row_addr(s, TAB_MODULE, 1u32)
+    let name_idx = read_string_idx(s, data, addr + 2u64)?
+    read_string_heap(s, name_idx)?
+}
+
+priv fn read_module(s: ILMetadataReader) -> ILModuleDef fails { std.Malformed } {
+    let data = s.data.view_of()
+    let name = module_name_of(s)?
+    let manifest: Option<ILAssemblyManifest> = if row_count(s, TAB_ASSEMBLY) > 0u32 {
+        .Some(read_assembly_manifest(s)?)
+    } else {
+        .None
+    }
+    let top_ids = Vec.new<u32>()
+    let n = row_count(s, TAB_TYPEDEF)
+    let i = 1u32
+    while i <= n {
+        let (flags, _, _, _, _, _, _) = read_type_def_row(s, data, i)?
+        if is_top_type_flags(flags) {
+            top_ids.push(i)
+        }
+        i += 1u32
+    }
+    std.Vec.sort(mut top_ids)
+    let type_defs = Vec.with_capacity<ILTypeDef>(top_ids.len())
+    for tid in move top_ids {
+        type_defs.push(read_type_def(s, tid)?)
+    }
+    let resources = read_resources(s)?
+    let native_resources = read_native_resources(s)?
+    let attrs = read_custom_attrs(s, HCA_MODULE, 1u32)?
+    ILModuleDef {
+        manifest
+        name
+        type_defs
+        subsystem_version: s.subsystem_version
+        use_high_entropy_va: s.use_high_entropy_va
+        subsystem_flags: s.subsystem_flags
+        is_dll: s.is_dll
+        is_il_only: s.is_il_only
+        platform: s.platform.clone()
+        stack_reserve_size: s.stack_reserve_size
+        is32_bit: s.is32_bit
+        is32_bit_preferred: s.is32_bit_preferred
+        is64_bit: s.is64_bit
+        virtual_alignment: s.virtual_alignment
+        physical_alignment: s.physical_alignment
+        image_base: s.image_base
+        metadata_version: s.metadata_version.clone()
+        resources
+        native_resources
+        custom_attrs: attrs
+        metadata_index: 1i32
+    }
+}
+
+/// Read a .NET assembly from raw bytes (metadata-only reader).
+pub fn read_il_module_from_bytes(move bytes: Vec<u8>, file_name: str) -> ILReadResult fails { std.Malformed } {
+    let s = make_reader(move bytes, file_name)?
+    let data = s.data.view_of()
+    build_maps(mut s, data)?
+    let module = read_module(s)?
+    let refs = Vec.new<ILAssemblyRef>()
+    let n = row_count(s, TAB_ASSEMBLYREF)
+    let i = 1u32
+    while i <= n {
+        refs.push(read_assembly_ref(s, i)?)
+        i += 1u32
+    }
+    ILReadResult { module, assembly_refs: refs }
+}

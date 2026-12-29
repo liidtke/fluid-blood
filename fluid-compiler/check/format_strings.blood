@@ -1,0 +1,1247 @@
+/// Compile-time parsing of F# "printf-style" format strings and interpolated format
+/// fragments (port of `Checking/CheckFormatStrings.fs`).
+///
+/// Public entry points return `Result<..., str>` with the reference `FSComp` diagnostic
+/// messages (via `util.fscomp`). The reference raises `Failure` and reports warnings
+/// through the diagnostic sink; warnings (`%` diagnostic 3376 and the untyped
+/// interpolation warning 3579) have no sink in this slice and are intentionally dropped.
+///
+/// Format-string check context: the reference stores an IDE source-text buffer and an
+/// `int[]` of line start positions. Here `FormatStringCheckContext` stores the source as
+/// `str` with byte-offset line starts and byte columns. This preserves offset/length and
+/// fragment-splitting behaviour for ASCII source (the practical case for format strings);
+/// UTF-16 column semantics for non-ASCII source columns are deferred.
+///
+/// Reflection-free code generation is not part of `ImportWorld`, so the public parser takes
+/// an explicit `use_reflection_free_code_gen` flag (defaulting to `false` in callers).
+namespace check.m5
+
+/// A parsed format item shape from `CheckFormatStrings.fs`. The reference parser itself
+/// only returns typed arguments; `FormatItem` is retained for API parity.
+pub enum FormatItem {
+    Simple(typed.tt.TType)
+    FuncAndVal
+}
+
+/// State of a `%...` format modifier (flags/precision) while parsing one specifier.
+pub struct FormatInfoRegister {
+    pub left_justify: bool
+    pub num_prefix_if_pos: Option<u8>
+    pub add_zeros: bool
+    pub precision: bool
+}
+
+pub fn FormatInfoRegister.new() -> FormatInfoRegister {
+    FormatInfoRegister {
+        left_justify: false
+        num_prefix_if_pos: Option.None
+        add_zeros: false
+        precision: false
+    }
+}
+
+pub fn FormatInfoRegister.reset(mut info: FormatInfoRegister) {
+    info.left_justify = false
+    info.num_prefix_if_pos = Option.None
+    info.add_zeros = false
+    info.precision = false
+}
+
+/// IDE format-string checking context: source text plus byte-offset line starts.
+pub struct FormatStringCheckContext {
+    pub source_text: str
+    pub line_start_positions: Vec<u64>
+}
+
+pub fn FormatStringCheckContext.new(source_text: str) -> FormatStringCheckContext {
+    let starts = Vec.new<u64>()
+    starts.push(0u64)
+    let i = 0u64
+    while i < source_text.len() {
+        if source_text.byte(i) == 10u8 {
+            starts.push(i + 1u64)
+        }
+        i += 1u64
+    }
+    FormatStringCheckContext { source_text: source_text.clone(), line_start_positions: starts }
+}
+
+/// One source fragment after stripping string delimiters via `make_fmts`.
+pub struct FormatFragment {
+    pub offset: u64
+    pub text: str
+    pub range: util.Range
+}
+
+/// One parsed argument type together with its optional positional specifier index.
+pub struct ParsedFormatInternal {
+    pub arg_tys: Vec<(Option<u64>, typed.tt.TType)>
+    pub specifier_locations: Vec<(util.Range, u64)>
+    pub dotnet_format_string: str
+    pub percent_a_tys: Vec<typed.tt.TType>
+}
+
+/// Result of the full `ParseFormatString` port.
+pub struct ParsedFormatString {
+    pub arg_tys: Vec<(Option<u64>, typed.tt.TType)>
+    pub printer_ty: typed.tt.TType
+    pub printer_tuple_ty: typed.tt.TType
+    pub percent_a_tys: Vec<typed.tt.TType>
+    pub specifier_locations: Vec<(util.Range, u64)>
+    pub dotnet_format_string: str
+}
+
+/// Internal parser error; converted to `Result::Err(message)` at the public boundary.
+pub struct FmtParseError {
+    pub message: str
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+fn fmt_utf8_char_len(b: u8) -> u64 {
+    if b < 0x80u8 { 1u64 }
+    else if (b & 0xE0u8) == 0xC0u8 { 2u64 }
+    else if (b & 0xF0u8) == 0xE0u8 { 3u64 }
+    else if (b & 0xF8u8) == 0xF0u8 { 4u64 }
+    else { 1u64 }
+}
+
+fn fmt_char_str(c: u8) -> str {
+    let out = ""
+    std.text.push_scalar(mut out, c.to_u32())
+    out
+}
+
+fn fmt_char_at(s: str, pos: u64) -> str {
+    let b = s.byte(pos)
+    if b < 0x80u8 { fmt_char_str(b) }
+    else {
+        let n = fmt_utf8_char_len(b)
+        let end = if pos + n <= s.len() { pos + n } else { s.len() }
+        s[pos..end].clone()
+    }
+}
+
+fn fmt_is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+fn fmt_opt_add_one(v: Option<u64>) -> Option<u64> {
+    match v {
+        .Some(x) => Option.Some(x + 1u64)
+        .None => Option.None
+    }
+}
+
+fn fmt_opt_to_str(v: Option<u64>) -> str {
+    match v {
+        .Some(x) => {
+            let out = ""
+            std.text.push_u64(mut out, x)
+            out
+        }
+        .None => ""
+    }
+}
+
+fn fmt_core_ty(w: typed.tt.ImportWorld, name: str) -> typed.tt.TType {
+    let asm = match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    typed.tt.TType.App {
+        tcref: typed.tt.EntityRef.NonLocal { nlr: typed.tt.NonLocalName { assembly: asm, path } }
+        tinst: Vec.new<typed.tt.TType>()
+        nullness: typed.tt.known_without_null(w)
+    }
+}
+
+fn fmt_ty_vec1(move a: typed.tt.TType) -> Vec<typed.tt.TType> {
+    let v = Vec.with_capacity<typed.tt.TType>(1u64)
+    v.push(a)
+    v
+}
+
+fn fmt_ty_vec3(move a: typed.tt.TType, move b: typed.tt.TType, move c: typed.tt.TType) -> Vec<typed.tt.TType> {
+    let v = Vec.with_capacity<typed.tt.TType>(3u64)
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Flexible format type parameters
+// ---------------------------------------------------------------------------
+
+fn fmt_new_inference_ty(mut w: typed.tt.ImportWorld) -> typed.tt.TType {
+    let id = w.model.typars.len().to_u32()
+    let tp = typed.tt.default_typar()
+    tp.id = typed.tt.PIdent { text: "?".clone(), range: typed.tt.PRange.dummy() }
+    tp.flags = 100u32 // isCompGen (4) | TyparRigidity.Flexible (0x60)
+    tp.stamp = w.model.new_stamp()
+    w.model.set_typar(id, tp)
+    typed.tt.TType.Var { typar: id, nullness: typed.tt.known_without_null(w) }
+}
+
+/// Port of `mkFlexibleFormatTypar` + `copyAndFixupFormatTypar`: allocate the rigid
+/// `fmt` placeholder, then freshen it to a flexible compiler-generated typar whose
+/// `SimpleChoice` and `DefaultsTo(priority=0)` constraints are copied via
+/// `typed.tt.fixup_new_typars`. The placeholder remains as an unused model typar.
+fn fmt_mk_flexible_format_typar(
+    mut w: typed.tt.ImportWorld,
+    tys: Vec<typed.tt.TType>,
+    dflt_ty: typed.tt.TType,
+) -> typed.tt.TType {
+    let orig_id = w.model.typars.len().to_u32()
+    let orig = typed.tt.default_typar()
+    orig.id = typed.tt.PIdent { text: "fmt".clone(), range: typed.tt.PRange.dummy() }
+    // isCompGen (4) | static HeadType (8) | dynamicReq Yes (0x400)
+    orig.flags = 1036u32
+    orig.stamp = w.model.new_stamp()
+    let constraints = Vec.with_capacity<typed.tt.TyparConstraint>(2u64)
+    constraints.push(typed.tt.TyparConstraint.SimpleChoice { tys: tys.clone() })
+    constraints.push(typed.tt.TyparConstraint.DefaultsTo { priority: 0i64, ty: dflt_ty.clone() })
+    orig.constraints = constraints
+    w.model.set_typar(orig_id, orig)
+
+    let new_id = w.model.typars.len().to_u32()
+    let fresh = typed.tt.default_typar()
+    fresh.id = typed.tt.PIdent { text: "?".clone(), range: typed.tt.PRange.dummy() }
+    fresh.flags = 100u32 // Flexible compiler-generated typar
+    fresh.stamp = w.model.new_stamp()
+    w.model.set_typar(new_id, fresh)
+
+    let origs = Vec.with_capacity<u32>(1u64)
+    origs.push(orig_id)
+    let news = Vec.with_capacity<u32>(1u64)
+    news.push(new_id)
+    let fixed = typed.tt.fixup_new_typars(
+        mut w,
+        Vec.new<u32>(),
+        Vec.new<typed.tt.TType>(),
+        origs,
+        news,
+    )
+    match fixed {
+        .Some(_) => ()
+        .None => ()
+    }
+    typed.tt.TType.Var { typar: new_id, nullness: typed.tt.known_without_null(w) }
+}
+
+pub fn mk_flexible_int_format_typar(
+    mut w: typed.tt.ImportWorld,
+    m: util.Range,
+) -> typed.tt.TType {
+    let _ = m
+    // byte, int16, int32, int64, sbyte, uint16, uint32, uint64, nativeint, unativeint
+    let tys = Vec.with_capacity<typed.tt.TType>(10u64)
+    tys.push(fmt_core_ty(w, "byte".clone()))
+    tys.push(fmt_core_ty(w, "int16".clone()))
+    tys.push(fmt_core_ty(w, "int".clone()))
+    tys.push(fmt_core_ty(w, "int64".clone()))
+    tys.push(fmt_core_ty(w, "sbyte".clone()))
+    tys.push(fmt_core_ty(w, "uint16".clone()))
+    tys.push(fmt_core_ty(w, "uint32".clone()))
+    tys.push(fmt_core_ty(w, "uint64".clone()))
+    tys.push(fmt_core_ty(w, "nativeint".clone()))
+    tys.push(fmt_core_ty(w, "unativeint".clone()))
+    fmt_mk_flexible_format_typar(mut w, tys, fmt_core_ty(w, "int".clone()))
+}
+
+pub fn mk_flexible_decimal_format_typar(
+    mut w: typed.tt.ImportWorld,
+    m: util.Range,
+) -> typed.tt.TType {
+    let _ = m
+    fmt_mk_flexible_format_typar(
+        mut w,
+        fmt_ty_vec1(fmt_core_ty(w, "decimal".clone())),
+        fmt_core_ty(w, "decimal".clone()),
+    )
+}
+
+pub fn mk_flexible_float_format_typar(
+    mut w: typed.tt.ImportWorld,
+    m: util.Range,
+) -> typed.tt.TType {
+    let _ = m
+    fmt_mk_flexible_format_typar(
+        mut w,
+        fmt_ty_vec3(
+            fmt_core_ty(w, "float".clone()),
+            fmt_core_ty(w, "float32".clone()),
+            fmt_core_ty(w, "decimal".clone()),
+        ),
+        fmt_core_ty(w, "float".clone()),
+    )
+}
+
+pub fn string_format_ty(w: typed.tt.ImportWorld) -> typed.tt.TType {
+    let ty = fmt_core_ty(w, "string".clone())
+    if w.check_nullness && w.lang_feature_nullness {
+        match ty {
+            .App { tcref, tinst, .. } => typed.tt.TType.App {
+                tcref: tcref.clone()
+                tinst: tinst.clone()
+                nullness: typed.tt.NullnessInfo.Ambivalent
+            }
+            _ => ty.clone()
+        }
+    } else {
+        ty
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Escaping and interpolation fragment splitting
+// ---------------------------------------------------------------------------
+
+/// Doubles `{` and `}` so a printf-style string can be embedded in a .NET format string.
+pub fn escape_dotnet_format_string(s: str) -> str {
+    let out = ""
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 123u8 {
+            out.push("{{")
+            i += 1u64
+        } else if b == 125u8 {
+            out.push("}}")
+            i += 1u64
+        } else {
+            let n = fmt_utf8_char_len(b)
+            let end = if i + n <= s.len() { i + n } else { s.len() }
+            out.push(s[i..end].clone())
+            i = end
+        }
+    }
+    out
+}
+
+fn fmt_make_fmts_fallback(
+    mut out: Vec<FormatFragment>,
+    fmt: str,
+    r: util.Range,
+) {
+    out.push(FormatFragment { offset: 1u64, text: fmt.clone(), range: r.clone() })
+}
+
+/// Split format string fragments on interpolation holes using source ranges.
+/// Returns `(fragments, delim_len)` where fragments carry the stripped fragment text,
+/// the offset into the fragment range, and the original range.
+pub fn make_fmts(
+    context: FormatStringCheckContext,
+    frag_ranges: Vec<util.Range>,
+    fmt: str,
+) -> (Vec<FormatFragment>, u64) {
+    let out = Vec.with_capacity<FormatFragment>(frag_ranges.len())
+    let source = context.source_text.clone()
+    let line_starts = context.line_start_positions.clone()
+    let num_frags = frag_ranges.len()
+    let delim_len = 1u64
+    let n_quotes = 1i32
+    let i = 0u64
+    while i < num_frags {
+        let r = frag_ranges[i].clone()
+        let start_line = r.start_line()
+        let end_line = r.end_line()
+        let start_col = r.start_column()
+        let end_col = r.end_column()
+        let lines_ok = start_line >= 1i32 && end_line >= 1i32
+            && start_line.to_u64() <= line_starts.len()
+            && end_line.to_u64() <= line_starts.len()
+            && start_col >= 0i32 && end_col >= 0i32
+        if lines_ok {
+            let start_index = line_starts[(start_line - 1i32).to_u64()] + start_col.to_u64()
+            let end_index = line_starts[(end_line - 1i32).to_u64()] + end_col.to_u64()
+            if end_index >= start_index && start_index <= source.len() && end_index <= source.len()
+                && source.is_char_boundary(start_index) && source.is_char_boundary(end_index) {
+                let r_length = end_index - start_index
+                let offset = 1u64
+                if i == 0u64 {
+                    let full = source[start_index..end_index].clone()
+                    let dollars = 0u64
+                    while dollars < full.len() && full.byte(dollars) == 36u8 {
+                        dollars += 1u64
+                    }
+                    delim_len = dollars
+                    let triple = ""
+                    let k = 0u64
+                    while k < delim_len {
+                        triple.push("$")
+                        k += 1u64
+                    }
+                    triple.push("\"\"\"")
+                    if full.starts_with(triple.clone()) {
+                        n_quotes = 3i32
+                        offset = triple.len()
+                    } else if full.starts_with("$@\"".clone()) {
+                        offset = 3u64
+                    } else if full.starts_with("@$\"".clone()) {
+                        offset = 3u64
+                    } else if full.starts_with("$\"".clone()) {
+                        offset = 2u64
+                    } else if full.starts_with("@\"".clone()) {
+                        offset = 2u64
+                    } else {
+                        offset = 1u64
+                    }
+                } else {
+                    offset = 1u64
+                }
+                let closing_cut = if i + 1u64 == num_frags { n_quotes.to_u64() } else { delim_len }
+                let total_cut = offset + closing_cut
+                let frag_len = if r_length >= total_cut { r_length - total_cut } else { 0u64 }
+                let a = start_index + offset
+                let b = a + frag_len
+                if b <= source.len() && source.is_char_boundary(a) && source.is_char_boundary(b) {
+                    out.push(FormatFragment {
+                        offset
+                        text: source[a..b].clone()
+                        range: r.clone()
+                    })
+                } else {
+                    fmt_make_fmts_fallback(mut out, fmt.clone(), r.clone())
+                }
+                i += 1u64
+                continue
+            }
+        }
+        fmt_make_fmts_fallback(mut out, fmt.clone(), r.clone())
+        i += 1u64
+    }
+    (out, delim_len)
+}
+
+// ---------------------------------------------------------------------------
+// Specifier scanner primitives
+// ---------------------------------------------------------------------------
+
+fn fmt_parse_position(fmt: str, start: u64) -> (Option<u64>, u64) fails { FmtParseError } {
+    let len = fmt.len()
+    let b = fmt.byte(start)
+    if b < 49u8 || b > 57u8 {
+        return (Option.None, start)
+    }
+    let n = (b - 48u8).to_u64()
+    let pos = start + 1u64
+    while true {
+        if pos >= len {
+            fail FmtParseError { message: util.fscomp.for_bad_precision() }
+        }
+        let c = fmt.byte(pos)
+        if fmt_is_digit(c) {
+            n = n * 10u64 + (c - 48u8).to_u64()
+            pos += 1u64
+        } else if c == 36u8 {
+            return (Option.Some(n), pos + 1u64)
+        } else {
+            // Not followed by '$': the leading digit is a width, not a position.
+            return (Option.None, start)
+        }
+    }
+    (Option.None, start)
+}
+
+fn fmt_parse_flags_internal(
+    mut info: FormatInfoRegister,
+    fmt: str,
+    start: u64,
+) -> u64 fails { FmtParseError } {
+    let len = fmt.len()
+    let pos = start
+    while true {
+        if pos >= len {
+            fail FmtParseError { message: util.fscomp.for_missing_format_specifier() }
+        }
+        let c = fmt.byte(pos)
+        if c == 45u8 { // '-'
+            if info.left_justify {
+                fail FmtParseError { message: util.fscomp.for_flag_set_twice("-".clone()) }
+            }
+            info.left_justify = true
+            pos += 1u64
+        } else if c == 43u8 { // '+'
+            match info.num_prefix_if_pos {
+                .Some(_) => fail FmtParseError { message: util.fscomp.for_prefix_flag_space_plus_set_twice() }
+                .None => info.num_prefix_if_pos = Option.Some(43u8)
+            }
+            pos += 1u64
+        } else if c == 48u8 { // '0'
+            if info.add_zeros {
+                fail FmtParseError { message: util.fscomp.for_flag_set_twice("0".clone()) }
+            }
+            info.add_zeros = true
+            pos += 1u64
+        } else if c == 32u8 { // ' '
+            match info.num_prefix_if_pos {
+                .Some(_) => fail FmtParseError { message: util.fscomp.for_prefix_flag_space_plus_set_twice() }
+                .None => info.num_prefix_if_pos = Option.Some(32u8)
+            }
+            pos += 1u64
+        } else if c == 35u8 { // '#'
+            fail FmtParseError { message: util.fscomp.for_hash_specifier_is_invalid() }
+        } else {
+            return pos
+        }
+    }
+    pos
+}
+
+/// Public wrapper over the reference `Parse.flags`: parse `- + 0 ' '`/# modifiers.
+pub fn parse_format_flags(
+    mut info: FormatInfoRegister,
+    fmt: str,
+    start: u64,
+) -> Result<u64, str> {
+    try {
+        let pos = fmt_parse_flags_internal(mut info, fmt.clone(), start)?
+        .Ok(pos)
+    } catch {
+        FmtParseError { message } => .Err(message)
+    }
+}
+
+fn fmt_digits_precision(fmt: str, start: u64) -> u64 fails { FmtParseError } {
+    let pos = start
+    let len = fmt.len()
+    while true {
+        if pos >= len {
+            fail FmtParseError { message: util.fscomp.for_bad_precision() }
+        }
+        if fmt_is_digit(fmt.byte(pos)) {
+            pos += 1u64
+        } else {
+            return pos
+        }
+    }
+    pos
+}
+
+fn fmt_precision_internal(
+    mut info: FormatInfoRegister,
+    fmt: str,
+    start: u64,
+) -> (bool, u64) fails { FmtParseError } {
+    let len = fmt.len()
+    if start >= len {
+        fail FmtParseError { message: util.fscomp.for_bad_width() }
+    }
+    let c = fmt.byte(start)
+    if fmt_is_digit(c) {
+        info.precision = true
+        let after = fmt_digits_precision(fmt.clone(), start + 1u64)?
+        (false, after)
+    } else if c == 42u8 { // '*'
+        info.precision = true
+        (true, start + 1u64)
+    } else {
+        fail FmtParseError { message: util.fscomp.for_precision_missing_after_dot() }
+    }
+}
+
+fn fmt_optional_dot_and_precision_internal(
+    mut info: FormatInfoRegister,
+    fmt: str,
+    start: u64,
+) -> (bool, u64) fails { FmtParseError } {
+    if start >= fmt.len() {
+        fail FmtParseError { message: util.fscomp.for_bad_precision() }
+    }
+    if fmt.byte(start) == 46u8 { // '.'
+        fmt_precision_internal(mut info, fmt.clone(), start + 1u64)?
+    } else {
+        (false, start)
+    }
+}
+
+fn fmt_digits_width_and_precision_internal(
+    mut info: FormatInfoRegister,
+    fmt: str,
+    start: u64,
+    initial_acc: u64,
+) -> (Option<u64>, bool, u64) fails { FmtParseError } {
+    let pos = start
+    let n = initial_acc
+    let len = fmt.len()
+    while true {
+        if pos >= len {
+            fail FmtParseError { message: util.fscomp.for_bad_precision() }
+        }
+        let c = fmt.byte(pos)
+        if fmt_is_digit(c) {
+            n = n * 10u64 + (c - 48u8).to_u64()
+            pos += 1u64
+        } else {
+            let (prec_arg, after) = fmt_optional_dot_and_precision_internal(mut info, fmt.clone(), pos)?
+            return (Option.Some(n), prec_arg, after)
+        }
+    }
+    (Option.None, false, pos)
+}
+
+fn fmt_width_and_precision_internal(
+    mut info: FormatInfoRegister,
+    fmt: str,
+    start: u64,
+) -> (bool, Option<u64>, bool, u64) fails { FmtParseError } {
+    if start >= fmt.len() {
+        fail FmtParseError { message: util.fscomp.for_bad_precision() }
+    }
+    let c = fmt.byte(start)
+    if fmt_is_digit(c) {
+        let (width_value, prec_arg, after) =
+            fmt_digits_width_and_precision_internal(mut info, fmt.clone(), start, 0u64)?
+        (false, width_value, prec_arg, after)
+    } else if c == 42u8 { // '*'
+        let (prec_arg, after) =
+            fmt_optional_dot_and_precision_internal(mut info, fmt.clone(), start + 1u64)?
+        (true, Option.None, prec_arg, after)
+    } else {
+        let (prec_arg, after) =
+            fmt_optional_dot_and_precision_internal(mut info, fmt.clone(), start)?
+        (false, Option.None, prec_arg, after)
+    }
+}
+
+fn fmt_check_other_flags(info: FormatInfoRegister, ch: u8) fails { FmtParseError } {
+    let cs = fmt_char_str(ch)
+    if info.precision {
+        fail FmtParseError { message: util.fscomp.for_format_doesnt_support_precision(cs.clone()) }
+    }
+    if info.add_zeros {
+        fail FmtParseError { message: util.fscomp.for_does_not_support_zero_flag(cs.clone()) }
+    }
+    match info.num_prefix_if_pos {
+        .Some(n) => fail FmtParseError {
+            message: util.fscomp.for_does_not_support_prefix_flag(cs.clone(), fmt_char_str(n))
+        }
+        .None => ()
+    }
+}
+
+fn fmt_skip_possible_interpolation_hole(
+    is_interpolated: bool,
+    is_formattable_string: bool,
+    fmt: str,
+    pos: u64,
+) -> u64 fails { FmtParseError } {
+    if !is_interpolated { return pos }
+    let len = fmt.len()
+    if pos + 1u64 < len && fmt.byte(pos) == 37u8 && fmt.byte(pos + 1u64) == 80u8 {
+        let i = pos + 2u64
+        if i + 1u64 < len && fmt.byte(i) == 40u8 && fmt.byte(i + 1u64) == 41u8 {
+            if is_formattable_string {
+                fail FmtParseError { message: util.fscomp.for_format_invalid_for_interpolated4() }
+            }
+            return i + 2u64
+        } else {
+            fail FmtParseError { message: util.fscomp.for_format_invalid_for_interpolated2() }
+        }
+    } else {
+        fail FmtParseError { message: util.fscomp.for_format_invalid_for_interpolated() }
+    }
+    pos
+}
+
+fn fmt_find_close_paren(fmt: str, start: u64) -> Option<u64> {
+    let j = start
+    while j < fmt.len() {
+        if fmt.byte(j) == 41u8 { return Option.Some(j) }
+        j += 1u64
+    }
+    Option.None
+}
+
+fn fmt_require_and_skip_interpolation_hole_format(
+    fmt: str,
+    start: u64,
+    width_value: Option<u64>,
+    left_justify: bool,
+    hole_count: u64,
+) -> (str, u64) fails { FmtParseError } {
+    let len = fmt.len()
+    if start < len && fmt.byte(start) == 40u8 { // '('
+        match fmt_find_close_paren(fmt.clone(), start + 1u64) {
+            .Some(i2) => {
+                let alignment = match width_value.clone() {
+                    .Some(w) => {
+                        let s = ","
+                        if left_justify { s.push("-") }
+                        std.text.push_u64(mut s, w)
+                        s
+                    }
+                    .None => ""
+                }
+                let num_fmt = if i2 == start + 1u64 {
+                    ""
+                } else {
+                    let s = ":"
+                    s.push(fmt[start + 1u64..i2].clone())
+                    s
+                }
+                let hole = "{"
+                std.text.push_u64(mut hole, hole_count)
+                hole.push(alignment)
+                hole.push(num_fmt)
+                hole.push("}")
+                (hole, i2 + 1u64)
+            }
+            .None => fail FmtParseError { message: util.fscomp.for_format_invalid_for_interpolated3() }
+        }
+    } else {
+        fail FmtParseError { message: util.fscomp.for_format_invalid_for_interpolated3() }
+    }
+}
+
+fn fmt_collect_specifier_location(
+    mut p: FmtParserState,
+    frag_line: i32,
+    start_frag_col: i32,
+    cur_frag_col: i32,
+    num_std_args: u64,
+    width_arg: bool,
+    precision_arg: bool,
+) {
+    if !p.has_context { return }
+    let num_args = num_std_args
+        + if width_arg { 1u64 } else { 0u64 }
+        + if precision_arg { 1u64 } else { 0u64 }
+    let start = util.Position.new(frag_line, start_frag_col)
+    let ending = util.Position.new(frag_line, cur_frag_col + 1i32)
+    let r = util.Range.from_positions(p.m.file_index(), start, ending)
+    p.specifier_locations.push((r, num_args))
+}
+
+// ---------------------------------------------------------------------------
+// Parser state and scanner
+// ---------------------------------------------------------------------------
+
+struct FmtParserState {
+    m: util.Range
+    fmt: str
+    len: u64
+    fragments: Vec<(u64, u64, util.Range)>
+    frag_cursor: u64
+    i: u64
+    frag_line: i32
+    frag_col: i32
+    delim_len: u64
+    is_interpolated: bool
+    is_formattable_string: bool
+    has_context: bool
+    use_reflection_free: bool
+    acc: Vec<(Option<u64>, typed.tt.TType)>
+    specifier_locations: Vec<(util.Range, u64)>
+    dotnet: str
+    hole_count: u64
+    percent_a_tys: Vec<typed.tt.TType>
+    printer_arg_ty: typed.tt.TType
+    printer_residue_ty: typed.tt.TType
+}
+
+fn fmt_advance_fragment(mut p: FmtParserState) {
+    while p.frag_cursor < p.fragments.len()
+        && p.i >= p.fragments[p.frag_cursor].0 {
+        let fr = p.fragments[p.frag_cursor].clone()
+        let r = fr.2
+        p.frag_line = r.start_line()
+        p.frag_col = r.start_column() + fr.1.to_i32()
+        p.frag_cursor += 1u64
+    }
+}
+
+fn fmt_parse_specifier(
+    mut p: FmtParserState,
+    mut w: typed.tt.ImportWorld,
+) fails { FmtParseError } {
+    let fmt = p.fmt.clone()
+    let len = p.len
+    let start_frag_col = p.frag_col
+    let frag_line = p.frag_line
+    let i0 = p.i
+    let n_percent = 0u64
+    let j = i0
+    while j < len && fmt.byte(j) == 37u8 { // '%'
+        n_percent += 1u64
+        j += 1u64
+    }
+
+    // '%%' literal escape (only when not using multi-'%' interpolation delimiters).
+    if p.delim_len <= 1u64 && i0 + 1u64 < len
+        && fmt.byte(i0) == 37u8 && fmt.byte(i0 + 1u64) == 37u8 {
+        if p.has_context {
+            let start = util.Position.new(frag_line, start_frag_col)
+            let ending = util.Position.new(frag_line, start_frag_col + 2i32)
+            let r = util.Range.from_positions(p.m.file_index(), start, ending)
+            p.specifier_locations.push((r, 0u64))
+        }
+        p.dotnet.push("%")
+        p.i = i0 + 2u64
+        p.frag_col = start_frag_col + 2i32
+        return
+    }
+
+    // Multi-'%' interpolation delimiter literal percent run shorter than the delimiter.
+    if p.delim_len > 1u64 && n_percent < p.delim_len {
+        let chunk = fmt[i0..i0 + n_percent].clone()
+        p.dotnet.push(chunk)
+        p.i = i0 + n_percent
+        p.frag_col = start_frag_col + n_percent.to_i32()
+        return
+    }
+
+    let frag_col = start_frag_col
+    let i = i0
+    if p.delim_len > 1u64 {
+        if n_percent > p.delim_len {
+            let extra = n_percent - p.delim_len
+            let chunk = fmt[i0..i0 + extra].clone()
+            p.dotnet.push(chunk)
+        }
+        frag_col = start_frag_col + n_percent.to_i32()
+        i = i0 + n_percent
+    } else {
+        frag_col = start_frag_col + 1i32
+        i = i0 + 1u64
+    }
+
+    if i >= len {
+        fail FmtParseError { message: util.fscomp.for_missing_format_specifier() }
+    }
+
+    let info = FormatInfoRegister.new()
+    let old_i = i
+    let (posi, after_pos) = fmt_parse_position(fmt.clone(), i)?
+    i = after_pos
+    frag_col = frag_col + (i - old_i).to_i32()
+
+    old_i = i
+    i = fmt_parse_flags_internal(mut info, fmt.clone(), i)?
+    frag_col = frag_col + (i - old_i).to_i32()
+
+    old_i = i
+    let (width_arg, width_value, precision_arg, after_wp) =
+        fmt_width_and_precision_internal(mut info, fmt.clone(), i)?
+    i = after_wp
+    frag_col = frag_col + (i - old_i).to_i32()
+
+    if i >= len {
+        fail FmtParseError { message: util.fscomp.for_bad_precision() }
+    }
+
+    let int_ty = fmt_core_ty(w, "int".clone())
+    if precision_arg {
+        p.acc.push((fmt_opt_add_one(posi.clone()), int_ty.clone()))
+    }
+    if width_arg {
+        p.acc.push((fmt_opt_add_one(posi.clone()), int_ty.clone()))
+    }
+
+    let ch = fmt.byte(i)
+
+    if ch == 100u8 || ch == 105u8 || ch == 117u8 || ch == 66u8
+        || ch == 111u8 || ch == 120u8 || ch == 88u8 { // d i u B o x X
+        if info.precision {
+            fail FmtParseError {
+                message: util.fscomp.for_format_doesnt_support_precision(fmt_char_str(ch))
+            }
+        }
+        fmt_collect_specifier_location(mut p, frag_line, start_frag_col, frag_col, 1u64, width_arg, precision_arg)
+        let next_i = fmt_skip_possible_interpolation_hole(
+            p.is_interpolated, p.is_formattable_string, fmt.clone(), i + 1u64)?
+        p.acc.push((posi.clone(), mk_flexible_int_format_typar(mut w, p.m.clone())))
+        p.i = next_i
+        p.frag_col = frag_col + 1i32
+        return
+    }
+    if ch == 108u8 || ch == 76u8 { // l L
+        if info.precision {
+            fail FmtParseError {
+                message: util.fscomp.for_format_doesnt_support_precision(fmt_char_str(ch))
+            }
+        }
+        if i + 1u64 >= len {
+            fail FmtParseError { message: util.fscomp.for_bad_format_specifier() }
+        }
+        // Reference always rejects l/L as unnecessary (the following match is unreachable).
+        fail FmtParseError { message: util.fscomp.for_l_is_unnecessary() }
+    }
+    if ch == 104u8 || ch == 72u8 { // h H
+        fail FmtParseError { message: util.fscomp.for_h_is_unnecessary() }
+    }
+    if ch == 77u8 { // M
+        fmt_collect_specifier_location(mut p, frag_line, start_frag_col, frag_col, 1u64, width_arg, precision_arg)
+        let next_i = fmt_skip_possible_interpolation_hole(
+            p.is_interpolated, p.is_formattable_string, fmt.clone(), i + 1u64)?
+        p.acc.push((posi.clone(), mk_flexible_decimal_format_typar(mut w, p.m.clone())))
+        p.i = next_i
+        p.frag_col = frag_col + 1i32
+        return
+    }
+    if ch == 102u8 || ch == 70u8 || ch == 101u8 || ch == 69u8
+        || ch == 103u8 || ch == 71u8 { // f F e E g G
+        fmt_collect_specifier_location(mut p, frag_line, start_frag_col, frag_col, 1u64, width_arg, precision_arg)
+        let next_i = fmt_skip_possible_interpolation_hole(
+            p.is_interpolated, p.is_formattable_string, fmt.clone(), i + 1u64)?
+        p.acc.push((posi.clone(), mk_flexible_float_format_typar(mut w, p.m.clone())))
+        p.i = next_i
+        p.frag_col = frag_col + 1i32
+        return
+    }
+    if ch == 98u8 { // b
+        fmt_check_other_flags(info.clone(), ch)?
+        fmt_collect_specifier_location(mut p, frag_line, start_frag_col, frag_col, 1u64, width_arg, precision_arg)
+        let next_i = fmt_skip_possible_interpolation_hole(
+            p.is_interpolated, p.is_formattable_string, fmt.clone(), i + 1u64)?
+        p.acc.push((posi.clone(), fmt_core_ty(w, "bool".clone())))
+        p.i = next_i
+        p.frag_col = frag_col + 1i32
+        return
+    }
+    if ch == 99u8 { // c
+        fmt_check_other_flags(info.clone(), ch)?
+        fmt_collect_specifier_location(mut p, frag_line, start_frag_col, frag_col, 1u64, width_arg, precision_arg)
+        let next_i = fmt_skip_possible_interpolation_hole(
+            p.is_interpolated, p.is_formattable_string, fmt.clone(), i + 1u64)?
+        p.acc.push((posi.clone(), fmt_core_ty(w, "char".clone())))
+        p.i = next_i
+        p.frag_col = frag_col + 1i32
+        return
+    }
+    if ch == 115u8 { // s
+        fmt_check_other_flags(info.clone(), ch)?
+        fmt_collect_specifier_location(mut p, frag_line, start_frag_col, frag_col, 1u64, width_arg, precision_arg)
+        let next_i = fmt_skip_possible_interpolation_hole(
+            p.is_interpolated, p.is_formattable_string, fmt.clone(), i + 1u64)?
+        p.acc.push((posi.clone(), string_format_ty(w)))
+        p.i = next_i
+        p.frag_col = frag_col + 1i32
+        return
+    }
+    if ch == 79u8 { // O
+        fmt_check_other_flags(info.clone(), ch)?
+        fmt_collect_specifier_location(mut p, frag_line, start_frag_col, frag_col, 1u64, width_arg, precision_arg)
+        let next_i = fmt_skip_possible_interpolation_hole(
+            p.is_interpolated, p.is_formattable_string, fmt.clone(), i + 1u64)?
+        p.acc.push((posi.clone(), fmt_new_inference_ty(mut w)))
+        p.i = next_i
+        p.frag_col = frag_col + 1i32
+        return
+    }
+    if ch == 80u8 && p.is_interpolated { // P
+        // Reference emits warning 3579 (alwaysUseTypedStringInterpolation); no sink here.
+        fmt_check_other_flags(info.clone(), ch)?
+        let (hole, next_i) = fmt_require_and_skip_interpolation_hole_format(
+            fmt.clone(), i + 1u64, width_value.clone(), info.left_justify, p.hole_count)?
+        p.dotnet.push(hole)
+        p.hole_count += 1u64
+        p.acc.push((posi.clone(), fmt_new_inference_ty(mut w)))
+        p.i = next_i
+        p.frag_col = start_frag_col
+        return
+    }
+    if ch == 65u8 { // A
+        if p.use_reflection_free {
+            fail FmtParseError { message: util.fscomp.for_percent_a_in_reflection_free_code() }
+        }
+        let prefix_ok = match info.num_prefix_if_pos.clone() {
+            .None => true
+            .Some(n) => n == 43u8 // '+'
+        }
+        if !prefix_ok {
+            let n = info.num_prefix_if_pos ?? 32u8
+            fail FmtParseError {
+                message: util.fscomp.for_does_not_support_prefix_flag("A".clone(), fmt_char_str(n))
+            }
+        }
+        fmt_collect_specifier_location(mut p, frag_line, start_frag_col, frag_col, 1u64, width_arg, precision_arg)
+        let next_i = fmt_skip_possible_interpolation_hole(
+            p.is_interpolated, p.is_formattable_string, fmt.clone(), i + 1u64)?
+        let a_ty = fmt_new_inference_ty(mut w)
+        p.percent_a_tys.push(a_ty.clone())
+        p.acc.push((posi.clone(), a_ty))
+        p.i = next_i
+        p.frag_col = frag_col + 1i32
+        return
+    }
+    if ch == 97u8 { // a
+        fmt_check_other_flags(info.clone(), ch)?
+        let a_ty = fmt_new_inference_ty(mut w)
+        let inner_residue = typed.tt.mk_fun_ty(w, a_ty.clone(), p.printer_residue_ty.clone())
+        let f_ty = typed.tt.mk_fun_ty(w, p.printer_arg_ty.clone(), inner_residue)
+        fmt_collect_specifier_location(mut p, frag_line, start_frag_col, frag_col, 2u64, width_arg, precision_arg)
+        let next_i = fmt_skip_possible_interpolation_hole(
+            p.is_interpolated, p.is_formattable_string, fmt.clone(), i + 1u64)?
+        p.acc.push((posi.clone(), f_ty))
+        p.acc.push((fmt_opt_add_one(posi.clone()), a_ty))
+        p.i = next_i
+        p.frag_col = frag_col + 1i32
+        return
+    }
+    if ch == 116u8 { // t
+        fmt_check_other_flags(info.clone(), ch)?
+        fmt_collect_specifier_location(mut p, frag_line, start_frag_col, frag_col, 1u64, width_arg, precision_arg)
+        let next_i = fmt_skip_possible_interpolation_hole(
+            p.is_interpolated, p.is_formattable_string, fmt.clone(), i + 1u64)?
+        let f_ty = typed.tt.mk_fun_ty(w, p.printer_arg_ty.clone(), p.printer_residue_ty.clone())
+        p.acc.push((posi.clone(), f_ty))
+        p.i = next_i
+        p.frag_col = frag_col + 1i32
+        return
+    }
+    if ch == 37u8 { // '%' with flags/width/precision: accepted with warning 3376 in reference.
+        fmt_collect_specifier_location(mut p, frag_line, start_frag_col, frag_col, 0u64, width_arg, precision_arg)
+        p.dotnet.push("%")
+        p.i = i + 1u64
+        p.frag_col = frag_col + 1i32
+        return
+    }
+    fail FmtParseError {
+        message: util.fscomp.for_bad_format_specifier_general(fmt_char_at(fmt.clone(), i))
+    }
+}
+
+fn fmt_parse_internal_impl(
+    mut w: typed.tt.ImportWorld,
+    m: util.Range,
+    frag_ranges: Vec<util.Range>,
+    is_interpolated: bool,
+    is_formattable_string: bool,
+    context: Option<FormatStringCheckContext>,
+    fmt: str,
+    printer_arg_ty: typed.tt.TType,
+    printer_residue_ty: typed.tt.TType,
+    use_reflection_free_code_gen: bool,
+) -> ParsedFormatInternal fails { FmtParseError } {
+    let has_context = context.is_some()
+    let fmt_text = fmt.clone()
+    let fragments = Vec.new<(u64, u64, util.Range)>()
+    let delim_len = 1u64
+
+    match context {
+        .Some(ctx) => {
+            if frag_ranges.len() > 0u64 {
+                let (fmts, dlen) = make_fmts(ctx, frag_ranges.clone(), fmt.clone())
+                delim_len = dlen
+                let joined = ""
+                let pos = 0u64
+                let idx = 0u64
+                while idx < fmts.len() {
+                    if idx > 0u64 {
+                        joined.push("%P()")
+                        pos += 4u64
+                    }
+                    let f = fmts[idx].clone()
+                    fragments.push((pos, f.offset, f.range.clone()))
+                    let chunk = f.text.clone()
+                    let chunk_len = chunk.len()
+                    joined.push(chunk)
+                    pos += chunk_len
+                    idx += 1u64
+                }
+                fmt_text = joined
+            } else {
+                fmt_text = escape_dotnet_format_string(fmt.clone())
+                fragments.push((0u64, 1u64, m.clone()))
+                delim_len = 1u64
+            }
+        }
+        .None => {
+            fmt_text = escape_dotnet_format_string(fmt.clone())
+            fragments.push((0u64, 1u64, m.clone()))
+            delim_len = 1u64
+        }
+    }
+
+    let p = FmtParserState {
+        m: m.clone()
+        fmt: fmt_text.clone()
+        len: fmt_text.len()
+        fragments: fragments.clone()
+        frag_cursor: 0u64
+        i: 0u64
+        frag_line: 0i32
+        frag_col: m.start_column()
+        delim_len: delim_len
+        is_interpolated: is_interpolated
+        is_formattable_string: is_formattable_string
+        has_context: has_context
+        use_reflection_free: use_reflection_free_code_gen
+        acc: Vec.new<(Option<u64>, typed.tt.TType)>()
+        specifier_locations: Vec.new<(util.Range, u64)>()
+        dotnet: ""
+        hole_count: 0u64
+        percent_a_tys: Vec.new<typed.tt.TType>()
+        printer_arg_ty: printer_arg_ty.clone()
+        printer_residue_ty: printer_residue_ty.clone()
+    }
+
+    while true {
+        fmt_advance_fragment(mut p)
+        if p.i >= p.len {
+            break
+        }
+        let b = p.fmt.byte(p.i)
+        if b == 37u8 { // '%'
+            fmt_parse_specifier(mut p, mut w)?
+            continue
+        }
+        if b == 10u8 { // '\n'
+            p.dotnet.push("\n")
+            p.i += 1u64
+            p.frag_line += 1i32
+            p.frag_col = 0i32
+            continue
+        }
+        let n = fmt_utf8_char_len(b)
+        let end = if p.i + n <= p.len { p.i + n } else { p.i + 1u64 }
+        let chunk = p.fmt[p.i..end].clone()
+        let units = if end - p.i == 4u64 { 2i32 } else { 1i32 }
+        p.dotnet.push(chunk)
+        p.i = end
+        p.frag_col += units
+    }
+
+    // Positional specifiers are parsed to keep reference diagnostics but are never allowed.
+    let all_none = true
+    for pair in p.acc.clone() {
+        match pair.0 {
+            .Some(_) => all_none = false
+            .None => ()
+        }
+    }
+    if !all_none {
+        fail FmtParseError { message: util.fscomp.for_positional_specifiers_not_permitted() }
+    }
+
+    ParsedFormatInternal {
+        arg_tys: p.acc.clone()
+        specifier_locations: p.specifier_locations.clone()
+        dotnet_format_string: p.dotnet.clone()
+        percent_a_tys: p.percent_a_tys.clone()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public entry points
+// ---------------------------------------------------------------------------
+
+pub fn parse_format_string_internal(
+    mut w: typed.tt.ImportWorld,
+    m: util.Range,
+    frag_ranges: Vec<util.Range>,
+    is_interpolated: bool,
+    is_formattable_string: bool,
+    context: Option<FormatStringCheckContext>,
+    fmt: str,
+    printer_arg_ty: typed.tt.TType,
+    printer_residue_ty: typed.tt.TType,
+    use_reflection_free_code_gen: bool,
+) -> Result<ParsedFormatInternal, str> {
+    try {
+        let res = fmt_parse_internal_impl(
+            mut w,
+            m.clone(),
+            frag_ranges.clone(),
+            is_interpolated,
+            is_formattable_string,
+            context.clone(),
+            fmt.clone(),
+            printer_arg_ty.clone(),
+            printer_residue_ty.clone(),
+            use_reflection_free_code_gen,
+        )?
+        .Ok(res)
+    } catch {
+        FmtParseError { message } => .Err(message)
+    }
+}
+
+pub fn parse_format_string(
+    mut w: typed.tt.ImportWorld,
+    m: util.Range,
+    frag_ranges: Vec<util.Range>,
+    is_interpolated: bool,
+    is_formattable_string: bool,
+    context: Option<FormatStringCheckContext>,
+    fmt: str,
+    printer_arg_ty: typed.tt.TType,
+    printer_residue_ty: typed.tt.TType,
+    printer_result_ty: typed.tt.TType,
+    use_reflection_free_code_gen: bool,
+) -> Result<ParsedFormatString, str> {
+    let internal = match parse_format_string_internal(
+        mut w,
+        m.clone(),
+        frag_ranges.clone(),
+        is_interpolated,
+        is_formattable_string,
+        context.clone(),
+        fmt.clone(),
+        printer_arg_ty.clone(),
+        printer_residue_ty.clone(),
+        use_reflection_free_code_gen,
+    ) {
+        .Ok(r) => r
+        .Err(e) => return .Err(e)
+    }
+
+    let arg_types = Vec.with_capacity<typed.tt.TType>(internal.arg_tys.len())
+    for pair in internal.arg_tys.clone() {
+        arg_types.push(pair.1.clone())
+    }
+
+    // Reference: List.foldBack (mkFunTy g) argTys printerResultTy.
+    let printer_ty = printer_result_ty.clone()
+    let i = arg_types.len()
+    while i > 0u64 {
+        i -= 1u64
+        printer_ty = typed.tt.mk_fun_ty(w, arg_types[i].clone(), printer_ty.clone())
+    }
+    let printer_tuple_ty = typed.tt.mk_ref_tupled_ty(w, arg_types.clone())
+
+    .Ok(ParsedFormatString {
+        arg_tys: internal.arg_tys.clone()
+        printer_ty
+        printer_tuple_ty
+        percent_a_tys: internal.percent_a_tys.clone()
+        specifier_locations: internal.specifier_locations.clone()
+        dotnet_format_string: internal.dotnet_format_string.clone()
+    })
+}
+
+pub fn try_count_format_string_arguments(
+    mut w: typed.tt.ImportWorld,
+    m: util.Range,
+    is_interpolated: bool,
+    fmt: str,
+    printer_arg_ty: typed.tt.TType,
+    printer_residue_ty: typed.tt.TType,
+    use_reflection_free_code_gen: bool,
+) -> Option<u64> {
+    match parse_format_string_internal(
+        mut w,
+        m,
+        Vec.new<util.Range>(),
+        is_interpolated,
+        false,
+        Option.None,
+        fmt,
+        printer_arg_ty,
+        printer_residue_ty,
+        use_reflection_free_code_gen,
+    ) {
+        .Ok(res) => Option.Some(res.arg_tys.len())
+        .Err(_) => Option.None
+    }
+}

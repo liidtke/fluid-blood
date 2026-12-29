@@ -1,0 +1,4460 @@
+/// Tests for the F# LexFilter port: oracle `--lexfilter` token dumps plus API
+/// invariants (trivia preservation, EOF, no token loss).
+namespace syntax
+
+priv fn lf_hex_digit_lower(x: u32) -> str {
+    let digits = "0123456789abcdef"
+    digits[x.to_u64()..x.to_u64() + 1u64].clone()
+}
+
+priv fn lf_escape(s: str) -> str {
+    let out = ""
+    for c: u32 in s.chars() {
+        if c == 92u32 { out.push("\\\\") }
+        else if c == 10u32 { out.push("\\n") }
+        else if c == 13u32 { out.push("\\r") }
+        else if c == 9u32 { out.push("\\t") }
+        else if c < 32u32 || c == 127u32 {
+            out.push("\\u")
+            out.push(lf_hex_digit_lower((c >> 12u32) & 15u32))
+            out.push(lf_hex_digit_lower((c >> 8u32) & 15u32))
+            out.push(lf_hex_digit_lower((c >> 4u32) & 15u32))
+            out.push(lf_hex_digit_lower(c & 15u32))
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+priv fn lf_dump_line(t: Token) -> str {
+    let out = ""
+    let r = t.range
+    std.text.push_i64(mut out, r.start_line().to_i64())
+    out.push(":")
+    std.text.push_i64(mut out, (r.start_column() + 1i32).to_i64())
+    out.push("-")
+    std.text.push_i64(mut out, r.end_line().to_i64())
+    out.push(":")
+    std.text.push_i64(mut out, (r.end_column() + 1i32).to_i64())
+    out.push("\t")
+    out.push(token_kind_name(t.kind))
+    out.push("\t")
+    out.push(lf_escape(t.text))
+    out
+}
+
+priv fn lf_dump(source: str, skip_trivia: bool) -> str {
+    let opts = LexOptions.default()
+    opts.skip_trivia = skip_trivia
+    let res = tokenize_filtered(source, opts)
+    let out = ""
+    let first = true
+    for t: Token in res.tokens {
+        let name = token_kind_name(t.kind)
+        if name != "None" {
+            if !first { out.push("\n") }
+            first = false
+            out.push(lf_dump_line(t))
+        }
+    }
+    out
+}
+
+priv fn lf_check(label: str, source: str, skip_trivia: bool, expected: str) {
+    let got = lf_dump(source, skip_trivia)
+    if got != expected {
+        dbg("MISMATCH ${label}")
+        dbg("GOT:")
+        dbg(got.clone())
+        dbg("EXPECTED:")
+        dbg(expected.clone())
+    }
+    assert got == expected
+}
+
+test "oracle lexfilter lf1 let chain" {
+    let src = "let x = 1\nlet y = x + 2\n"
+    let expected = r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Int32	1
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	y
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Identifier	x
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:12	AdjacentPrefixOperator	+
+2:12-2:13	WhitespaceTrivia	 
+2:13-2:14	Int32	2
+2:14-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#
+    lf_check("lf1", src, false, expected)
+}
+
+test "oracle lexfilter lf3 if/then/else nested" {
+    let src = "let f x =\n  if x then\n    1\n  else\n    2\n"
+    let expected = r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Identifier	x
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Equals	=
+1:10-2:1	OffsideBlockBegin	\n
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:5	If	if
+2:5-2:6	WhitespaceTrivia	 
+2:6-2:7	Identifier	x
+2:7-2:8	WhitespaceTrivia	 
+2:8-2:12	OffsideThen	then
+2:12-3:1	OffsideBlockBegin	\n
+2:12-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:5	WhitespaceTrivia	    
+3:5-3:6	Int32	1
+3:6-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:7	OffsideElse	else
+4:7-5:1	OffsideBlockBegin	\n
+4:7-5:1	WhitespaceTrivia	\n
+5:2-5:1	OffsideBlockSep	
+5:1-5:5	WhitespaceTrivia	    
+5:5-5:6	Int32	2
+5:6-6:1	WhitespaceTrivia	\n"#
+    lf_check("lf3", src, false, expected)
+}
+
+test "oracle lexfilter simple parenthesized block" {
+    let src = "let x = (\n  1\n)\n"
+    let expected = r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	LeftParenthesis	(
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:4	Int32	1
+2:4-3:1	WhitespaceTrivia	\n
+3:2-4:1	WhitespaceTrivia	\n
+4:1-4:1	OffsideDeclEnd	"#
+    lf_check("parens", src, false, expected)
+}
+
+test "oracle lexfilter simple if/then/else single line" {
+    let src = "let x = if a then b else c\n"
+    let expected = r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:11	If	if
+1:11-1:12	WhitespaceTrivia	 
+1:12-1:13	Identifier	a
+1:13-1:14	WhitespaceTrivia	 
+1:14-1:18	OffsideThen	then
+1:18-1:19	OffsideBlockBegin	 
+1:18-1:19	WhitespaceTrivia	 
+1:19-1:20	Identifier	b
+1:20-1:21	WhitespaceTrivia	 
+1:21-1:25	OffsideElse	else
+1:25-1:26	OffsideBlockBegin	 
+1:25-1:26	WhitespaceTrivia	 
+1:26-1:27	Identifier	c
+1:27-2:1	WhitespaceTrivia	\n
+2:1-2:1	OffsideDeclEnd	"#
+    lf_check("if-else", src, false, expected)
+}
+
+// BEGIN GENERATED ORACLE CASES
+
+test "oracle lexfilter nested_module" {
+    lf_check("nested_module", r#"module A.B
+let f x = x
+module C =
+  let g y = y
+"#, false, r#"1:7-1:8	OffsideBlockBegin	 
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Identifier	A
+1:9-1:10	Dot	.
+1:10-1:11	Identifier	B
+1:11-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	f
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Identifier	x
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Equals	=
+2:10-2:11	OffsideBlockBegin	 
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:12	Identifier	x
+2:12-3:1	WhitespaceTrivia	\n
+3:1-3:7	OffsideDeclEnd	module
+3:2-3:1	OffsideBlockSep	
+3:7-3:8	OffsideBlockBegin	 
+3:7-3:8	WhitespaceTrivia	 
+3:8-3:9	Identifier	C
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	Equals	=
+3:11-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:6	Let	let
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:8	Identifier	g
+4:8-4:9	WhitespaceTrivia	 
+4:9-4:10	Identifier	y
+4:10-4:11	WhitespaceTrivia	 
+4:11-4:12	Equals	=
+4:12-4:13	OffsideBlockBegin	 
+4:12-4:13	WhitespaceTrivia	 
+4:13-4:14	Identifier	y
+4:14-5:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter namespace" {
+    lf_check("namespace", r#"namespace N1
+module M =
+  let a = 1
+namespace N2
+let b = 2
+"#, false, r#"1:1-1:10	Namespace	namespace
+1:10-1:11	OffsideBlockBegin	 
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:13	Identifier	N1
+1:13-2:1	WhitespaceTrivia	\n
+2:8-2:7	OffsideBlockSep	
+2:7-2:8	WhitespaceTrivia	 
+2:8-2:9	Identifier	M
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Equals	=
+2:11-3:1	WhitespaceTrivia	\n
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:6	Let	let
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:8	Identifier	a
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:10	Equals	=
+3:10-3:11	OffsideBlockBegin	 
+3:10-3:11	WhitespaceTrivia	 
+3:11-3:12	Int32	1
+3:12-4:1	WhitespaceTrivia	\n
+4:1-4:10	Namespace	namespace
+4:10-4:11	OffsideBlockBegin	 
+4:10-4:11	WhitespaceTrivia	 
+4:11-4:13	Identifier	N2
+4:13-5:1	WhitespaceTrivia	\n
+5:1-5:4	Let	let
+5:4-5:5	WhitespaceTrivia	 
+5:5-5:6	Identifier	b
+5:6-5:7	WhitespaceTrivia	 
+5:7-5:8	Equals	=
+5:8-5:9	OffsideBlockBegin	 
+5:8-5:9	WhitespaceTrivia	 
+5:9-5:10	Int32	2
+5:10-6:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter function_clauses" {
+    lf_check("function_clauses", r#"let f x = function
+  | 1 -> 2
+  | _ -> 3
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Identifier	x
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Equals	=
+1:10-1:11	OffsideBlockBegin	 
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:19	OffsideFunction	function
+1:19-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideEnd	  
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:4	Bar	|
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Int32	1
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:9	RightArrow	->
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Int32	2
+2:11-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:4	Bar	|
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Underscore	_
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:9	RightArrow	->
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	Int32	3
+3:11-4:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter match_with" {
+    lf_check("match_with", r#"let f x =
+  match x with
+  | 1 -> 2
+  | _ ->
+    3
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Identifier	x
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Equals	=
+1:10-2:1	OffsideBlockBegin	\n
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:8	Match	match
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Identifier	x
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:15	OffsideWith	with
+2:15-3:1	WhitespaceTrivia	\n
+3:1-3:3	OffsideEnd	  
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:4	Bar	|
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Int32	1
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:9	RightArrow	->
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	Int32	2
+3:11-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:4	Bar	|
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:6	Underscore	_
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:9	RightArrow	->
+4:9-5:1	WhitespaceTrivia	\n
+5:2-5:1	OffsideBlockSep	
+5:1-5:5	WhitespaceTrivia	    
+5:5-5:6	Int32	3
+5:6-6:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter try_with" {
+    lf_check("try_with", r#"let f () =
+  try
+    g()
+  with
+  | E -> 1
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-2:1	OffsideBlockBegin	\n
+1:11-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:6	Try	try
+2:6-3:1	WhitespaceTrivia	\n
+3:1-3:5	OffsideRightBlockEnd	    
+3:2-3:1	OffsideBlockSep	
+3:1-3:5	WhitespaceTrivia	    
+3:5-3:6	Identifier	g
+3:6-3:7	HighPrecedenceParenthesisApp	(
+3:6-3:7	LeftParenthesis	(
+3:8-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:7	With	with
+4:7-5:1	OffsideBlockBegin	\n
+4:7-5:1	WhitespaceTrivia	\n
+5:1-5:3	OffsideDeclEnd	  
+5:2-5:1	OffsideBlockSep	
+5:1-5:3	WhitespaceTrivia	  
+5:3-5:4	Bar	|
+5:4-5:5	WhitespaceTrivia	 
+5:5-5:6	Identifier	E
+5:6-5:7	WhitespaceTrivia	 
+5:7-5:9	RightArrow	->
+5:9-5:10	WhitespaceTrivia	 
+5:10-5:11	Int32	1
+5:11-6:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter try_finally" {
+    lf_check("try_finally", r#"let f () =
+  try
+    g()
+  finally
+    h()
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-2:1	OffsideBlockBegin	\n
+1:11-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:6	Try	try
+2:6-3:1	WhitespaceTrivia	\n
+3:1-3:5	OffsideRightBlockEnd	    
+3:2-3:1	OffsideBlockSep	
+3:1-3:5	WhitespaceTrivia	    
+3:5-3:6	Identifier	g
+3:6-3:7	HighPrecedenceParenthesisApp	(
+3:6-3:7	LeftParenthesis	(
+3:8-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:10	Finally	finally
+4:10-5:1	WhitespaceTrivia	\n
+5:2-5:1	OffsideBlockSep	
+5:1-5:5	WhitespaceTrivia	    
+5:5-5:6	Identifier	h
+5:6-5:7	HighPrecedenceParenthesisApp	(
+5:6-5:7	LeftParenthesis	(
+5:8-6:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter for_done" {
+    lf_check("for_done", r#"let f () =
+  for i = 1 to 10 do
+    printfn "%d" i
+  done
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-2:1	OffsideBlockBegin	\n
+1:11-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:6	For	for
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Identifier	i
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Equals	=
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:12	Int32	1
+2:12-2:13	WhitespaceTrivia	 
+2:13-2:15	To	to
+2:15-2:16	WhitespaceTrivia	 
+2:16-2:18	Int32	10
+2:18-2:19	WhitespaceTrivia	 
+2:19-2:21	OffsideDo	do
+2:21-3:1	OffsideBlockBegin	\n
+2:21-3:1	WhitespaceTrivia	\n
+3:1-3:5	OffsideDeclEnd	    
+3:2-3:1	OffsideBlockSep	
+3:1-3:5	WhitespaceTrivia	    
+3:5-3:12	Identifier	printfn
+3:12-3:13	WhitespaceTrivia	 
+3:13-3:14	StringText	"
+3:14-3:15	AdjacentPrefixOperator	%
+3:15-3:16	Identifier	d
+3:16-3:17	StringText	"
+3:17-3:18	WhitespaceTrivia	 
+3:18-3:19	Identifier	i
+3:19-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:7	Done	done
+4:7-5:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter while_done" {
+    lf_check("while_done", r#"let f () =
+  while true do
+    x <- 1
+  done
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-2:1	OffsideBlockBegin	\n
+1:11-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:8	While	while
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:13	True	true
+2:13-2:14	WhitespaceTrivia	 
+2:14-2:16	OffsideDo	do
+2:16-3:1	OffsideBlockBegin	\n
+2:16-3:1	WhitespaceTrivia	\n
+3:1-3:5	OffsideDeclEnd	    
+3:2-3:1	OffsideBlockSep	
+3:1-3:5	WhitespaceTrivia	    
+3:5-3:6	Identifier	x
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:9	LeftArrow	<-
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	Int32	1
+3:11-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:7	Done	done
+4:7-5:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter type_union" {
+    lf_check("type_union", r#"type X =
+  | A
+  | B of int
+  member x.M = 1
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	X
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Equals	=
+1:9-2:1	OffsideBlockBegin	\n
+1:9-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:4	Bar	|
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	A
+2:6-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:4	Bar	|
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Identifier	B
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:9	Of	of
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:13	Identifier	int
+3:13-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:9	Member	member
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:11	Identifier	x
+4:11-4:12	Dot	.
+4:12-4:13	Identifier	M
+4:13-4:14	WhitespaceTrivia	 
+4:14-4:15	Equals	=
+4:15-4:16	OffsideBlockBegin	 
+4:15-4:16	WhitespaceTrivia	 
+4:16-4:17	Int32	1
+4:17-5:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter type_record" {
+    lf_check("type_record", r#"type R = { X: int
+           Y: string }
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	R
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Equals	=
+1:9-1:10	OffsideBlockBegin	 
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	LeftBrace	{
+1:11-1:12	WhitespaceTrivia	 
+1:12-1:13	Identifier	X
+1:13-1:14	Colon	:
+1:14-1:15	WhitespaceTrivia	 
+1:15-1:18	Identifier	int
+1:18-2:1	WhitespaceTrivia	\n
+2:1-2:12	WhitespaceTrivia	           
+2:12-2:13	Identifier	Y
+2:13-2:14	Colon	:
+2:14-2:15	WhitespaceTrivia	 
+2:15-2:21	Identifier	string
+2:21-2:22	WhitespaceTrivia	 
+2:23-3:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter interface_end" {
+    lf_check("interface_end", r#"type I =
+  interface
+    abstract P: int
+  end
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	I
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Equals	=
+1:9-2:1	OffsideBlockBegin	\n
+1:9-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:12	OffsideInterfaceMember	interface
+2:12-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:5	WhitespaceTrivia	    
+3:5-3:13	Abstract	abstract
+3:13-3:14	WhitespaceTrivia	 
+3:14-3:15	Identifier	P
+3:15-3:16	Colon	:
+3:16-3:17	WhitespaceTrivia	 
+3:17-3:20	Identifier	int
+3:20-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:6	End	end
+4:6-5:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter class_end" {
+    lf_check("class_end", r#"type C() =
+  class
+    member x.P = 1
+  end
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	C
+1:7-1:8	HighPrecedenceParenthesisApp	(
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-2:1	OffsideBlockBegin	\n
+1:11-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:8	Class	class
+2:8-3:1	OffsideBlockBegin	\n
+2:8-3:1	WhitespaceTrivia	\n
+3:1-3:5	WhitespaceTrivia	    
+3:5-3:11	Member	member
+3:11-3:12	WhitespaceTrivia	 
+3:12-3:13	Identifier	x
+3:13-3:14	Dot	.
+3:14-3:15	Identifier	P
+3:15-3:16	WhitespaceTrivia	 
+3:16-3:17	Equals	=
+3:17-3:18	OffsideBlockBegin	 
+3:17-3:18	WhitespaceTrivia	 
+3:18-3:19	Int32	1
+3:19-4:1	WhitespaceTrivia	\n
+4:1-4:3	OffsideDeclEnd	  
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:6	End	end
+4:6-5:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter struct_end" {
+    lf_check("struct_end", r#"type S =
+  struct
+    val mutable x: int
+  end
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	S
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Equals	=
+1:9-2:1	OffsideBlockBegin	\n
+1:9-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:9	Struct	struct
+2:9-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:5	WhitespaceTrivia	    
+3:5-3:8	Val	val
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:16	Mutable	mutable
+3:16-3:17	WhitespaceTrivia	 
+3:17-3:18	Identifier	x
+3:18-3:19	Colon	:
+3:19-3:20	WhitespaceTrivia	 
+3:20-3:23	Identifier	int
+3:23-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:6	End	end
+4:6-5:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter members" {
+    lf_check("members", r#"type C() =
+  member x.P = 1
+  member x.Q with get() = 2 and set v = ()
+  static member M a = a
+  new(a) = C()
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	C
+1:7-1:8	HighPrecedenceParenthesisApp	(
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-2:1	OffsideBlockBegin	\n
+1:11-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:9	Member	member
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Identifier	x
+2:11-2:12	Dot	.
+2:12-2:13	Identifier	P
+2:13-2:14	WhitespaceTrivia	 
+2:14-2:15	Equals	=
+2:15-2:16	OffsideBlockBegin	 
+2:15-2:16	WhitespaceTrivia	 
+2:16-2:17	Int32	1
+2:17-3:1	WhitespaceTrivia	\n
+3:1-3:3	OffsideDeclEnd	  
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:9	Member	member
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	Identifier	x
+3:11-3:12	Dot	.
+3:12-3:13	Identifier	Q
+3:13-3:14	WhitespaceTrivia	 
+3:14-3:18	With	with
+3:18-3:19	OffsideBlockBegin	 
+3:18-3:19	WhitespaceTrivia	 
+3:19-3:22	Identifier	get
+3:22-3:23	HighPrecedenceParenthesisApp	(
+3:22-3:23	LeftParenthesis	(
+3:24-3:25	WhitespaceTrivia	 
+3:25-3:26	Equals	=
+3:26-3:27	WhitespaceTrivia	 
+3:27-3:28	Int32	2
+3:28-3:29	WhitespaceTrivia	 
+3:29-3:32	And	and
+3:32-3:33	WhitespaceTrivia	 
+3:33-3:36	Identifier	set
+3:36-3:37	WhitespaceTrivia	 
+3:37-3:38	Identifier	v
+3:38-3:39	WhitespaceTrivia	 
+3:39-3:40	Equals	=
+3:40-3:41	WhitespaceTrivia	 
+3:41-3:42	LeftParenthesis	(
+3:43-4:1	WhitespaceTrivia	\n
+4:1-4:3	OffsideDeclEnd	  
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:9	Static	static
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:16	Member	member
+4:16-4:17	WhitespaceTrivia	 
+4:17-4:18	Identifier	M
+4:18-4:19	WhitespaceTrivia	 
+4:19-4:20	Identifier	a
+4:20-4:21	WhitespaceTrivia	 
+4:21-4:22	Equals	=
+4:22-4:23	OffsideBlockBegin	 
+4:22-4:23	WhitespaceTrivia	 
+4:23-4:24	Identifier	a
+4:24-5:1	WhitespaceTrivia	\n
+5:1-5:3	OffsideDeclEnd	  
+5:2-5:1	OffsideBlockSep	
+5:1-5:3	WhitespaceTrivia	  
+5:3-5:6	New	new
+5:6-5:7	LeftParenthesis	(
+5:7-5:8	Identifier	a
+5:9-5:10	WhitespaceTrivia	 
+5:10-5:11	Equals	=
+5:11-5:12	OffsideBlockBegin	 
+5:11-5:12	WhitespaceTrivia	 
+5:12-5:13	Identifier	C
+5:13-5:14	HighPrecedenceParenthesisApp	(
+5:13-5:14	LeftParenthesis	(
+5:15-6:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter fun_lambda" {
+    lf_check("fun_lambda", r#"let f = fun x y -> x + y
+let g = fun (x, y) -> x
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:12	OffsideFun	fun
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:14	Identifier	x
+1:14-1:15	WhitespaceTrivia	 
+1:15-1:16	Identifier	y
+1:16-1:17	WhitespaceTrivia	 
+1:17-1:19	RightArrow	->
+1:19-1:20	WhitespaceTrivia	 
+1:20-1:21	Identifier	x
+1:21-1:22	WhitespaceTrivia	 
+1:22-1:23	AdjacentPrefixOperator	+
+1:23-1:24	WhitespaceTrivia	 
+1:24-1:25	Identifier	y
+1:25-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideRightBlockEnd	let
+2:1-2:4	OffsideEnd	let
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	g
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:12	OffsideFun	fun
+2:12-2:13	WhitespaceTrivia	 
+2:13-2:14	LeftParenthesis	(
+2:14-2:15	Identifier	x
+2:15-2:16	Comma	,
+2:16-2:17	WhitespaceTrivia	 
+2:17-2:18	Identifier	y
+2:19-2:20	WhitespaceTrivia	 
+2:20-2:22	RightArrow	->
+2:22-2:23	WhitespaceTrivia	 
+2:23-2:24	Identifier	x
+2:24-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideRightBlockEnd	
+3:1-3:1	OffsideEnd	
+3:1-3:1	OffsideDeclEnd	"#)
+}
+
+test "oracle lexfilter list_expr" {
+    lf_check("list_expr", r#"let xs = [
+  1
+  2
+  3 ]
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:7	Identifier	xs
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Equals	=
+1:9-1:10	OffsideBlockBegin	 
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	LeftBracket	[
+1:11-2:1	WhitespaceTrivia	\n
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:4	Int32	1
+2:4-3:1	WhitespaceTrivia	\n
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:4	Int32	2
+3:4-4:1	WhitespaceTrivia	\n
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:4	Int32	3
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:6	RightBracket	]
+4:6-5:1	WhitespaceTrivia	\n
+5:1-5:1	OffsideDeclEnd	"#)
+}
+
+test "oracle lexfilter record_update" {
+    lf_check("record_update", r#"let r = { old with X = 1
+                  Y = "s" }
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	r
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	LeftBrace	{
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:14	Identifier	old
+1:14-1:15	WhitespaceTrivia	 
+1:15-1:19	With	with
+1:19-1:20	OffsideBlockBegin	 
+1:19-1:20	WhitespaceTrivia	 
+1:20-1:21	Identifier	X
+1:21-1:22	WhitespaceTrivia	 
+1:22-1:23	Equals	=
+1:23-1:24	WhitespaceTrivia	 
+1:24-1:25	Int32	1
+1:25-2:1	WhitespaceTrivia	\n
+2:1-2:19	OffsideDeclEnd	                  
+2:1-2:19	WhitespaceTrivia	                  
+2:19-2:20	Identifier	Y
+2:20-2:21	WhitespaceTrivia	 
+2:21-2:22	Equals	=
+2:22-2:23	WhitespaceTrivia	 
+2:23-2:24	StringText	"
+2:24-2:25	Identifier	s
+2:25-2:26	StringText	"
+2:26-2:27	WhitespaceTrivia	 
+2:28-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+
+test "oracle lexfilter object_expr" {
+    lf_check("object_expr", r#"let o = { new IDisposable with
+            member x.Dispose() = ()
+          interface I with
+            member x.M = 1 }
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	o
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	LeftBrace	{
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:14	New	new
+1:14-1:15	WhitespaceTrivia	 
+1:15-1:26	Identifier	IDisposable
+1:26-1:27	WhitespaceTrivia	 
+1:27-1:31	With	with
+1:31-2:1	OffsideBlockBegin	\n
+1:31-2:1	WhitespaceTrivia	\n
+2:1-2:13	OffsideDeclEnd	            
+2:1-2:13	WhitespaceTrivia	            
+2:13-2:19	Member	member
+2:19-2:20	WhitespaceTrivia	 
+2:20-2:21	Identifier	x
+2:21-2:22	Dot	.
+2:22-2:29	Identifier	Dispose
+2:29-2:30	HighPrecedenceParenthesisApp	(
+2:29-2:30	LeftParenthesis	(
+2:31-2:32	WhitespaceTrivia	 
+2:32-2:33	Equals	=
+2:33-2:34	OffsideBlockBegin	 
+2:33-2:34	WhitespaceTrivia	 
+2:34-2:35	LeftParenthesis	(
+2:36-3:1	WhitespaceTrivia	\n
+3:1-3:11	OffsideDeclEnd	          
+3:1-3:11	WhitespaceTrivia	          
+3:11-3:20	OffsideInterfaceMember	interface
+3:20-3:21	WhitespaceTrivia	 
+3:21-3:22	Identifier	I
+3:22-3:23	WhitespaceTrivia	 
+3:23-3:27	With	with
+3:27-4:1	OffsideBlockBegin	\n
+3:27-4:1	WhitespaceTrivia	\n
+4:1-4:13	OffsideDeclEnd	            
+4:1-4:13	WhitespaceTrivia	            
+4:13-4:19	Member	member
+4:19-4:20	WhitespaceTrivia	 
+4:20-4:21	Identifier	x
+4:21-4:22	Dot	.
+4:22-4:23	Identifier	M
+4:23-4:24	WhitespaceTrivia	 
+4:24-4:25	Equals	=
+4:25-4:26	OffsideBlockBegin	 
+4:25-4:26	WhitespaceTrivia	 
+4:26-4:27	Int32	1
+4:27-4:28	WhitespaceTrivia	 
+4:29-5:1	WhitespaceTrivia	\n
+5:1-5:1	OffsideDeclEnd	"#)
+}
+
+test "oracle lexfilter array_expr" {
+    lf_check("array_expr", r#"let a = [|
+  1
+  2 |]
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	a
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:11	LeftBracketBar	[|
+1:11-2:1	WhitespaceTrivia	\n
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:4	Int32	1
+2:4-3:1	WhitespaceTrivia	\n
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:4	Int32	2
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:7	BarRightBracket	|]
+3:7-4:1	WhitespaceTrivia	\n
+4:1-4:1	OffsideDeclEnd	"#)
+}
+
+test "oracle lexfilter begin_end" {
+    lf_check("begin_end", r#"let f x =
+  begin
+    let y = x
+    y + 1
+  end
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Identifier	x
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Equals	=
+1:10-2:1	OffsideBlockBegin	\n
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:8	Begin	begin
+2:8-3:1	WhitespaceTrivia	\n
+3:1-3:5	WhitespaceTrivia	    
+3:5-3:8	Let	let
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:10	Identifier	y
+3:10-3:11	WhitespaceTrivia	 
+3:11-3:12	Equals	=
+3:12-3:13	OffsideBlockBegin	 
+3:12-3:13	WhitespaceTrivia	 
+3:13-3:14	Identifier	x
+3:14-4:1	WhitespaceTrivia	\n
+4:1-4:5	WhitespaceTrivia	    
+4:5-4:6	Identifier	y
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:8	AdjacentPrefixOperator	+
+4:8-4:9	WhitespaceTrivia	 
+4:9-4:10	Int32	1
+4:10-5:1	WhitespaceTrivia	\n
+5:1-5:3	WhitespaceTrivia	  
+5:3-5:6	End	end
+5:6-6:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter let_in" {
+    lf_check("let_in", r#"let x = 1 in x + 2
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Int32	1
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:13	OffsideDeclEnd	in
+1:13-1:14	WhitespaceTrivia	 
+1:14-1:15	Identifier	x
+1:15-1:16	WhitespaceTrivia	 
+1:16-1:17	AdjacentPrefixOperator	+
+1:17-1:18	WhitespaceTrivia	 
+1:18-1:19	Int32	2
+1:19-2:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter semi_semi" {
+    lf_check("semi_semi", r#"let x = 1;; let y = 2;;
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Int32	1
+1:10-1:12	OffsideDeclEnd	;;
+1:10-1:12	SemicolonSemicolon	;;
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:16	Let	let
+1:16-1:17	WhitespaceTrivia	 
+1:17-1:18	Identifier	y
+1:18-1:19	WhitespaceTrivia	 
+1:19-1:20	Equals	=
+1:20-1:21	OffsideBlockBegin	 
+1:20-1:21	WhitespaceTrivia	 
+1:21-1:22	Int32	2
+1:22-1:24	SemicolonSemicolon	;;
+1:24-2:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter let_bang" {
+    lf_check("let_bang", r#"let f () = async {
+  let! x = g()
+  and! y = h()
+  do! k()
+  return x + y
+}
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-1:12	OffsideBlockBegin	 
+1:11-1:12	WhitespaceTrivia	 
+1:12-1:17	Identifier	async
+1:17-1:18	WhitespaceTrivia	 
+1:18-1:19	LeftBrace	{
+1:19-2:1	WhitespaceTrivia	\n
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:7	Binder	let!
+2:7-2:8	WhitespaceTrivia	 
+2:8-2:9	Identifier	x
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Equals	=
+2:11-2:12	OffsideBlockBegin	 
+2:11-2:12	WhitespaceTrivia	 
+2:12-2:13	Identifier	g
+2:13-2:14	HighPrecedenceParenthesisApp	(
+2:13-2:14	LeftParenthesis	(
+2:15-3:1	WhitespaceTrivia	\n
+3:1-3:3	WhitespaceTrivia	  
+3:7-3:8	WhitespaceTrivia	 
+3:8-3:9	Identifier	y
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	Equals	=
+3:11-3:12	OffsideBlockBegin	 
+3:11-3:12	WhitespaceTrivia	 
+3:12-3:13	Identifier	h
+3:13-3:14	HighPrecedenceParenthesisApp	(
+3:13-3:14	LeftParenthesis	(
+3:15-4:1	WhitespaceTrivia	\n
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:6	OffsideDoBang	do!
+4:6-4:7	OffsideBlockBegin	 
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:8	Identifier	k
+4:8-4:9	HighPrecedenceParenthesisApp	(
+4:8-4:9	LeftParenthesis	(
+4:10-5:1	WhitespaceTrivia	\n
+5:1-5:3	OffsideDeclEnd	  
+5:1-5:3	WhitespaceTrivia	  
+5:3-5:9	Yield	return
+5:9-5:10	WhitespaceTrivia	 
+5:10-5:11	Identifier	x
+5:11-5:12	WhitespaceTrivia	 
+5:12-5:13	AdjacentPrefixOperator	+
+5:13-5:14	WhitespaceTrivia	 
+5:14-5:15	Identifier	y
+5:15-6:1	WhitespaceTrivia	\n
+6:2-7:1	WhitespaceTrivia	\n
+7:1-7:1	OffsideDeclEnd	"#)
+}
+
+test "oracle lexfilter attributes" {
+    lf_check("attributes", r#"[<Foo>]
+let f x = x
+[<Bar(1)>]
+type T = A
+"#, false, r#"1:1-1:3	LeftBracketLess	[<
+1:3-1:6	Identifier	Foo
+1:6-1:8	GreaterRightBracket	>]
+1:8-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	f
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Identifier	x
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Equals	=
+2:10-2:11	OffsideBlockBegin	 
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:12	Identifier	x
+2:12-3:1	WhitespaceTrivia	\n
+3:1-3:3	OffsideDeclEnd	[<
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	LeftBracketLess	[<
+3:3-3:6	Identifier	Bar
+3:6-3:7	HighPrecedenceParenthesisApp	(
+3:6-3:7	LeftParenthesis	(
+3:7-3:8	Int32	1
+3:9-3:11	GreaterRightBracket	>]
+3:11-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:5-4:6	WhitespaceTrivia	 
+4:6-4:7	Identifier	T
+4:7-4:8	WhitespaceTrivia	 
+4:8-4:9	Equals	=
+4:9-4:10	OffsideBlockBegin	 
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:11	Identifier	A
+4:11-5:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter elif_chain" {
+    lf_check("elif_chain", r#"let f x =
+  if x = 1 then 1
+  elif x = 2 then 2
+  elif x = 3 then 3
+  else 4
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Identifier	x
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Equals	=
+1:10-2:1	OffsideBlockBegin	\n
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:5	If	if
+2:5-2:6	WhitespaceTrivia	 
+2:6-2:7	Identifier	x
+2:7-2:8	WhitespaceTrivia	 
+2:8-2:9	Equals	=
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Int32	1
+2:11-2:12	WhitespaceTrivia	 
+2:12-2:16	OffsideThen	then
+2:16-2:17	OffsideBlockBegin	 
+2:16-2:17	WhitespaceTrivia	 
+2:17-2:18	Int32	1
+2:18-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:7	Elif	elif
+3:7-3:8	WhitespaceTrivia	 
+3:8-3:9	Identifier	x
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	Equals	=
+3:11-3:12	WhitespaceTrivia	 
+3:12-3:13	Int32	2
+3:13-3:14	WhitespaceTrivia	 
+3:14-3:18	OffsideThen	then
+3:18-3:19	OffsideBlockBegin	 
+3:18-3:19	WhitespaceTrivia	 
+3:19-3:20	Int32	2
+3:20-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:7	Elif	elif
+4:7-4:8	WhitespaceTrivia	 
+4:8-4:9	Identifier	x
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:11	Equals	=
+4:11-4:12	WhitespaceTrivia	 
+4:12-4:13	Int32	3
+4:13-4:14	WhitespaceTrivia	 
+4:14-4:18	OffsideThen	then
+4:18-4:19	OffsideBlockBegin	 
+4:18-4:19	WhitespaceTrivia	 
+4:19-4:20	Int32	3
+4:20-5:1	WhitespaceTrivia	\n
+5:2-5:1	OffsideBlockSep	
+5:1-5:3	WhitespaceTrivia	  
+5:3-5:7	OffsideElse	else
+5:7-5:8	OffsideBlockBegin	 
+5:7-5:8	WhitespaceTrivia	 
+5:8-5:9	Int32	4
+5:9-6:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter else_if_sameline" {
+    lf_check("else_if_sameline", r#"let f x =
+  if x then 1 else if y then 2 else 3
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Identifier	x
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Equals	=
+1:10-2:1	OffsideBlockBegin	\n
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:5	If	if
+2:5-2:6	WhitespaceTrivia	 
+2:6-2:7	Identifier	x
+2:7-2:8	WhitespaceTrivia	 
+2:8-2:12	OffsideThen	then
+2:12-2:13	OffsideBlockBegin	 
+2:12-2:13	WhitespaceTrivia	 
+2:13-2:14	Int32	1
+2:14-2:15	WhitespaceTrivia	 
+2:15-2:19	OffsideElse	else
+2:19-2:20	OffsideBlockBegin	 
+2:19-2:20	WhitespaceTrivia	 
+2:20-2:22	If	if
+2:22-2:23	WhitespaceTrivia	 
+2:23-2:24	Identifier	y
+2:24-2:25	WhitespaceTrivia	 
+2:25-2:29	OffsideThen	then
+2:29-2:30	OffsideBlockBegin	 
+2:29-2:30	WhitespaceTrivia	 
+2:30-2:31	Int32	2
+2:31-2:32	WhitespaceTrivia	 
+2:32-2:36	OffsideElse	else
+2:36-2:37	OffsideBlockBegin	 
+2:36-2:37	WhitespaceTrivia	 
+2:37-2:38	Int32	3
+2:38-3:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter pipe_cont" {
+    lf_check("pipe_cont", r#"let f x =
+  x
+  |> g
+  |> h
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Identifier	x
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Equals	=
+1:10-2:1	OffsideBlockBegin	\n
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:4	Identifier	x
+2:4-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:5	InfixBarOperator	|>
+3:5-3:6	WhitespaceTrivia	 
+3:6-3:7	Identifier	g
+3:7-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:5	InfixBarOperator	|>
+4:5-4:6	WhitespaceTrivia	 
+4:6-4:7	Identifier	h
+4:7-5:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter when_guard" {
+    lf_check("when_guard", r#"let f x =
+  match x with
+  | y when y > 0 -> 1
+  | _ -> 0
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Identifier	x
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Equals	=
+1:10-2:1	OffsideBlockBegin	\n
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:8	Match	match
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Identifier	x
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:15	OffsideWith	with
+2:15-3:1	WhitespaceTrivia	\n
+3:1-3:3	OffsideEnd	  
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:4	Bar	|
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Identifier	y
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:11	When	when
+3:11-3:12	WhitespaceTrivia	 
+3:12-3:13	Identifier	y
+3:13-3:14	WhitespaceTrivia	 
+3:14-3:15	Greater	>
+3:15-3:16	WhitespaceTrivia	 
+3:16-3:17	Int32	0
+3:17-3:18	WhitespaceTrivia	 
+3:18-3:20	RightArrow	->
+3:20-3:21	WhitespaceTrivia	 
+3:21-3:22	Int32	1
+3:22-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:4	Bar	|
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:6	Underscore	_
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:9	RightArrow	->
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:11	Int32	0
+4:11-5:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter use_decl" {
+    lf_check("use_decl", r#"let f () =
+  use x = new C()
+  x.P
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-2:1	OffsideBlockBegin	\n
+1:11-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:6	Let	use
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Identifier	x
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Equals	=
+2:10-2:11	OffsideBlockBegin	 
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:14	New	new
+2:14-2:15	WhitespaceTrivia	 
+2:15-2:16	Identifier	C
+2:16-2:17	HighPrecedenceParenthesisApp	(
+2:16-2:17	LeftParenthesis	(
+2:18-3:1	WhitespaceTrivia	\n
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:4	Identifier	x
+3:4-3:5	Dot	.
+3:5-3:6	Identifier	P
+3:6-4:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter nested_let_if" {
+    lf_check("nested_let_if", r#"let f x =
+  let y =
+    if x then 1 else 2
+  y + 1
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Identifier	x
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Equals	=
+1:10-2:1	OffsideBlockBegin	\n
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:6	Let	let
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Identifier	y
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Equals	=
+2:10-3:1	OffsideBlockBegin	\n
+2:10-3:1	WhitespaceTrivia	\n
+3:1-3:5	WhitespaceTrivia	    
+3:5-3:7	If	if
+3:7-3:8	WhitespaceTrivia	 
+3:8-3:9	Identifier	x
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:14	OffsideThen	then
+3:14-3:15	OffsideBlockBegin	 
+3:14-3:15	WhitespaceTrivia	 
+3:15-3:16	Int32	1
+3:16-3:17	WhitespaceTrivia	 
+3:17-3:21	OffsideElse	else
+3:21-3:22	OffsideBlockBegin	 
+3:21-3:22	WhitespaceTrivia	 
+3:22-3:23	Int32	2
+3:23-4:1	WhitespaceTrivia	\n
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:4	Identifier	y
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:6	AdjacentPrefixOperator	+
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:8	Int32	1
+4:8-5:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter exception" {
+    lf_check("exception", r#"exception E of int * string
+"#, false, r#"1:1-1:10	Exception	exception
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:12	Identifier	E
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:15	Of	of
+1:15-1:16	WhitespaceTrivia	 
+1:16-1:19	Identifier	int
+1:19-1:20	WhitespaceTrivia	 
+1:20-1:21	Star	*
+1:21-1:22	WhitespaceTrivia	 
+1:22-1:28	Identifier	string
+1:28-2:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter and_rec" {
+    lf_check("and_rec", r#"let rec f x = g x and g x = f x
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:8	Rec	rec
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Identifier	f
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:12	Identifier	x
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:14	Equals	=
+1:14-1:15	OffsideBlockBegin	 
+1:14-1:15	WhitespaceTrivia	 
+1:15-1:16	Identifier	g
+1:16-1:17	WhitespaceTrivia	 
+1:17-1:18	Identifier	x
+1:18-1:19	WhitespaceTrivia	 
+1:19-1:22	And	and
+1:22-1:23	WhitespaceTrivia	 
+1:23-1:24	Identifier	g
+1:24-1:25	WhitespaceTrivia	 
+1:25-1:26	Identifier	x
+1:26-1:27	WhitespaceTrivia	 
+1:27-1:28	Equals	=
+1:28-1:29	WhitespaceTrivia	 
+1:29-1:30	Identifier	f
+1:30-1:31	WhitespaceTrivia	 
+1:31-1:32	Identifier	x
+1:32-2:1	WhitespaceTrivia	\n
+2:1-2:1	OffsideDeclEnd	"#)
+}
+
+test "oracle lexfilter typars" {
+    lf_check("typars", r#"let x = f<int>(1)
+let y = g<Map<string, int>>(2)
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Identifier	f
+1:10-1:11	HighPrecedenceTypeApp	<
+1:10-1:11	Less	<
+1:11-1:14	Identifier	int
+1:14-1:15	Greater	>
+1:15-1:16	HighPrecedenceParenthesisApp	(
+1:15-1:16	LeftParenthesis	(
+1:16-1:17	Int32	1
+1:18-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	y
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Identifier	g
+2:10-2:11	HighPrecedenceTypeApp	<
+2:10-2:11	Less	<
+2:11-2:14	Identifier	Map
+2:14-2:15	Less	<
+2:15-2:21	Identifier	string
+2:21-2:22	Comma	,
+2:22-2:23	WhitespaceTrivia	 
+2:23-2:26	Identifier	int
+2:26-2:27	Greater	>
+2:27-2:28	Greater	>
+2:28-2:29	HighPrecedenceParenthesisApp	(
+2:28-2:29	LeftParenthesis	(
+2:29-2:30	Int32	2
+2:31-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+
+test "oracle lexfilter negative" {
+    lf_check("negative", r#"let x = -1
+let y = +2.5
+let z = a - 1
+let w = -128y
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:11	Int32	-1
+1:11-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	y
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:13	Ieee64	+2.5
+2:13-3:1	WhitespaceTrivia	\n
+3:1-3:4	OffsideDeclEnd	let
+3:2-3:1	OffsideBlockSep	
+3:1-3:4	OffsideLet	let
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Identifier	z
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:8	Equals	=
+3:8-3:9	OffsideBlockBegin	 
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:10	Identifier	a
+3:10-3:11	WhitespaceTrivia	 
+3:11-3:12	AdjacentPrefixOperator	-
+3:12-3:13	WhitespaceTrivia	 
+3:13-3:14	Int32	1
+3:14-4:1	WhitespaceTrivia	\n
+4:1-4:4	OffsideDeclEnd	let
+4:2-4:1	OffsideBlockSep	
+4:1-4:4	OffsideLet	let
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:6	Identifier	w
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:8	Equals	=
+4:8-4:9	OffsideBlockBegin	 
+4:8-4:9	WhitespaceTrivia	 
+4:9-4:14	Int8	-128y
+4:14-5:1	WhitespaceTrivia	\n
+5:1-5:1	OffsideDeclEnd	"#)
+}
+
+test "oracle lexfilter strings" {
+    lf_check("strings", r#"let s = """hello
+world"""
+let t = $"x = {1 + 2}"
+let c = // comment
+  1
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	s
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:12	StringText	"""
+1:12-1:17	Identifier	hello
+1:17-2:1	WhitespaceTrivia	\n
+2:1-2:6	OffsideDeclEnd	world
+2:2-2:1	OffsideBlockSep	
+2:1-2:6	Identifier	world
+2:6-2:9	StringText	"""
+2:9-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:4	OffsideLet	let
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Identifier	t
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:8	Equals	=
+3:8-3:9	OffsideBlockBegin	 
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:11	StringText	$"
+3:11-3:12	Identifier	x
+3:12-3:13	WhitespaceTrivia	 
+3:13-3:14	Equals	=
+3:14-3:15	WhitespaceTrivia	 
+3:15-3:16	LeftBrace	{
+3:16-3:17	Int32	1
+3:17-3:18	WhitespaceTrivia	 
+3:18-3:19	AdjacentPrefixOperator	+
+3:19-3:20	WhitespaceTrivia	 
+3:20-3:21	Int32	2
+3:22-3:23	StringText	"
+3:23-4:1	WhitespaceTrivia	\n
+4:1-4:4	OffsideDeclEnd	let
+4:2-4:1	OffsideBlockSep	
+4:1-4:4	OffsideLet	let
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:6	Identifier	c
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:8	Equals	=
+4:8-4:9	OffsideBlockBegin	 
+4:8-4:9	WhitespaceTrivia	 
+4:9-4:11	LineCommentTrivia	//
+4:11-4:12	WhitespaceTrivia	 
+4:12-4:19	Identifier	comment
+4:19-5:1	WhitespaceTrivia	\n
+5:1-5:3	OffsideDeclEnd	  
+5:2-5:1	OffsideBlockSep	
+5:1-5:3	WhitespaceTrivia	  
+5:3-5:4	Int32	1
+5:4-6:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter ifdef" {
+    lf_check("ifdef", r#"#if DEBUG
+let x = 1
+#else
+let x = 2
+#endif
+"#, false, r#"1:1-1:10	HashIf	#if DEBUG
+1:10-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	x
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Int32	1
+2:10-3:1	WhitespaceTrivia	\n
+3:1-3:6	OffsideDeclEnd	#else
+3:2-3:1	OffsideBlockSep	
+3:1-3:6	HashElse	#else
+3:6-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:4	OffsideLet	let
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:6	Identifier	x
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:8	Equals	=
+4:8-4:9	OffsideBlockBegin	 
+4:8-4:9	WhitespaceTrivia	 
+4:9-4:10	Int32	2
+4:10-5:1	WhitespaceTrivia	\n
+5:1-5:7	OffsideDeclEnd	#endif
+5:2-5:1	OffsideBlockSep	
+5:1-5:7	HashEndIf	#endif
+5:7-6:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter match_bang" {
+    lf_check("match_bang", r#"let f () = async {
+  match! g() with
+  | x -> return x
+}
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-1:12	OffsideBlockBegin	 
+1:11-1:12	WhitespaceTrivia	 
+1:12-1:17	Identifier	async
+1:17-1:18	WhitespaceTrivia	 
+1:18-1:19	LeftBrace	{
+1:19-2:1	WhitespaceTrivia	\n
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:9	MatchBang	match!
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Identifier	g
+2:11-2:12	HighPrecedenceParenthesisApp	(
+2:11-2:12	LeftParenthesis	(
+2:13-2:14	WhitespaceTrivia	 
+2:14-2:18	OffsideWith	with
+2:18-3:1	WhitespaceTrivia	\n
+3:1-3:3	OffsideEnd	  
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:4	Bar	|
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Identifier	x
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:9	RightArrow	->
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:16	Yield	return
+3:16-3:17	WhitespaceTrivia	 
+3:17-3:18	Identifier	x
+3:18-4:1	WhitespaceTrivia	\n
+4:2-5:1	WhitespaceTrivia	\n
+5:1-5:1	OffsideDeclEnd	"#)
+}
+
+test "oracle lexfilter type_defn_eq_interface" {
+    lf_check("type_defn_eq_interface", r#"type I =
+  interface
+    abstract P: int
+  end with
+    member x.M = 1
+  end
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	I
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Equals	=
+1:9-2:1	OffsideBlockBegin	\n
+1:9-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:12	OffsideInterfaceMember	interface
+2:12-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:5	WhitespaceTrivia	    
+3:5-3:13	Abstract	abstract
+3:13-3:14	WhitespaceTrivia	 
+3:14-3:15	Identifier	P
+3:15-3:16	Colon	:
+3:16-3:17	WhitespaceTrivia	 
+3:17-3:20	Identifier	int
+3:20-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:6	End	end
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:11	With	with
+4:11-5:1	OffsideBlockBegin	\n
+4:11-5:1	WhitespaceTrivia	\n
+5:1-5:5	OffsideDeclEnd	    
+5:2-5:1	OffsideBlockSep	
+5:1-5:5	WhitespaceTrivia	    
+5:5-5:11	Member	member
+5:11-5:12	WhitespaceTrivia	 
+5:12-5:13	Identifier	x
+5:13-5:14	Dot	.
+5:14-5:15	Identifier	M
+5:15-5:16	WhitespaceTrivia	 
+5:16-5:17	Equals	=
+5:17-5:18	OffsideBlockBegin	 
+5:17-5:18	WhitespaceTrivia	 
+5:18-5:19	Int32	1
+5:19-6:1	WhitespaceTrivia	\n
+6:1-6:3	OffsideDeclEnd	  
+6:2-6:1	OffsideBlockSep	
+6:1-6:3	WhitespaceTrivia	  
+6:3-6:6	End	end
+6:6-7:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter offside_error" {
+    lf_check("offside_error", r#"let f x =
+ let y = 1
+  y
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Identifier	x
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Equals	=
+1:10-2:1	OffsideBlockBegin	\n
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:2	OffsideDeclEnd	 
+2:2-2:1	OffsideBlockSep	
+2:1-2:2	WhitespaceTrivia	 
+2:2-2:5	Let	let
+2:5-2:6	WhitespaceTrivia	 
+2:6-2:7	Identifier	y
+2:7-2:8	WhitespaceTrivia	 
+2:8-2:9	Equals	=
+2:9-2:10	OffsideBlockBegin	 
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Int32	1
+2:11-3:1	WhitespaceTrivia	\n
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:4	Identifier	y
+3:4-4:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter enums" {
+    lf_check("enums", r#"type E =
+  | A = 0
+  | B = 1
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	E
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Equals	=
+1:9-2:1	OffsideBlockBegin	\n
+1:9-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:4	Bar	|
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	A
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Int32	0
+2:10-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:4	Bar	|
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Identifier	B
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:8	Equals	=
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:10	Int32	1
+3:10-4:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter fields_struct" {
+    lf_check("fields_struct", r#"type S = struct
+  val x: int
+end
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	S
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Equals	=
+1:9-1:10	OffsideBlockBegin	 
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:16	Struct	struct
+1:16-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:6	Val	val
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Identifier	x
+2:8-2:9	Colon	:
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:13	Identifier	int
+2:13-3:1	WhitespaceTrivia	\n
+3:1-3:4	End	end
+3:4-4:1	WhitespaceTrivia	\n"#)
+}
+
+test "oracle lexfilter high_prec_brack" {
+    lf_check("high_prec_brack", r#"let x = f[0]
+let y = f [0]
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Identifier	f
+1:10-1:11	HighPrecedenceBracketApp	[
+1:10-1:11	LeftBracket	[
+1:11-1:12	Int32	0
+1:12-1:13	RightBracket	]
+1:13-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	y
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Identifier	f
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:12	LeftBracket	[
+2:12-2:13	Int32	0
+2:13-2:14	RightBracket	]
+2:14-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+
+test "oracle lexfilter operators" {
+    lf_check("operators", r#"let x = a |> b |> c
+let y = a + b * c
+let z = a @@ b ^^ c
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Identifier	a
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:13	InfixBarOperator	|>
+1:13-1:14	WhitespaceTrivia	 
+1:14-1:15	Identifier	b
+1:15-1:16	WhitespaceTrivia	 
+1:16-1:18	InfixBarOperator	|>
+1:18-1:19	WhitespaceTrivia	 
+1:19-1:20	Identifier	c
+1:20-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	y
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Identifier	a
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:12	AdjacentPrefixOperator	+
+2:12-2:13	WhitespaceTrivia	 
+2:13-2:14	Identifier	b
+2:14-2:15	WhitespaceTrivia	 
+2:15-2:16	Star	*
+2:16-2:17	WhitespaceTrivia	 
+2:17-2:18	Identifier	c
+2:18-3:1	WhitespaceTrivia	\n
+3:1-3:4	OffsideDeclEnd	let
+3:2-3:1	OffsideBlockSep	
+3:1-3:4	OffsideLet	let
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Identifier	z
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:8	Equals	=
+3:8-3:9	OffsideBlockBegin	 
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:10	Identifier	a
+3:10-3:11	WhitespaceTrivia	 
+3:11-3:13	InfixAtHatOperator	@@
+3:13-3:14	WhitespaceTrivia	 
+3:14-3:15	Identifier	b
+3:15-3:16	WhitespaceTrivia	 
+3:16-3:18	InfixAtHatOperator	^^
+3:18-3:19	WhitespaceTrivia	 
+3:19-3:20	Identifier	c
+3:20-4:1	WhitespaceTrivia	\n
+4:1-4:1	OffsideDeclEnd	"#)
+}
+
+// BEGIN EXTRA ORACLE CASES
+test "oracle lexfilter extra skip_let" {
+    lf_check("skip_let", r#"let x = 1
+let y = x + 2
+"#, true, r#"1:1-1:4	OffsideLet	let
+1:5-1:6	Identifier	x
+1:7-1:8	Equals	=
+1:9-1:10	OffsideBlockBegin	1
+1:9-1:10	Int32	1
+2:1-2:4	OffsideDeclEnd	let
+1:11-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:5-2:6	Identifier	y
+2:7-2:8	Equals	=
+2:9-2:10	OffsideBlockBegin	x
+2:9-2:10	Identifier	x
+2:11-2:12	PlusMinusOperator	+
+2:13-2:14	Int32	2
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra skip_if" {
+    lf_check("skip_if", r#"let x = if a then b else c
+"#, true, r#"1:1-1:4	OffsideLet	let
+1:5-1:6	Identifier	x
+1:7-1:8	Equals	=
+1:9-1:11	OffsideBlockBegin	if
+1:9-1:11	If	if
+1:12-1:13	Identifier	a
+1:14-1:18	OffsideThen	then
+1:19-1:20	OffsideBlockBegin	b
+1:19-1:20	Identifier	b
+1:21-1:25	OffsideElse	else
+1:26-1:27	OffsideBlockBegin	c
+1:26-1:27	Identifier	c
+2:1-2:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra skip_match" {
+    lf_check("skip_match", r#"let f = function | A -> 1 | B -> 2
+"#, true, r#"1:1-1:4	OffsideLet	let
+1:5-1:6	Identifier	f
+1:7-1:8	Equals	=
+1:9-1:17	OffsideBlockBegin	function
+1:9-1:17	OffsideFunction	function
+1:18-1:19	Bar	|
+1:20-1:21	Identifier	A
+1:22-1:24	RightArrow	->
+1:25-1:26	Int32	1
+1:27-1:28	Bar	|
+1:29-1:30	Identifier	B
+1:31-1:33	RightArrow	->
+1:34-1:35	Int32	2
+2:1-2:1	OffsideRightBlockEnd	
+2:1-2:1	OffsideEnd	
+2:1-2:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra skip_type" {
+    lf_check("skip_type", r#"type X =
+ | A
+ | B of int
+"#, true, r#"1:6-1:7	Identifier	X
+1:8-1:9	Equals	=
+2:2-2:3	OffsideBlockBegin	|
+2:2-2:3	Bar	|
+2:4-2:5	Identifier	A
+3:2-3:3	Bar	|
+3:4-3:5	Identifier	B
+3:6-3:8	Of	of
+3:9-3:12	Identifier	int"#)
+}
+test "oracle lexfilter extra skip_parens" {
+    lf_check("skip_parens", r#"let x = (
+  1
+)
+"#, true, r#"1:1-1:4	OffsideLet	let
+1:5-1:6	Identifier	x
+1:7-1:8	Equals	=
+1:9-1:10	OffsideBlockBegin	(
+1:9-1:10	LeftParenthesis	(
+2:3-2:4	Int32	1
+4:1-4:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra skip_comment" {
+    lf_check("skip_comment", r#"let x = // c
+  1
+"#, true, r#"1:1-1:4	OffsideLet	let
+1:5-1:6	Identifier	x
+1:7-1:8	Equals	=
+2:3-2:4	OffsideBlockBegin	1
+2:3-2:4	Int32	1
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra skip_typars" {
+    lf_check("skip_typars", r#"let x = f<int>(1)
+let y = g<Map<string, int>>(2)
+"#, true, r#"1:1-1:4	OffsideLet	let
+1:5-1:6	Identifier	x
+1:7-1:8	Equals	=
+1:9-1:10	OffsideBlockBegin	f
+1:9-1:10	Identifier	f
+1:10-1:11	HighPrecedenceTypeApp	<
+1:10-1:11	Less	<
+1:11-1:14	Identifier	int
+1:14-1:15	Greater	>
+1:15-1:16	HighPrecedenceParenthesisApp	(
+1:15-1:16	LeftParenthesis	(
+1:16-1:17	Int32	1
+2:1-2:4	OffsideDeclEnd	let
+1:19-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:5-2:6	Identifier	y
+2:7-2:8	Equals	=
+2:9-2:10	OffsideBlockBegin	g
+2:9-2:10	Identifier	g
+2:10-2:11	HighPrecedenceTypeApp	<
+2:10-2:11	Less	<
+2:11-2:14	Identifier	Map
+2:14-2:15	HighPrecedenceTypeApp	<
+2:14-2:15	Less	<
+2:15-2:21	Identifier	string
+2:21-2:22	Comma	,
+2:23-2:26	Identifier	int
+2:26-2:27	Greater	>
+2:27-2:28	Greater	>
+2:28-2:29	HighPrecedenceParenthesisApp	(
+2:28-2:29	LeftParenthesis	(
+2:29-2:30	Int32	2
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra skip_negative" {
+    lf_check("skip_negative", r#"let x = -1
+let y = +2.5
+let z = a - 1
+"#, true, r#"1:1-1:4	OffsideLet	let
+1:5-1:6	Identifier	x
+1:7-1:8	Equals	=
+1:9-1:10	OffsideBlockBegin	-
+1:9-1:11	Int32	-1
+2:1-2:4	OffsideDeclEnd	let
+1:12-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:5-2:6	Identifier	y
+2:7-2:8	Equals	=
+2:9-2:10	OffsideBlockBegin	+
+2:9-2:13	Ieee64	+2.5
+3:1-3:4	OffsideDeclEnd	let
+2:14-3:1	OffsideBlockSep	
+3:1-3:4	OffsideLet	let
+3:5-3:6	Identifier	z
+3:7-3:8	Equals	=
+3:9-3:10	OffsideBlockBegin	a
+3:9-3:10	Identifier	a
+3:11-3:12	Minus	-
+3:13-3:14	Int32	1
+4:1-4:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra skip_attr" {
+    lf_check("skip_attr", r#"[<Foo>]
+let f x = x
+"#, true, r#"1:1-1:3	LeftBracketLess	[<
+1:3-1:6	Identifier	Foo
+1:6-1:8	GreaterRightBracket	>]
+1:9-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:5-2:6	Identifier	f
+2:7-2:8	Identifier	x
+2:9-2:10	Equals	=
+2:11-2:12	OffsideBlockBegin	x
+2:11-2:12	Identifier	x
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra block_comment" {
+    lf_check("block_comment", r#"(* hello
+   world *)
+let x = 1
+"#, false, r#"1:1-1:3	CommentTrivia	(*
+1:3-1:4	WhitespaceTrivia	 
+1:4-1:9	Identifier	hello
+1:9-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	WhitespaceTrivia	   
+2:4-2:9	Identifier	world
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Star	*
+2:12-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:4	OffsideLet	let
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Identifier	x
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:8	Equals	=
+3:8-3:9	OffsideBlockBegin	 
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:10	Int32	1
+3:10-4:1	WhitespaceTrivia	\n
+4:1-4:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra nested_comment" {
+    lf_check("nested_comment", r#"(* a (* b *) c *)
+let x = 1
+"#, false, r#"1:1-1:3	CommentTrivia	(*
+1:3-1:4	WhitespaceTrivia	 
+1:4-1:5	Identifier	a
+1:5-1:6	WhitespaceTrivia	 
+1:6-1:8	CommentTrivia	(*
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Identifier	b
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:12	Star	*
+1:13-1:14	WhitespaceTrivia	 
+1:14-1:15	Identifier	c
+1:15-1:16	WhitespaceTrivia	 
+1:16-1:17	Star	*
+1:18-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	x
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Int32	1
+2:10-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra doc_comment" {
+    lf_check("doc_comment", r#"/// doc
+let x = 1
+"#, false, r#"1:1-1:4	LineCommentTrivia	///
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:8	Identifier	doc
+1:8-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	x
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Int32	1
+2:10-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra raw_string" {
+    lf_check("raw_string", r##"let s = @"c:\path"
+let t = r#"a"b"#
+"##, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	s
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:11	StringText	@"
+1:11-1:12	Identifier	c
+1:12-1:13	Colon	:
+1:14-1:18	Identifier	path
+1:18-1:19	StringText	"
+1:19-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	t
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:11	Identifier	r#
+2:11-2:12	StringText	"
+2:12-2:13	Identifier	a
+2:13-2:14	StringText	"
+2:14-2:15	Identifier	b
+2:15-2:16	StringText	"
+2:16-2:17	Hash	#
+2:17-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra interp_nested" {
+    lf_check("interp_nested", r#"let s = $"a {x} b {y + 1} c"
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	s
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:11	StringText	$"
+1:11-1:12	Identifier	a
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:14	LeftBrace	{
+1:14-1:15	Identifier	x
+1:16-1:17	WhitespaceTrivia	 
+1:17-1:18	Identifier	b
+1:18-1:19	WhitespaceTrivia	 
+1:19-1:20	LeftBrace	{
+1:20-1:21	Identifier	y
+1:21-1:22	WhitespaceTrivia	 
+1:22-1:23	AdjacentPrefixOperator	+
+1:23-1:24	WhitespaceTrivia	 
+1:24-1:25	Int32	1
+1:26-1:27	WhitespaceTrivia	 
+1:27-1:28	Identifier	c
+1:28-1:29	StringText	"
+1:29-2:1	WhitespaceTrivia	\n
+2:1-2:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra interp_braces" {
+    lf_check("interp_braces", r#"let s = $"a {{ b }} {x}"
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	s
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:11	StringText	$"
+1:11-1:12	Identifier	a
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:14	LeftBrace	{
+1:14-1:15	LeftBrace	{
+1:15-1:16	WhitespaceTrivia	 
+1:16-1:17	Identifier	b
+1:17-1:18	WhitespaceTrivia	 
+1:20-1:21	WhitespaceTrivia	 
+1:21-1:22	LeftBrace	{
+1:22-1:23	Identifier	x
+1:24-1:25	StringText	"
+1:25-2:1	WhitespaceTrivia	\n
+2:1-2:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra anon_record" {
+    lf_check("anon_record", r#"let r = {| A = 1; B = 2 |}
+let s = struct {| A = 1 |}
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	r
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:11	LeftBraceBar	{|
+1:11-1:12	WhitespaceTrivia	 
+1:12-1:13	Identifier	A
+1:13-1:14	WhitespaceTrivia	 
+1:14-1:15	Equals	=
+1:15-1:16	WhitespaceTrivia	 
+1:16-1:17	Int32	1
+1:17-1:18	Semicolon	;
+1:18-1:19	WhitespaceTrivia	 
+1:19-1:20	Identifier	B
+1:20-1:21	WhitespaceTrivia	 
+1:21-1:22	Equals	=
+1:22-1:23	WhitespaceTrivia	 
+1:23-1:24	Int32	2
+1:24-1:25	WhitespaceTrivia	 
+1:25-1:27	BarRightBrace	|}
+1:27-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	s
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:15	Struct	struct
+2:15-2:16	WhitespaceTrivia	 
+2:16-2:18	LeftBraceBar	{|
+2:18-2:19	WhitespaceTrivia	 
+2:19-2:20	Identifier	A
+2:20-2:21	WhitespaceTrivia	 
+2:21-2:22	Equals	=
+2:22-2:23	WhitespaceTrivia	 
+2:23-2:24	Int32	1
+2:24-2:25	WhitespaceTrivia	 
+2:25-2:27	BarRightBrace	|}
+2:27-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra anon_record_multiline" {
+    lf_check("anon_record_multiline", r#"let r =
+  {| A = 1
+     B = 2 |}
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	r
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-2:1	OffsideBlockBegin	\n
+1:8-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:5	LeftBraceBar	{|
+2:5-2:6	WhitespaceTrivia	 
+2:6-2:7	Identifier	A
+2:7-2:8	WhitespaceTrivia	 
+2:8-2:9	Equals	=
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Int32	1
+2:11-3:1	WhitespaceTrivia	\n
+3:1-3:6	WhitespaceTrivia	     
+3:6-3:7	Identifier	B
+3:7-3:8	WhitespaceTrivia	 
+3:8-3:9	Equals	=
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	Int32	2
+3:11-3:12	WhitespaceTrivia	 
+3:12-3:14	BarRightBrace	|}
+3:14-4:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra measure" {
+    lf_check("measure", r#"[<Measure>] type m
+let x = 1<m>
+"#, false, r#"1:1-1:3	LeftBracketLess	[<
+1:3-1:10	Identifier	Measure
+1:10-1:12	GreaterRightBracket	>]
+1:12-1:13	WhitespaceTrivia	 
+1:17-1:18	WhitespaceTrivia	 
+1:18-1:19	Identifier	m
+1:19-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	x
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Int32	1
+2:10-2:11	HighPrecedenceTypeApp	<
+2:10-2:11	Less	<
+2:11-2:12	Identifier	m
+2:12-2:13	Greater	>
+2:13-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra active_pattern" {
+    lf_check("active_pattern", r#"let (|A|B|) x =
+  if x > 0 then A else B
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	LeftParenthesis	(
+1:6-1:7	Bar	|
+1:7-1:8	Identifier	A
+1:8-1:9	Bar	|
+1:9-1:10	Identifier	B
+1:10-1:11	Bar	|
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:14	Identifier	x
+1:14-1:15	WhitespaceTrivia	 
+1:15-1:16	Equals	=
+1:16-2:1	OffsideBlockBegin	\n
+1:16-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:5	If	if
+2:5-2:6	WhitespaceTrivia	 
+2:6-2:7	Identifier	x
+2:7-2:8	WhitespaceTrivia	 
+2:8-2:9	Greater	>
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Int32	0
+2:11-2:12	WhitespaceTrivia	 
+2:12-2:16	OffsideThen	then
+2:16-2:17	OffsideBlockBegin	 
+2:16-2:17	WhitespaceTrivia	 
+2:17-2:18	Identifier	A
+2:18-2:19	WhitespaceTrivia	 
+2:19-2:23	OffsideElse	else
+2:23-2:24	OffsideBlockBegin	 
+2:23-2:24	WhitespaceTrivia	 
+2:24-2:25	Identifier	B
+2:25-3:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra quote_expr" {
+    lf_check("quote_expr", r#"let q = <@ 1 + 2 @>
+let q2 = <@@ f x @@>
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	q
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:11	LeftQuote	<@
+1:11-1:12	WhitespaceTrivia	 
+1:12-1:13	Int32	1
+1:13-1:14	WhitespaceTrivia	 
+1:14-1:15	AdjacentPrefixOperator	+
+1:15-1:16	WhitespaceTrivia	 
+1:16-1:17	Int32	2
+1:17-1:18	WhitespaceTrivia	 
+1:18-1:20	RightQuote	@>
+1:20-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:7	Identifier	q2
+2:7-2:8	WhitespaceTrivia	 
+2:8-2:9	Equals	=
+2:9-2:10	OffsideBlockBegin	 
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:13	LeftQuote	<@@
+2:13-2:14	WhitespaceTrivia	 
+2:14-2:15	Identifier	f
+2:15-2:16	WhitespaceTrivia	 
+2:16-2:17	Identifier	x
+2:17-2:18	WhitespaceTrivia	 
+2:18-2:21	RightQuote	@@>
+2:21-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra slice_hat" {
+    lf_check("slice_hat", r#"let x = a[1..^2]
+let y = a[..^1]
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Identifier	a
+1:10-1:11	HighPrecedenceBracketApp	[
+1:10-1:11	LeftBracket	[
+1:11-1:12	Int32	1
+1:12-1:14	DotDot	..
+1:14-1:15	InfixAtHatOperator	^
+1:15-1:16	Int32	2
+1:16-1:17	RightBracket	]
+1:17-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	y
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Identifier	a
+2:10-2:11	HighPrecedenceBracketApp	[
+2:10-2:11	LeftBracket	[
+2:11-2:13	DotDot	..
+2:13-2:14	InfixAtHatOperator	^
+2:14-2:15	Int32	1
+2:15-2:16	RightBracket	]
+2:16-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra compare_lt" {
+    lf_check("compare_lt", r#"let a = f < g
+let b = f<g>(1)
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	a
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Identifier	f
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:12	Less	<
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:14	Identifier	g
+1:14-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	b
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Identifier	f
+2:10-2:11	HighPrecedenceTypeApp	<
+2:10-2:11	Less	<
+2:11-2:12	Identifier	g
+2:12-2:13	Greater	>
+2:13-2:14	HighPrecedenceParenthesisApp	(
+2:13-2:14	LeftParenthesis	(
+2:14-2:15	Int32	1
+2:16-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra constraints" {
+    lf_check("constraints", r#"let f<'a when 'a : comparison> (x: 'a) = x
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	Less	<
+1:7-1:8	RightQuote	'
+1:8-1:9	Identifier	a
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:14	When	when
+1:14-1:15	WhitespaceTrivia	 
+1:15-1:16	RightQuote	'
+1:16-1:17	Identifier	a
+1:17-1:18	WhitespaceTrivia	 
+1:18-1:19	Colon	:
+1:19-1:20	WhitespaceTrivia	 
+1:20-1:30	Identifier	comparison
+1:30-1:31	Greater	>
+1:31-1:32	WhitespaceTrivia	 
+1:32-1:33	LeftParenthesis	(
+1:33-1:34	Identifier	x
+1:34-1:35	Colon	:
+1:35-1:36	WhitespaceTrivia	 
+1:36-1:37	RightQuote	'
+1:37-1:38	Identifier	a
+1:39-1:40	WhitespaceTrivia	 
+1:40-1:41	Equals	=
+1:41-1:42	OffsideBlockBegin	 
+1:41-1:42	WhitespaceTrivia	 
+1:42-1:43	Identifier	x
+1:43-2:1	WhitespaceTrivia	\n
+2:1-2:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra static_let" {
+    lf_check("static_let", r#"type C() =
+  static let x = 1
+  static member P = x
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	C
+1:7-1:8	HighPrecedenceParenthesisApp	(
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-2:1	OffsideBlockBegin	\n
+1:11-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:9	Static	static
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:13	OffsideLet	let
+2:13-2:14	WhitespaceTrivia	 
+2:14-2:15	Identifier	x
+2:15-2:16	WhitespaceTrivia	 
+2:16-2:17	Equals	=
+2:17-2:18	OffsideBlockBegin	 
+2:17-2:18	WhitespaceTrivia	 
+2:18-2:19	Int32	1
+2:19-3:1	WhitespaceTrivia	\n
+3:1-3:3	OffsideDeclEnd	  
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:9	Static	static
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:16	Member	member
+3:16-3:17	WhitespaceTrivia	 
+3:17-3:18	Identifier	P
+3:18-3:19	WhitespaceTrivia	 
+3:19-3:20	Equals	=
+3:20-3:21	OffsideBlockBegin	 
+3:20-3:21	WhitespaceTrivia	 
+3:21-3:22	Identifier	x
+3:22-4:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra val_mutable" {
+    lf_check("val_mutable", r#"type C =
+  val mutable x: int
+  val y: string
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	C
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Equals	=
+1:9-2:1	OffsideBlockBegin	\n
+1:9-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:6	Val	val
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:14	Mutable	mutable
+2:14-2:15	WhitespaceTrivia	 
+2:15-2:16	Identifier	x
+2:16-2:17	Colon	:
+2:17-2:18	WhitespaceTrivia	 
+2:18-2:21	Identifier	int
+2:21-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:6	Val	val
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:8	Identifier	y
+3:8-3:9	Colon	:
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:16	Identifier	string
+3:16-4:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra override_default" {
+    lf_check("override_default", r#"type C() =
+  override x.ToString() = "x"
+  default x.M() = 1
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	C
+1:7-1:8	HighPrecedenceParenthesisApp	(
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-2:1	OffsideBlockBegin	\n
+1:11-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:11	Override	override
+2:11-2:12	WhitespaceTrivia	 
+2:12-2:13	Identifier	x
+2:13-2:14	Dot	.
+2:14-2:22	Identifier	ToString
+2:22-2:23	HighPrecedenceParenthesisApp	(
+2:22-2:23	LeftParenthesis	(
+2:24-2:25	WhitespaceTrivia	 
+2:25-2:26	Equals	=
+2:26-2:27	OffsideBlockBegin	 
+2:26-2:27	WhitespaceTrivia	 
+2:27-2:28	StringText	"
+2:28-2:29	Identifier	x
+2:29-2:30	StringText	"
+2:30-3:1	WhitespaceTrivia	\n
+3:1-3:3	OffsideDeclEnd	  
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:10	Default	default
+3:10-3:11	WhitespaceTrivia	 
+3:11-3:12	Identifier	x
+3:12-3:13	Dot	.
+3:13-3:14	Identifier	M
+3:14-3:15	HighPrecedenceParenthesisApp	(
+3:14-3:15	LeftParenthesis	(
+3:16-3:17	WhitespaceTrivia	 
+3:17-3:18	Equals	=
+3:18-3:19	OffsideBlockBegin	 
+3:18-3:19	WhitespaceTrivia	 
+3:19-3:20	Int32	1
+3:20-4:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra inherit_as" {
+    lf_check("inherit_as", r#"type D() =
+  inherit C()
+  member x.P = (x :> obj)
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	D
+1:7-1:8	HighPrecedenceParenthesisApp	(
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-2:1	OffsideBlockBegin	\n
+1:11-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:10	Inherit	inherit
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:12	Identifier	C
+2:12-2:13	HighPrecedenceParenthesisApp	(
+2:12-2:13	LeftParenthesis	(
+2:14-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:9	Member	member
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	Identifier	x
+3:11-3:12	Dot	.
+3:12-3:13	Identifier	P
+3:13-3:14	WhitespaceTrivia	 
+3:14-3:15	Equals	=
+3:15-3:16	OffsideBlockBegin	 
+3:15-3:16	WhitespaceTrivia	 
+3:16-3:17	LeftParenthesis	(
+3:17-3:18	Identifier	x
+3:18-3:19	WhitespaceTrivia	 
+3:19-3:21	ColonGreater	:>
+3:21-3:22	WhitespaceTrivia	 
+3:22-3:25	Identifier	obj
+3:26-4:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra operator_def" {
+    lf_check("operator_def", r#"let (++) a b = a + b
+let x = 1 ++ 2
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	LeftParenthesis	(
+1:6-1:8	PlusMinusOperator	++
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Identifier	a
+1:11-1:12	WhitespaceTrivia	 
+1:12-1:13	Identifier	b
+1:13-1:14	WhitespaceTrivia	 
+1:14-1:15	Equals	=
+1:15-1:16	OffsideBlockBegin	 
+1:15-1:16	WhitespaceTrivia	 
+1:16-1:17	Identifier	a
+1:17-1:18	WhitespaceTrivia	 
+1:18-1:19	AdjacentPrefixOperator	+
+1:19-1:20	WhitespaceTrivia	 
+1:20-1:21	Identifier	b
+1:21-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	x
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Int32	1
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:13	PlusMinusOperator	++
+2:13-2:14	WhitespaceTrivia	 
+2:14-2:15	Int32	2
+2:15-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra delegate" {
+    lf_check("delegate", r#"type D = delegate of int -> unit
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	D
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Equals	=
+1:9-1:10	OffsideBlockBegin	 
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:18	Delegate	delegate
+1:18-1:19	WhitespaceTrivia	 
+1:19-1:21	Of	of
+1:21-1:22	WhitespaceTrivia	 
+1:22-1:25	Identifier	int
+1:25-1:26	WhitespaceTrivia	 
+1:26-1:28	RightArrow	->
+1:28-1:29	WhitespaceTrivia	 
+1:29-1:33	Identifier	unit
+1:33-2:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra extern_decl" {
+    lf_check("extern_decl", r#"extern void Foo(int x)
+"#, false, r#"1:1-1:7	Extern	extern
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:12	Void	void
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:16	Identifier	Foo
+1:16-1:17	HighPrecedenceParenthesisApp	(
+1:16-1:17	LeftParenthesis	(
+1:17-1:20	Identifier	int
+1:20-1:21	WhitespaceTrivia	 
+1:21-1:22	Identifier	x
+1:23-2:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra module_sig" {
+    lf_check("module_sig", r#"module M : sig
+  val x: int
+end
+"#, false, r#"1:7-1:8	OffsideBlockBegin	 
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Identifier	M
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Colon	:
+1:11-1:12	WhitespaceTrivia	 
+1:12-1:15	Sig	sig
+1:15-2:1	WhitespaceTrivia	\n
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:6	Val	val
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Identifier	x
+2:8-2:9	Colon	:
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:13	Identifier	int
+2:13-3:1	WhitespaceTrivia	\n
+3:1-3:4	End	end
+3:4-4:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra module_struct" {
+    lf_check("module_struct", r#"module M : struct
+  let x = 1
+end
+"#, false, r#"1:7-1:8	OffsideBlockBegin	 
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Identifier	M
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Colon	:
+1:11-1:12	WhitespaceTrivia	 
+1:12-1:18	Struct	struct
+1:18-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:6	Let	let
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Identifier	x
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Equals	=
+2:10-2:11	OffsideBlockBegin	 
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:12	Int32	1
+2:12-3:1	WhitespaceTrivia	\n
+3:1-3:4	End	end
+3:4-4:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra type_extension" {
+    lf_check("type_extension", r#"type X with
+  member x.P = 1
+  member x.Q = 2
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	X
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:12	With	with
+1:12-2:1	OffsideBlockBegin	\n
+1:12-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:9	Member	member
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Identifier	x
+2:11-2:12	Dot	.
+2:12-2:13	Identifier	P
+2:13-2:14	WhitespaceTrivia	 
+2:14-2:15	Equals	=
+2:15-2:16	OffsideBlockBegin	 
+2:15-2:16	WhitespaceTrivia	 
+2:16-2:17	Int32	1
+2:17-3:1	WhitespaceTrivia	\n
+3:1-3:3	OffsideDeclEnd	  
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:9	Member	member
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	Identifier	x
+3:11-3:12	Dot	.
+3:12-3:13	Identifier	Q
+3:13-3:14	WhitespaceTrivia	 
+3:14-3:15	Equals	=
+3:15-3:16	OffsideBlockBegin	 
+3:15-3:16	WhitespaceTrivia	 
+3:16-3:17	Int32	2
+3:17-4:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra exception_try" {
+    lf_check("exception_try", r#"let f () =
+  try
+    g()
+  with
+  | E(x) -> x
+  | :? System.Exception as e -> 0
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-2:1	OffsideBlockBegin	\n
+1:11-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:6	Try	try
+2:6-3:1	WhitespaceTrivia	\n
+3:1-3:5	OffsideRightBlockEnd	    
+3:2-3:1	OffsideBlockSep	
+3:1-3:5	WhitespaceTrivia	    
+3:5-3:6	Identifier	g
+3:6-3:7	HighPrecedenceParenthesisApp	(
+3:6-3:7	LeftParenthesis	(
+3:8-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:7	With	with
+4:7-5:1	OffsideBlockBegin	\n
+4:7-5:1	WhitespaceTrivia	\n
+5:1-5:3	OffsideDeclEnd	  
+5:2-5:1	OffsideBlockSep	
+5:1-5:3	WhitespaceTrivia	  
+5:3-5:4	Bar	|
+5:4-5:5	WhitespaceTrivia	 
+5:5-5:6	Identifier	E
+5:6-5:7	HighPrecedenceParenthesisApp	(
+5:6-5:7	LeftParenthesis	(
+5:7-5:8	Identifier	x
+5:9-5:10	WhitespaceTrivia	 
+5:10-5:12	RightArrow	->
+5:12-5:13	WhitespaceTrivia	 
+5:13-5:14	Identifier	x
+5:14-6:1	WhitespaceTrivia	\n
+6:2-6:1	OffsideBlockSep	
+6:1-6:3	WhitespaceTrivia	  
+6:3-6:4	Bar	|
+6:4-6:5	WhitespaceTrivia	 
+6:5-6:7	ColonQuestionMark	:?
+6:7-6:8	WhitespaceTrivia	 
+6:8-6:14	Identifier	System
+6:14-6:15	Dot	.
+6:15-6:24	Identifier	Exception
+6:24-6:25	WhitespaceTrivia	 
+6:25-6:27	As	as
+6:27-6:28	WhitespaceTrivia	 
+6:28-6:29	Identifier	e
+6:29-6:30	WhitespaceTrivia	 
+6:30-6:32	RightArrow	->
+6:32-6:33	WhitespaceTrivia	 
+6:33-6:34	Int32	0
+6:34-7:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra let_bang_typed" {
+    lf_check("let_bang_typed", r#"let f () = async {
+  let! (x: int) = g()
+  use! y = h()
+  yield! z()
+}
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-1:12	OffsideBlockBegin	 
+1:11-1:12	WhitespaceTrivia	 
+1:12-1:17	Identifier	async
+1:17-1:18	WhitespaceTrivia	 
+1:18-1:19	LeftBrace	{
+1:19-2:1	WhitespaceTrivia	\n
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:7	Binder	let!
+2:7-2:8	WhitespaceTrivia	 
+2:8-2:9	LeftParenthesis	(
+2:9-2:10	Identifier	x
+2:10-2:11	Colon	:
+2:11-2:12	WhitespaceTrivia	 
+2:12-2:15	Identifier	int
+2:16-2:17	WhitespaceTrivia	 
+2:17-2:18	Equals	=
+2:18-2:19	OffsideBlockBegin	 
+2:18-2:19	WhitespaceTrivia	 
+2:19-2:20	Identifier	g
+2:20-2:21	HighPrecedenceParenthesisApp	(
+2:20-2:21	LeftParenthesis	(
+2:22-3:1	WhitespaceTrivia	\n
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:7	Binder	use!
+3:7-3:8	WhitespaceTrivia	 
+3:8-3:9	Identifier	y
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	Equals	=
+3:11-3:12	OffsideBlockBegin	 
+3:11-3:12	WhitespaceTrivia	 
+3:12-3:13	Identifier	h
+3:13-3:14	HighPrecedenceParenthesisApp	(
+3:13-3:14	LeftParenthesis	(
+3:15-4:1	WhitespaceTrivia	\n
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:9	YieldBang	yield!
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:11	Identifier	z
+4:11-4:12	HighPrecedenceParenthesisApp	(
+4:11-4:12	LeftParenthesis	(
+4:13-5:1	WhitespaceTrivia	\n
+5:2-6:1	WhitespaceTrivia	\n
+6:1-6:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra match_bang2" {
+    lf_check("match_bang2", r#"let f () = async {
+  match! g() with
+  | Some x -> return x
+  | None -> return 0
+}
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-1:12	OffsideBlockBegin	 
+1:11-1:12	WhitespaceTrivia	 
+1:12-1:17	Identifier	async
+1:17-1:18	WhitespaceTrivia	 
+1:18-1:19	LeftBrace	{
+1:19-2:1	WhitespaceTrivia	\n
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:9	MatchBang	match!
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Identifier	g
+2:11-2:12	HighPrecedenceParenthesisApp	(
+2:11-2:12	LeftParenthesis	(
+2:13-2:14	WhitespaceTrivia	 
+2:14-2:18	OffsideWith	with
+2:18-3:1	WhitespaceTrivia	\n
+3:1-3:3	OffsideEnd	  
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:4	Bar	|
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:9	Identifier	Some
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	Identifier	x
+3:11-3:12	WhitespaceTrivia	 
+3:12-3:14	RightArrow	->
+3:14-3:15	WhitespaceTrivia	 
+3:15-3:21	Yield	return
+3:21-3:22	WhitespaceTrivia	 
+3:22-3:23	Identifier	x
+3:23-4:1	WhitespaceTrivia	\n
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:4	Bar	|
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:9	Identifier	None
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:12	RightArrow	->
+4:12-4:13	WhitespaceTrivia	 
+4:13-4:19	Yield	return
+4:19-4:20	WhitespaceTrivia	 
+4:20-4:21	Int32	0
+4:21-5:1	WhitespaceTrivia	\n
+5:2-6:1	WhitespaceTrivia	\n
+6:1-6:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra while_bang" {
+    lf_check("while_bang", r#"let f () = async {
+  while! g() do
+    ()
+}
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-1:12	OffsideBlockBegin	 
+1:11-1:12	WhitespaceTrivia	 
+1:12-1:17	Identifier	async
+1:17-1:18	WhitespaceTrivia	 
+1:18-1:19	LeftBrace	{
+1:19-2:1	WhitespaceTrivia	\n
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:9	WhileBang	while!
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Identifier	g
+2:11-2:12	HighPrecedenceParenthesisApp	(
+2:11-2:12	LeftParenthesis	(
+2:13-2:14	WhitespaceTrivia	 
+2:14-2:16	OffsideDo	do
+2:16-3:1	OffsideBlockBegin	\n
+2:16-3:1	WhitespaceTrivia	\n
+3:1-3:5	OffsideDeclEnd	    
+3:1-3:5	WhitespaceTrivia	    
+3:5-3:6	LeftParenthesis	(
+3:7-4:1	WhitespaceTrivia	\n
+4:2-5:1	WhitespaceTrivia	\n
+5:1-5:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra lazy_assert" {
+    lf_check("lazy_assert", r#"let x = lazy (f())
+let y =
+  assert (x = 1)
+  x
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:13	Lazy	lazy
+1:13-1:14	WhitespaceTrivia	 
+1:14-1:15	LeftParenthesis	(
+1:15-1:16	Identifier	f
+1:16-1:17	HighPrecedenceParenthesisApp	(
+1:16-1:17	LeftParenthesis	(
+1:19-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	y
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-3:1	OffsideBlockBegin	\n
+2:8-3:1	WhitespaceTrivia	\n
+3:1-3:3	OffsideDeclEnd	  
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:9	Assert	assert
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	LeftParenthesis	(
+3:11-3:12	Identifier	x
+3:12-3:13	WhitespaceTrivia	 
+3:13-3:14	Equals	=
+3:14-3:15	WhitespaceTrivia	 
+3:15-3:16	Int32	1
+3:17-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:4	Identifier	x
+4:4-5:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra begin_match" {
+    lf_check("begin_match", r#"let f x =
+  begin match x with
+  | 1 -> ()
+  | _ -> ()
+  end
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Identifier	x
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Equals	=
+1:10-2:1	OffsideBlockBegin	\n
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:8	Begin	begin
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:14	Match	match
+2:14-2:15	WhitespaceTrivia	 
+2:15-2:16	Identifier	x
+2:16-2:17	WhitespaceTrivia	 
+2:17-2:21	OffsideWith	with
+2:21-3:1	WhitespaceTrivia	\n
+3:1-3:3	OffsideEnd	  
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:4	Bar	|
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Int32	1
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:9	RightArrow	->
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	LeftParenthesis	(
+3:12-4:1	WhitespaceTrivia	\n
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:4	Bar	|
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:6	Underscore	_
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:9	RightArrow	->
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:11	LeftParenthesis	(
+4:12-5:1	WhitespaceTrivia	\n
+5:1-5:3	WhitespaceTrivia	  
+5:3-5:6	End	end
+5:6-6:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra then_newline" {
+    lf_check("then_newline", r#"let f x =
+  if x
+  then
+    1
+  else
+    2
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Identifier	x
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Equals	=
+1:10-2:1	OffsideBlockBegin	\n
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:5	If	if
+2:5-2:6	WhitespaceTrivia	 
+2:6-2:7	Identifier	x
+2:7-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:7	OffsideThen	then
+3:7-4:1	OffsideBlockBegin	\n
+3:7-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:5	WhitespaceTrivia	    
+4:5-4:6	Int32	1
+4:6-5:1	WhitespaceTrivia	\n
+5:2-5:1	OffsideBlockSep	
+5:1-5:3	WhitespaceTrivia	  
+5:3-5:7	OffsideElse	else
+5:7-6:1	OffsideBlockBegin	\n
+5:7-6:1	WhitespaceTrivia	\n
+6:2-6:1	OffsideBlockSep	
+6:1-6:5	WhitespaceTrivia	    
+6:5-6:6	Int32	2
+6:6-7:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra elif_elseif" {
+    lf_check("elif_elseif", r#"let f x =
+  if x = 1 then 1
+  else if x = 2 then 2
+  else if x = 3 then 3
+  else 4
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Identifier	x
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Equals	=
+1:10-2:1	OffsideBlockBegin	\n
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:5	If	if
+2:5-2:6	WhitespaceTrivia	 
+2:6-2:7	Identifier	x
+2:7-2:8	WhitespaceTrivia	 
+2:8-2:9	Equals	=
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Int32	1
+2:11-2:12	WhitespaceTrivia	 
+2:12-2:16	OffsideThen	then
+2:16-2:17	OffsideBlockBegin	 
+2:16-2:17	WhitespaceTrivia	 
+2:17-2:18	Int32	1
+2:18-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:7	OffsideElse	else
+3:7-3:8	OffsideBlockBegin	 
+3:7-3:8	WhitespaceTrivia	 
+3:8-3:10	If	if
+3:10-3:11	WhitespaceTrivia	 
+3:11-3:12	Identifier	x
+3:12-3:13	WhitespaceTrivia	 
+3:13-3:14	Equals	=
+3:14-3:15	WhitespaceTrivia	 
+3:15-3:16	Int32	2
+3:16-3:17	WhitespaceTrivia	 
+3:17-3:21	OffsideThen	then
+3:21-3:22	OffsideBlockBegin	 
+3:21-3:22	WhitespaceTrivia	 
+3:22-3:23	Int32	2
+3:23-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:7	OffsideElse	else
+4:7-4:8	OffsideBlockBegin	 
+4:7-4:8	WhitespaceTrivia	 
+4:8-4:10	If	if
+4:10-4:11	WhitespaceTrivia	 
+4:11-4:12	Identifier	x
+4:12-4:13	WhitespaceTrivia	 
+4:13-4:14	Equals	=
+4:14-4:15	WhitespaceTrivia	 
+4:15-4:16	Int32	3
+4:16-4:17	WhitespaceTrivia	 
+4:17-4:21	OffsideThen	then
+4:21-4:22	OffsideBlockBegin	 
+4:21-4:22	WhitespaceTrivia	 
+4:22-4:23	Int32	3
+4:23-5:1	WhitespaceTrivia	\n
+5:2-5:1	OffsideBlockSep	
+5:1-5:3	WhitespaceTrivia	  
+5:3-5:7	OffsideElse	else
+5:7-5:8	OffsideBlockBegin	 
+5:7-5:8	WhitespaceTrivia	 
+5:8-5:9	Int32	4
+5:9-6:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra sig_object" {
+    lf_check("sig_object", r#"type T =
+  abstract M: int -> unit
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	T
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Equals	=
+1:9-2:1	OffsideBlockBegin	\n
+1:9-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:11	Abstract	abstract
+2:11-2:12	WhitespaceTrivia	 
+2:12-2:13	Identifier	M
+2:13-2:14	Colon	:
+2:14-2:15	WhitespaceTrivia	 
+2:15-2:18	Identifier	int
+2:18-2:19	WhitespaceTrivia	 
+2:19-2:21	RightArrow	->
+2:21-2:22	WhitespaceTrivia	 
+2:22-2:26	Identifier	unit
+2:26-3:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra query_join" {
+    lf_check("query_join", r#"let q = query {
+  for x in xs do
+  join y in ys on (x.Id = y.Id)
+  select (x, y)
+}
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	q
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:14	Identifier	query
+1:14-1:15	WhitespaceTrivia	 
+1:15-1:16	LeftBrace	{
+1:16-2:1	WhitespaceTrivia	\n
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:6	For	for
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Identifier	x
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:11	In	in
+2:11-2:12	WhitespaceTrivia	 
+2:12-2:14	Identifier	xs
+2:14-2:15	WhitespaceTrivia	 
+2:15-2:17	OffsideDo	do
+2:17-3:1	OffsideBlockBegin	\n
+2:17-3:1	WhitespaceTrivia	\n
+3:1-3:3	OffsideDeclEnd	  
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:7	Identifier	join
+3:7-3:8	WhitespaceTrivia	 
+3:8-3:9	Identifier	y
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:12	OffsideDeclEnd	in
+3:12-3:13	WhitespaceTrivia	 
+3:13-3:15	Identifier	ys
+3:15-3:16	WhitespaceTrivia	 
+3:16-3:18	Identifier	on
+3:18-3:19	WhitespaceTrivia	 
+3:19-3:20	LeftParenthesis	(
+3:20-3:21	Identifier	x
+3:21-3:22	Dot	.
+3:22-3:24	Identifier	Id
+3:24-3:25	WhitespaceTrivia	 
+3:25-3:26	Equals	=
+3:26-3:27	WhitespaceTrivia	 
+3:27-3:28	Identifier	y
+3:28-3:29	Dot	.
+3:29-3:31	Identifier	Id
+3:32-4:1	WhitespaceTrivia	\n
+4:2-4:1	OffsideBlockSep	
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:9	Identifier	select
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:11	LeftParenthesis	(
+4:11-4:12	Identifier	x
+4:12-4:13	Comma	,
+4:13-4:14	WhitespaceTrivia	 
+4:14-4:15	Identifier	y
+4:16-5:1	WhitespaceTrivia	\n
+5:2-6:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra ifdef_nested" {
+    lf_check("ifdef_nested", r#"#if A
+#if B
+let x = 1
+#else
+let x = 2
+#endif
+#elif C
+let x = 3
+#else
+let x = 4
+#endif
+"#, false, r#"1:1-1:6	HashIf	#if A
+1:6-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:6	HashIf	#if B
+2:6-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:4	OffsideLet	let
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Identifier	x
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:8	Equals	=
+3:8-3:9	OffsideBlockBegin	 
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:10	Int32	1
+3:10-4:1	WhitespaceTrivia	\n
+4:1-4:6	OffsideDeclEnd	#else
+4:2-4:1	OffsideBlockSep	
+4:1-4:6	HashElse	#else
+4:6-5:1	WhitespaceTrivia	\n
+5:2-5:1	OffsideBlockSep	
+5:1-5:4	OffsideLet	let
+5:4-5:5	WhitespaceTrivia	 
+5:5-5:6	Identifier	x
+5:6-5:7	WhitespaceTrivia	 
+5:7-5:8	Equals	=
+5:8-5:9	OffsideBlockBegin	 
+5:8-5:9	WhitespaceTrivia	 
+5:9-5:10	Int32	2
+5:10-6:1	WhitespaceTrivia	\n
+6:1-6:7	OffsideDeclEnd	#endif
+6:2-6:1	OffsideBlockSep	
+6:1-6:7	HashEndIf	#endif
+6:7-7:1	WhitespaceTrivia	\n
+7:2-7:1	OffsideBlockSep	
+7:1-7:8	HashElif	#elif C
+7:8-8:1	WhitespaceTrivia	\n
+8:2-8:1	OffsideBlockSep	
+8:1-8:4	OffsideLet	let
+8:4-8:5	WhitespaceTrivia	 
+8:5-8:6	Identifier	x
+8:6-8:7	WhitespaceTrivia	 
+8:7-8:8	Equals	=
+8:8-8:9	OffsideBlockBegin	 
+8:8-8:9	WhitespaceTrivia	 
+8:9-8:10	Int32	3
+8:10-9:1	WhitespaceTrivia	\n
+9:1-9:6	OffsideDeclEnd	#else
+9:2-9:1	OffsideBlockSep	
+9:1-9:6	HashElse	#else
+9:6-10:1	WhitespaceTrivia	\n
+10:2-10:1	OffsideBlockSep	
+10:1-10:4	OffsideLet	let
+10:4-10:5	WhitespaceTrivia	 
+10:5-10:6	Identifier	x
+10:6-10:7	WhitespaceTrivia	 
+10:7-10:8	Equals	=
+10:8-10:9	OffsideBlockBegin	 
+10:8-10:9	WhitespaceTrivia	 
+10:9-10:10	Int32	4
+10:10-11:1	WhitespaceTrivia	\n
+11:1-11:7	OffsideDeclEnd	#endif
+11:2-11:1	OffsideBlockSep	
+11:1-11:7	HashEndIf	#endif
+11:7-12:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra line_dir" {
+    lf_check("line_dir", r#"# 10 "foo.fs"
+let x = 1
+"#, false, r#"1:1-2:1	HashLine	# 10 "foo.fs"\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	x
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Int32	1
+2:10-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra crlf" {
+    lf_check("crlf", r#"let x = 1
+let y = 2
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Int32	1
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	y
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Int32	2
+2:10-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra no_final_newline" {
+    lf_check("no_final_newline", r#"let x = 1"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Int32	1
+1:1-1:10	OffsideDeclEnd	let x = 1"#)
+}
+test "oracle lexfilter extra empty" {
+    lf_check("empty", r#""#, false, r#""#)
+}
+test "oracle lexfilter extra only_comment" {
+    lf_check("only_comment", r#"// hi
+"#, false, r#"1:1-1:3	LineCommentTrivia	//
+1:3-1:4	WhitespaceTrivia	 
+1:4-1:6	Identifier	hi
+1:6-2:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra attrs_multi" {
+    lf_check("attrs_multi", r#"[<Foo; Bar(1, "x")>]
+[<Baz>]
+type C() = class end
+"#, false, r#"1:1-1:3	LeftBracketLess	[<
+1:3-1:6	Identifier	Foo
+1:6-1:7	Semicolon	;
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:11	Identifier	Bar
+1:11-1:12	HighPrecedenceParenthesisApp	(
+1:11-1:12	LeftParenthesis	(
+1:12-1:13	Int32	1
+1:13-1:14	Comma	,
+1:14-1:15	WhitespaceTrivia	 
+1:15-1:16	StringText	"
+1:16-1:17	Identifier	x
+1:17-1:18	StringText	"
+1:19-1:21	GreaterRightBracket	>]
+1:21-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	LeftBracketLess	[<
+2:3-2:6	Identifier	Baz
+2:6-2:8	GreaterRightBracket	>]
+2:8-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:5-3:6	WhitespaceTrivia	 
+3:6-3:7	Identifier	C
+3:7-3:8	HighPrecedenceParenthesisApp	(
+3:7-3:8	LeftParenthesis	(
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	Equals	=
+3:11-3:12	OffsideBlockBegin	 
+3:11-3:12	WhitespaceTrivia	 
+3:12-3:17	Class	class
+3:17-3:18	OffsideBlockBegin	 
+3:17-3:18	WhitespaceTrivia	 
+3:18-3:21	End	end
+3:21-4:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra typeof_typedefof" {
+    lf_check("typeof_typedefof", r#"let t = typeof<int>
+let u = typedefof<list<_>>
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	t
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:15	Identifier	typeof
+1:15-1:16	HighPrecedenceTypeApp	<
+1:15-1:16	Less	<
+1:16-1:19	Identifier	int
+1:19-1:20	Greater	>
+1:20-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	u
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:18	Identifier	typedefof
+2:18-2:19	HighPrecedenceTypeApp	<
+2:18-2:19	Less	<
+2:19-2:23	Identifier	list
+2:23-2:24	HighPrecedenceTypeApp	<
+2:23-2:24	Less	<
+2:24-2:25	Underscore	_
+2:25-2:26	Greater	>
+2:26-2:27	Greater	>
+2:27-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra access_modifiers" {
+    lf_check("access_modifiers", r#"type C =
+  private let x = 1
+  internal member y.P = 2
+  public member y.Q = 3
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	C
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Equals	=
+1:9-2:1	OffsideBlockBegin	\n
+1:9-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:10	Private	private
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:14	Let	let
+2:14-2:15	WhitespaceTrivia	 
+2:15-2:16	Identifier	x
+2:16-2:17	WhitespaceTrivia	 
+2:17-2:18	Equals	=
+2:18-2:19	OffsideBlockBegin	 
+2:18-2:19	WhitespaceTrivia	 
+2:19-2:20	Int32	1
+2:20-3:1	WhitespaceTrivia	\n
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:11	Internal	internal
+3:11-3:12	WhitespaceTrivia	 
+3:12-3:18	Member	member
+3:18-3:19	WhitespaceTrivia	 
+3:19-3:20	Identifier	y
+3:20-3:21	Dot	.
+3:21-3:22	Identifier	P
+3:22-3:23	WhitespaceTrivia	 
+3:23-3:24	Equals	=
+3:24-3:25	OffsideBlockBegin	 
+3:24-3:25	WhitespaceTrivia	 
+3:25-3:26	Int32	2
+3:26-4:1	WhitespaceTrivia	\n
+4:1-4:3	OffsideDeclEnd	  
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:9	Public	public
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:16	Member	member
+4:16-4:17	WhitespaceTrivia	 
+4:17-4:18	Identifier	y
+4:18-4:19	Dot	.
+4:19-4:20	Identifier	Q
+4:20-4:21	WhitespaceTrivia	 
+4:21-4:22	Equals	=
+4:22-4:23	OffsideBlockBegin	 
+4:22-4:23	WhitespaceTrivia	 
+4:23-4:24	Int32	3
+4:24-5:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra get_set_attrs" {
+    lf_check("get_set_attrs", r#"type C() =
+  member x.P
+    with get() = 1
+    and set v = ()
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	C
+1:7-1:8	HighPrecedenceParenthesisApp	(
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-2:1	OffsideBlockBegin	\n
+1:11-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:9	Member	member
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Identifier	x
+2:11-2:12	Dot	.
+2:12-2:13	Identifier	P
+2:13-3:1	WhitespaceTrivia	\n
+3:2-3:1	OffsideBlockSep	
+3:1-3:5	WhitespaceTrivia	    
+3:5-3:9	With	with
+3:9-3:10	OffsideBlockBegin	 
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:13	Identifier	get
+3:13-3:14	HighPrecedenceParenthesisApp	(
+3:13-3:14	LeftParenthesis	(
+3:15-3:16	WhitespaceTrivia	 
+3:16-3:17	Equals	=
+3:17-3:18	WhitespaceTrivia	 
+3:18-3:19	Int32	1
+3:19-4:1	WhitespaceTrivia	\n
+4:1-4:5	OffsideDeclEnd	    
+4:2-4:1	OffsideBlockSep	
+4:1-4:5	WhitespaceTrivia	    
+4:5-4:8	And	and
+4:8-4:9	WhitespaceTrivia	 
+4:9-4:12	Identifier	set
+4:12-4:13	WhitespaceTrivia	 
+4:13-4:14	Identifier	v
+4:14-4:15	WhitespaceTrivia	 
+4:15-4:16	Equals	=
+4:16-4:17	WhitespaceTrivia	 
+4:17-4:18	LeftParenthesis	(
+4:19-5:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra member_with_attr" {
+    lf_check("member_with_attr", r#"type C() =
+  member x.P with [<Foo>] get() = 1
+"#, false, r#"1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	C
+1:7-1:8	HighPrecedenceParenthesisApp	(
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-2:1	OffsideBlockBegin	\n
+1:11-2:1	WhitespaceTrivia	\n
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:9	Member	member
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Identifier	x
+2:11-2:12	Dot	.
+2:12-2:13	Identifier	P
+2:13-2:14	WhitespaceTrivia	 
+2:14-2:18	With	with
+2:18-2:19	OffsideBlockBegin	 
+2:18-2:19	WhitespaceTrivia	 
+2:19-2:21	LeftBracketLess	[<
+2:21-2:24	Identifier	Foo
+2:24-2:26	GreaterRightBracket	>]
+2:26-2:27	WhitespaceTrivia	 
+2:27-2:30	Identifier	get
+2:30-2:31	HighPrecedenceParenthesisApp	(
+2:30-2:31	LeftParenthesis	(
+2:32-2:33	WhitespaceTrivia	 
+2:33-2:34	Equals	=
+2:34-2:35	WhitespaceTrivia	 
+2:35-2:36	Int32	1
+2:36-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra record_with_expr" {
+    lf_check("record_with_expr", r#"let r = { x = 1; y = 2 }
+let s = { r with x = 3 }
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	r
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	LeftBrace	{
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:12	Identifier	x
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:14	Equals	=
+1:14-1:15	WhitespaceTrivia	 
+1:15-1:16	Int32	1
+1:16-1:17	Semicolon	;
+1:17-1:18	WhitespaceTrivia	 
+1:18-1:19	Identifier	y
+1:19-1:20	WhitespaceTrivia	 
+1:20-1:21	Equals	=
+1:21-1:22	WhitespaceTrivia	 
+1:22-1:23	Int32	2
+1:23-1:24	WhitespaceTrivia	 
+1:25-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	s
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	LeftBrace	{
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:12	Identifier	r
+2:12-2:13	WhitespaceTrivia	 
+2:13-2:17	With	with
+2:17-2:18	OffsideBlockBegin	 
+2:17-2:18	WhitespaceTrivia	 
+2:18-2:19	Identifier	x
+2:19-2:20	WhitespaceTrivia	 
+2:20-2:21	Equals	=
+2:21-2:22	WhitespaceTrivia	 
+2:22-2:23	Int32	3
+2:23-2:24	WhitespaceTrivia	 
+2:24-2:25	OffsideDeclEnd	}
+2:25-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra nested_paren_match" {
+    lf_check("nested_paren_match", r#"let f x =
+  (match x with
+   | 1 -> 1
+   | _ -> 2)
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Identifier	x
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Equals	=
+1:10-2:1	OffsideBlockBegin	\n
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:3	OffsideDeclEnd	  
+2:2-2:1	OffsideBlockSep	
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:4	LeftParenthesis	(
+2:4-2:9	Match	match
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Identifier	x
+2:11-2:12	WhitespaceTrivia	 
+2:12-2:16	OffsideWith	with
+2:16-3:1	WhitespaceTrivia	\n
+3:1-3:4	OffsideEnd	   
+3:1-3:4	WhitespaceTrivia	   
+3:4-3:5	Bar	|
+3:5-3:6	WhitespaceTrivia	 
+3:6-3:7	Int32	1
+3:7-3:8	WhitespaceTrivia	 
+3:8-3:10	RightArrow	->
+3:10-3:11	WhitespaceTrivia	 
+3:11-3:12	Int32	1
+3:12-4:1	WhitespaceTrivia	\n
+4:1-4:4	WhitespaceTrivia	   
+4:4-4:5	Bar	|
+4:5-4:6	WhitespaceTrivia	 
+4:6-4:7	Underscore	_
+4:7-4:8	WhitespaceTrivia	 
+4:8-4:10	RightArrow	->
+4:10-4:11	WhitespaceTrivia	 
+4:11-4:12	Int32	2
+4:13-5:1	WhitespaceTrivia	\n"#)
+}
+test "oracle lexfilter extra array_multiline" {
+    lf_check("array_multiline", r#"let a = [|
+  for i in 1..3 -> i * i
+|]
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	a
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:11	LeftBracketBar	[|
+1:11-2:1	WhitespaceTrivia	\n
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:6	For	for
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Identifier	i
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:11	In	in
+2:11-2:12	WhitespaceTrivia	 
+2:12-2:13	Int32	1
+2:13-2:15	DotDot	..
+2:15-2:16	Int32	3
+2:16-2:17	WhitespaceTrivia	 
+2:17-2:19	RightArrow	->
+2:19-2:20	WhitespaceTrivia	 
+2:20-2:21	Identifier	i
+2:21-2:22	WhitespaceTrivia	 
+2:22-2:23	Star	*
+2:23-2:24	WhitespaceTrivia	 
+2:24-2:25	Identifier	i
+2:25-3:1	WhitespaceTrivia	\n
+3:1-3:3	OffsideRightBlockEnd	|]
+3:1-3:3	BarRightBracket	|]
+3:3-4:1	WhitespaceTrivia	\n
+4:1-4:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra list_multiline" {
+    lf_check("list_multiline", r#"let a = [
+  for i in 1..3 do
+    yield i * i
+]
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	a
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	LeftBracket	[
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:6	For	for
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Identifier	i
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:11	In	in
+2:11-2:12	WhitespaceTrivia	 
+2:12-2:13	Int32	1
+2:13-2:15	DotDot	..
+2:15-2:16	Int32	3
+2:16-2:17	WhitespaceTrivia	 
+2:17-2:19	OffsideDo	do
+2:19-3:1	OffsideBlockBegin	\n
+2:19-3:1	WhitespaceTrivia	\n
+3:1-3:5	OffsideDeclEnd	    
+3:1-3:5	WhitespaceTrivia	    
+3:5-3:10	Yield	yield
+3:10-3:11	WhitespaceTrivia	 
+3:11-3:12	Identifier	i
+3:12-3:13	WhitespaceTrivia	 
+3:13-3:14	Star	*
+3:14-3:15	WhitespaceTrivia	 
+3:15-3:16	Identifier	i
+3:16-4:1	WhitespaceTrivia	\n
+4:1-4:2	RightBracket	]
+4:2-5:1	WhitespaceTrivia	\n
+5:1-5:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra seq_expr" {
+    lf_check("seq_expr", r#"let s = seq {
+  let x = 1
+  yield x
+}
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	s
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:12	Identifier	seq
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:14	LeftBrace	{
+1:14-2:1	WhitespaceTrivia	\n
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:6	Let	let
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Identifier	x
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Equals	=
+2:10-2:11	OffsideBlockBegin	 
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:12	Int32	1
+2:12-3:1	WhitespaceTrivia	\n
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:8	Yield	yield
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:10	Identifier	x
+3:10-4:1	WhitespaceTrivia	\n
+4:2-5:1	WhitespaceTrivia	\n
+5:1-5:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra computation" {
+    lf_check("computation", r#"let f () = task {
+  let! x = g()
+  do! h()
+  return x
+}
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	LeftParenthesis	(
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-1:12	OffsideBlockBegin	 
+1:11-1:12	WhitespaceTrivia	 
+1:12-1:16	Identifier	task
+1:16-1:17	WhitespaceTrivia	 
+1:17-1:18	LeftBrace	{
+1:18-2:1	WhitespaceTrivia	\n
+2:1-2:3	WhitespaceTrivia	  
+2:3-2:7	Binder	let!
+2:7-2:8	WhitespaceTrivia	 
+2:8-2:9	Identifier	x
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Equals	=
+2:11-2:12	OffsideBlockBegin	 
+2:11-2:12	WhitespaceTrivia	 
+2:12-2:13	Identifier	g
+2:13-2:14	HighPrecedenceParenthesisApp	(
+2:13-2:14	LeftParenthesis	(
+2:15-3:1	WhitespaceTrivia	\n
+3:1-3:3	WhitespaceTrivia	  
+3:3-3:6	OffsideDoBang	do!
+3:6-3:7	OffsideBlockBegin	 
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:8	Identifier	h
+3:8-3:9	HighPrecedenceParenthesisApp	(
+3:8-3:9	LeftParenthesis	(
+3:10-4:1	WhitespaceTrivia	\n
+4:1-4:3	OffsideDeclEnd	  
+4:1-4:3	WhitespaceTrivia	  
+4:3-4:9	Yield	return
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:11	Identifier	x
+4:11-5:1	WhitespaceTrivia	\n
+5:2-6:1	WhitespaceTrivia	\n
+6:1-6:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra operator_sections" {
+    lf_check("operator_sections", r#"let f = (+) 1
+let g = List.map ((*) 2)
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	f
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	LeftParenthesis	(
+1:10-1:11	AdjacentPrefixOperator	+
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:14	Int32	1
+1:14-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	g
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:13	Identifier	List
+2:13-2:14	Dot	.
+2:14-2:17	Identifier	map
+2:17-2:18	WhitespaceTrivia	 
+2:18-2:19	LeftParenthesis	(
+2:19-2:22	LeftParenthesisStarRightParenthesis	(*)
+2:22-2:23	WhitespaceTrivia	 
+2:23-2:24	Int32	2
+2:25-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra upcast_downcast" {
+    lf_check("upcast_downcast", r#"let x = a :> obj
+let y = b :?> string
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Identifier	a
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:13	ColonGreater	:>
+1:13-1:14	WhitespaceTrivia	 
+1:14-1:17	Identifier	obj
+1:17-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	y
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Identifier	b
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:14	ColonQuestionMarkGreater	:?>
+2:14-2:15	WhitespaceTrivia	 
+2:15-2:21	Identifier	string
+2:21-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra colon_ops" {
+    lf_check("colon_ops", r#"let x = a :: b
+let y = a :> b
+let z = f :? int
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Identifier	a
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:13	ColonColon	::
+1:13-1:14	WhitespaceTrivia	 
+1:14-1:15	Identifier	b
+1:15-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	y
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Identifier	a
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:13	ColonGreater	:>
+2:13-2:14	WhitespaceTrivia	 
+2:14-2:15	Identifier	b
+2:15-3:1	WhitespaceTrivia	\n
+3:1-3:4	OffsideDeclEnd	let
+3:2-3:1	OffsideBlockSep	
+3:1-3:4	OffsideLet	let
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Identifier	z
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:8	Equals	=
+3:8-3:9	OffsideBlockBegin	 
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:10	Identifier	f
+3:10-3:11	WhitespaceTrivia	 
+3:11-3:13	ColonQuestionMark	:?
+3:13-3:14	WhitespaceTrivia	 
+3:14-3:17	Identifier	int
+3:17-4:1	WhitespaceTrivia	\n
+4:1-4:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra semicolon_list" {
+    lf_check("semicolon_list", r#"let x = [1; 2; 3]
+let y = (1, 2, 3)
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	LeftBracket	[
+1:10-1:11	Int32	1
+1:11-1:12	Semicolon	;
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:14	Int32	2
+1:14-1:15	Semicolon	;
+1:15-1:16	WhitespaceTrivia	 
+1:16-1:17	Int32	3
+1:17-1:18	RightBracket	]
+1:18-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	y
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	LeftParenthesis	(
+2:10-2:11	Int32	1
+2:11-2:12	Comma	,
+2:12-2:13	WhitespaceTrivia	 
+2:13-2:14	Int32	2
+2:14-2:15	Comma	,
+2:15-2:16	WhitespaceTrivia	 
+2:16-2:17	Int32	3
+2:18-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+test "oracle lexfilter extra units_ops" {
+    lf_check("units_ops", r#"let x = 1.0<m/s>
+let y = 1.0<kg m^2/s^2>
+"#, false, r#"1:1-1:4	OffsideLet	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	x
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	OffsideBlockBegin	 
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:12	Ieee64	1.0
+1:12-1:13	HighPrecedenceTypeApp	<
+1:12-1:13	Less	<
+1:13-1:14	Identifier	m
+1:14-1:15	InfixStarDivideModuloOperator	/
+1:15-1:16	Identifier	s
+1:16-1:17	Greater	>
+1:17-2:1	WhitespaceTrivia	\n
+2:1-2:4	OffsideDeclEnd	let
+2:2-2:1	OffsideBlockSep	
+2:1-2:4	OffsideLet	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	y
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	OffsideBlockBegin	 
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:12	Ieee64	1.0
+2:12-2:13	Less	<
+2:13-2:15	Identifier	kg
+2:15-2:16	WhitespaceTrivia	 
+2:16-2:17	Identifier	m
+2:17-2:18	InfixAtHatOperator	^
+2:18-2:19	Int32	2
+2:19-2:20	InfixStarDivideModuloOperator	/
+2:20-2:21	Identifier	s
+2:21-2:22	InfixAtHatOperator	^
+2:22-2:23	Int32	2
+2:23-2:24	Greater	>
+2:24-3:1	WhitespaceTrivia	\n
+3:1-3:1	OffsideDeclEnd	"#)
+}
+
+// ---------------------------------------------------------------------------
+// API invariants, payloads and diagnostics
+// ---------------------------------------------------------------------------
+
+priv fn lf_kind_count(tokens: Vec<Token>, kind: TokenKind) -> u64 {
+    let n = 0u64
+    for t in tokens {
+        if t.kind == kind { n += 1u64 }
+    }
+    n
+}
+
+priv fn lf_find(tokens: Vec<Token>, kind: TokenKind) -> Option<Token> {
+    for t in tokens {
+        if t.kind == kind { return .Some(t.clone()) }
+    }
+    .None
+}
+
+test "lexfilter api preserves trivia eof and is deterministic" {
+    let src = "module M\n\n// head\nlet f x =\n  let y = x + 1\n  y * 2\n"
+    let opts = LexOptions.default()
+    let raw = tokenize(src, opts)
+    let fopts = FilterOptions.default()
+    fopts.source = src.clone()
+    let r1 = filter_tokens(raw.tokens, fopts)
+    let r2 = filter_tokens(raw.tokens, fopts)
+    assert r1.tokens.len() == r2.tokens.len()
+    let n = r1.tokens.len()
+    assert n > 0
+    for i in 0u64..n {
+        let a = r1.tokens[i]
+        let b = r2.tokens[i]
+        assert a.kind == b.kind
+        assert a.range == b.range
+        assert a.text == b.text
+    }
+    assert r1.tokens[n - 1u64].kind is .Eof
+    assert lf_kind_count(raw.tokens, .WhitespaceTrivia) == lf_kind_count(r1.tokens, .WhitespaceTrivia)
+    assert lf_kind_count(raw.tokens, .LineCommentTrivia) == lf_kind_count(r1.tokens, .LineCommentTrivia)
+    assert lf_kind_count(raw.tokens, .CommentTrivia) == lf_kind_count(r1.tokens, .CommentTrivia)
+
+    // tokenize_filtered equals filter_tokens over the raw lexer stream
+    let tf = tokenize_filtered(src, LexOptions.default())
+    assert tf.tokens.len() == r1.tokens.len()
+    for i in 0u64..tf.tokens.len() {
+        assert tf.tokens[i].kind == r1.tokens[i].kind
+        assert tf.tokens[i].range == r1.tokens[i].range
+        assert tf.tokens[i].text == r1.tokens[i].text
+    }
+}
+
+test "lexfilter skip trivia mode drops trivia but preserves EOF" {
+    let src = "module M\nlet x = if a then b else c\n"
+    let opts = LexOptions.default()
+    opts.skip_trivia = true
+    let res = tokenize_filtered(src, opts)
+    let n = res.tokens.len()
+    assert n > 0
+    assert res.tokens[n - 1u64].kind is .Eof
+    assert lf_kind_count(res.tokens, .WhitespaceTrivia) == 0u64
+    assert lf_kind_count(res.tokens, .LineCommentTrivia) == 0u64
+    assert lf_kind_count(res.tokens, .OffsideBlockBegin) > 0u64
+}
+
+test "lexfilter converts synthetic token payloads" {
+    let src = "module M\nlet f a = a\nlet g (x: int) = x\nlet h () = async {\n  let! v = p()\n  and! w = q()\n  do! r()\n  return v\n}\nlet k = f<int>(1)\n"
+    let opts = LexOptions.default()
+    opts.skip_trivia = true
+    let res = tokenize_filtered(src, opts)
+    let olet = lf_find(res.tokens, .OffsideLet)
+    assert olet is .Some(t) && match t.payload { .Bool(b) => b, _ => false } == false
+    let binder = lf_find(res.tokens, .OffsideBinder)
+    assert binder is .Some(t) && match t.payload { .Text(s) => s == "let", _ => false }
+    let oand = lf_find(res.tokens, .OAndBang)
+    assert oand is .Some(t) && match t.payload { .Bool(b) => !b, _ => false }
+    let odobang = lf_find(res.tokens, .OffsideDoBang)
+    assert odobang is .Some(_)
+    let less = lf_find(res.tokens, .Less)
+    assert less is .Some(t) && match t.payload { .Bool(b) => b, _ => false } == true
+    let greater = lf_find(res.tokens, .Greater)
+    assert greater is .Some(t) && match t.payload { .Bool(b) => b, _ => false } == true
+    let hpa = lf_find(res.tokens, .HighPrecedenceParenthesisApp)
+    assert hpa is .Some(_)
+    let tyapp = lf_find(res.tokens, .HighPrecedenceTypeApp)
+    assert tyapp is .Some(_)
+    let decl = lf_find(res.tokens, .OffsideDeclEnd)
+    assert decl is .Some(t) && match t.payload { .RangeBool { .. } => true, .Bool(_) => true, _ => false }
+
+    let use_src = "module M\nlet f () =\n  use x = new C()\n  x.P\n"
+    let use_opts = LexOptions.default()
+    use_opts.skip_trivia = true
+    let use_res = tokenize_filtered(use_src, use_opts)
+    let found_use = false
+    for t in use_res.tokens {
+        if t.kind is .OffsideLet {
+            match t.payload {
+                .Bool(b) => { if b { found_use = true } }
+                _ => ()
+            }
+        }
+    }
+    assert found_use
+}
+
+test "lexfilter diagnostics: in warning, offside error, match bar error, nested type error" {
+    let in_src = "module M\nlet f () =\n  let x = 1\n in x\n"
+    let in_opts = LexOptions.default()
+    in_opts.skip_trivia = true
+    let in_res = tokenize_filtered(in_src, in_opts)
+    let found_warn = false
+    for d in in_res.diagnostics {
+        if d.number == 58u32 && d.severity is .Warning {
+            found_warn = true
+            assert d.range.start_line() == 4
+            assert d.range.start_column() == 1
+            assert d.range.end_column() == 3
+            assert d.message == "The indentation of this 'in' token is incorrect with respect to the corresponding 'let'"
+        }
+    }
+    assert found_warn
+
+    let off_src = "module M\nlet f x =\n    if x then\n  1\n"
+    let off_opts = LexOptions.default()
+    off_opts.skip_trivia = true
+    let off_res = tokenize_filtered(off_src, off_opts)
+    let found_off = false
+    for d in off_res.diagnostics {
+        if d.number == 58u32 {
+            found_off = true
+            assert d.severity is .Error
+            assert d.range.start_line() == 4
+            assert d.range.start_column() == 2
+            assert d.range.end_column() == 3
+            assert d.message == "Unexpected syntax or possible incorrect indentation: this token is offside of context started at position (3:5). Try indenting this further."
+        }
+    }
+    assert found_off
+
+    let bar_src = "module M\nlet f x =\n  match x with\n  | 1 -> 2\n | 2 -> 3\n"
+    let bar_opts = LexOptions.default()
+    bar_opts.skip_trivia = true
+    let bar_res = tokenize_filtered(bar_src, bar_opts)
+    let found_bar = false
+    for d in bar_res.diagnostics {
+        if d.number == 58u32 {
+            found_bar = true
+            assert d.severity is .Error
+            assert d.range.start_line() == 5
+            assert d.range.start_column() == 1
+            assert d.range.end_column() == 2
+            assert d.message == "The '|' tokens separating rules of this pattern match are misaligned by one column. Consider realigning your code or using further indentation."
+        }
+    }
+    assert found_bar
+
+    let nested_src = "type A =\n  type B = int\n"
+    let nested_opts = LexOptions.default()
+    nested_opts.skip_trivia = true
+    let nested_res = tokenize_filtered(nested_src, nested_opts)
+    let found_nested = false
+    for d in nested_res.diagnostics {
+        if d.number == 58u32 {
+            found_nested = true
+            assert d.severity is .Error
+            assert d.range.start_line() == 2
+            assert d.range.start_column() == 2
+            assert d.range.end_column() == 6
+            assert d.message == "Nested type definitions are not allowed. Types must be defined at module or namespace level."
+        }
+    }
+    assert found_nested
+}
+
+test "lexfilter preserves string and continuation state through filtering" {
+    let src = "module M\nlet s = \"\"\"a\nb\"\"\"\nlet t = $\"x={1}\"\n"
+    let res = tokenize_filtered(src, LexOptions.default())
+    let string_tokens = 0u64
+    let some_cont = 0u64
+    for t in res.tokens {
+        if token_kind_name(t.kind) == "StringText" || token_kind_name(t.kind) == "String" {
+            string_tokens += 1u64
+        }
+        if t.cont is .Some(_) {
+            some_cont += 1u64
+        }
+        if t.kind is .LBrace {
+            assert t.cont is .Some(_)
+        }
+    }
+    assert string_tokens >= 2u64
+    assert some_cont >= 1u64
+}
+
+

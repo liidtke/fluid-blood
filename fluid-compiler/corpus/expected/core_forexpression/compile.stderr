@@ -1,0 +1,4 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/forexpression/test.fsx(7,36): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/forexpression/test.fsx(170,8): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.

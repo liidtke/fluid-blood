@@ -1,0 +1,74 @@
+/// Corpus case model and manifest parsing for fsdiff.
+namespace fsdiff
+
+pub struct Case {
+    pub id: str
+    pub run: bool
+    pub extra_flags: Vec<str>
+    pub sources: Vec<str>
+}
+
+pub fn Case.safe_id(c: Case) -> str {
+    safe_id(c.id)
+}
+
+pub fn safe_id(id: str) -> str {
+    id.replace("/", "_")
+}
+
+fn split_commas(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    if s.is_empty() { return out }
+    for part in s.split(",") {
+        out.push(part.trim().clone())
+    }
+    out
+}
+
+fn split_spaces(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    if s.is_empty() { return out }
+    for part in s.split(" ") {
+        let t = part.trim()
+        if !t.is_empty() { out.push(t.clone()) }
+    }
+    out
+}
+
+fn parse_case(line: str) -> Option<Case> {
+    let parts = line.split("\t")
+    if parts.len() < 4 { return .None }
+    let run = parts[1] == "1"
+    let extra = split_spaces(parts[2])
+    let sources = split_commas(parts[3])
+    if sources.len() == 0 { return .None }
+    .Some(Case {
+        id: parts[0].clone()
+        run
+        extra_flags: extra
+        sources
+    })
+}
+
+/// Parse `corpus/cases.txt`: tab-separated id, run flag, extra flags, sources.
+pub fn parse_manifest(text: str) -> Vec<Case> {
+    let out = Vec.new<Case>()
+    for line in text.lines() {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("#") { continue }
+        match parse_case(t) {
+            .Some(c) => out.push(c)
+            .None => ()
+        }
+    }
+    out
+}
+
+pub fn filter_cases(cases: Vec<Case>, needle: str) -> Vec<Case> {
+    if needle.is_empty() { return cases.clone() }
+    let out = Vec.new<Case>()
+    for c in cases {
+        if c.id.contains(needle) { out.push(c.clone()) }
+    }
+    out
+}

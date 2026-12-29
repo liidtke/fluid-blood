@@ -1,0 +1,12 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/lift/test.fsx(10,14): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/lift/test.fsx(10,17): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/lift/test.fsx(48,60): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/lift/test.fsx(48,63): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/lift/test.fsx(48,71): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/lift/test.fsx(64,9): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.

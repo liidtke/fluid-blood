@@ -1,0 +1,997 @@
+/// Minimal expression-checking foundation over the M5 typed model
+/// (port slice inspired by CheckExpressions.fs literal/name/tuple handling).
+/// Unsupported forms return None; this is deliberately a small, sound slice.
+namespace check.m5
+
+/// Local expression-checking context: typar bindings for annotation conversion
+/// plus lexically-scoped local values (checked before the name-resolution env).
+pub struct ExprCheckEnv {
+    pub typars: TcTypeContext
+    pub values: Vec<(str, typed.tt.ValRef)>
+}
+
+pub fn ExprCheckEnv.empty() -> ExprCheckEnv {
+    ExprCheckEnv {
+        typars: TcTypeContext.empty()
+        values: Vec.new<(str, typed.tt.ValRef)>()
+    }
+}
+
+/// Add or replace a local value binding (last binding for a name wins).
+pub fn ExprCheckEnv.add_value(mut ecenv: ExprCheckEnv, name: str, vref: typed.tt.ValRef) {
+    let i = 0u64
+    while i < ecenv.values.len() {
+        if ecenv.values[i].0 == name {
+            ecenv.values[i].1 = vref.clone()
+            return
+        }
+        i += 1u64
+    }
+    ecenv.values.push((name.clone(), vref.clone()))
+}
+
+pub fn ExprCheckEnv.lookup_value(ecenv: ExprCheckEnv, name: str) -> Option<typed.tt.ValRef> {
+    let i = ecenv.values.len()
+    while i > 0u64 {
+        i -= 1u64
+        if ecenv.values[i].0 == name {
+            return Option.Some(ecenv.values[i].1.clone())
+        }
+    }
+    Option.None
+}
+
+fn exl_is_known_value_ty_name(name: str) -> bool {
+    name == "int" || name == "int32" || name == "Int32" ||
+    name == "int64" || name == "Int64" || name == "int16" || name == "Int16" ||
+    name == "uint16" || name == "UInt16" || name == "uint32" || name == "UInt32" ||
+    name == "uint64" || name == "UInt64" || name == "byte" || name == "Byte" ||
+    name == "sbyte" || name == "SByte" || name == "bool" || name == "Boolean" ||
+    name == "char" || name == "Char" || name == "float" || name == "Double" ||
+    name == "float32" || name == "Single" || name == "decimal" || name == "Decimal" ||
+    name == "nativeint" || name == "IntPtr" || name == "unativeint" || name == "UIntPtr"
+}
+
+fn exl_type_cannot_take_null(w: typed.tt.ImportWorld, ty: typed.tt.TType) -> bool {
+    if typed.tt.type_null_never(w, ty.clone()) { return true }
+    match typed.tt.strip_ty_eqns(w, ty.clone()) {
+        .App { tcref, .. } => match tcref {
+            .NonLocal { nlr } => {
+                if nlr.path.len() == 0u64 { false }
+                else { exl_is_known_value_ty_name(nlr.path[nlr.path.len() - 1u64].clone()) }
+            }
+            .Local { id } => {
+                let e = w.model.entity(id)
+                exl_is_known_value_ty_name(e.logical_name.clone())
+            }
+        }
+        _ => false
+    }
+}
+
+fn exl_core_ty(w: typed.tt.ImportWorld, name: str) -> typed.tt.TType {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    typed.tt.TType.App {
+        tcref: typed.tt.EntityRef.NonLocal {
+            nlr: typed.tt.NonLocalName {
+                assembly: typed.fsharp_core_assembly_name(w)
+                path
+            }
+        }
+        tinst: Vec.new<typed.tt.TType>()
+        nullness: typed.tt.known_without_null(w)
+    }
+}
+
+fn exl_mk_if_match(
+    cond: typed.tt.Expr,
+    then_expr: typed.tt.Expr,
+    else_expr: typed.tt.Expr,
+    result_ty: typed.tt.TType,
+) -> typed.tt.Expr {
+    let cases = Vec.with_capacity<typed.tt.DecisionTreeCase>(1u64)
+    cases.push(typed.tt.DecisionTreeCase {
+        discriminator: typed.tt.DecisionTreeTest.Const {
+            value: typed.tt.Const.Bool { value: true }
+        }
+        case_tree: typed.tt.DecisionTree.Success {
+            results: Vec.new<typed.tt.Expr>()
+            target_num: 0i32
+        }
+    })
+    let default_tree = typed.tt.DecisionTree.Success {
+        results: Vec.new<typed.tt.Expr>()
+        target_num: 1i32
+    }
+    let targets = Vec.with_capacity<typed.tt.DecisionTreeTarget>(2u64)
+    targets.push(typed.tt.DecisionTreeTarget {
+        bound_vals: Vec.new<u32>()
+        target_expr: then_expr.clone()
+    })
+    targets.push(typed.tt.DecisionTreeTarget {
+        bound_vals: Vec.new<u32>()
+        target_expr: else_expr.clone()
+    })
+    typed.tt.Expr.Match {
+        decision: typed.tt.DecisionTree.Switch {
+            input: cond.clone()
+            cases
+            default_opt: Option.Some(Box.new(default_tree))
+            range: typed.tt.PRange.dummy()
+        }
+        targets
+        ty: result_ty.clone()
+    }
+}
+
+fn exl_simple_pat_info(pat: syntax.SynSimplePat) -> Option<(str, Option<syntax.SynType>)> {
+    match pat.clone() {
+        syntax.SynSimplePat.Id { ident, is_optional, .. } => {
+            if is_optional { Option.None }
+            else { Option.Some((ident.id_text.clone(), Option.None)) }
+        }
+        syntax.SynSimplePat.Typed { pat: inner, target_type, .. } => {
+            match exl_simple_pat_info(inner.clone()) {
+                .Some((name, ann)) => match ann {
+                    .None => Option.Some((name, Option.Some(target_type.clone())))
+                    .Some(_) => Option.None
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynSimplePat.Attrib { pat: inner, .. } => exl_simple_pat_info(inner.clone()),
+    }
+}
+
+fn exl_syn_long_ident_segments(li: syntax.SynLongIdent) -> Vec<str> {
+    let out = Vec.new<str>()
+    match li {
+        syntax.SynLongIdent.SynLongIdent { id, .. } => {
+            for i in id { out.push(i.id_text.clone()) }
+        }
+    }
+    out
+}
+
+fn exl_resolve_unqualified(
+    w: typed.tt.ImportWorld,
+    nenv: typed.tt.NameResolutionEnv,
+    ecenv: ExprCheckEnv,
+    name: str,
+) -> Option<typed.tt.ValRef> {
+    // Local bindings shadow name-resolution-environment values.
+    match ecenv.lookup_value(name.clone()) {
+        .Some(v) => Option.Some(v),
+        .None => {
+            let cands = typed.tt.resolve_unqualified_val_name(w, nenv, name)
+            if cands.len() == 1u64 {
+                Option.Some(cands[0u64].clone())
+            } else {
+                Option.None
+            }
+        }
+    }
+}
+
+fn exl_resolve_long(
+    w: typed.tt.ImportWorld,
+    nenv: typed.tt.NameResolutionEnv,
+    ecenv: ExprCheckEnv,
+    segments: Vec<str>,
+) -> Option<typed.tt.ValRef> {
+    if segments.len() == 0u64 { return Option.None }
+    if segments.len() == 1u64 {
+        return exl_resolve_unqualified(w, nenv, ecenv, segments[0u64].clone())
+    }
+    let cands = typed.tt.resolve_val_long_ident(w, nenv, segments)
+    if cands.len() == 1u64 {
+        Option.Some(cands[0u64].clone())
+    } else {
+        Option.None
+    }
+}
+
+fn exl_val_ref_expr(
+    w: typed.tt.ImportWorld,
+    val_ref: typed.tt.ValRef,
+    expected: Option<typed.tt.TType>,
+) -> Option<(typed.tt.TType, typed.tt.Expr)> {
+    match val_ref.clone() {
+        typed.tt.ValRef.Local { id } => {
+            let vd = w.model.val_(id)
+            let ty = vd.ty.clone()
+            let ok = match expected.clone() {
+                .None => true,
+                .Some(e) => typed.tt.type_equiv(w, ty.clone(), e)
+            }
+            if !ok { return Option.None }
+            Option.Some((ty, typed.tt.Expr.Val {
+                val_ref: val_ref.clone()
+                flags: typed.tt.ValUseFlag.NormalValUse
+            }))
+        }
+        // Non-local values are not resolved to ValData in this slice.
+        _ => Option.None
+    }
+}
+
+fn exl_tc_annotation(
+    mut w: typed.tt.ImportWorld,
+    nenv: typed.tt.NameResolutionEnv,
+    mut ecenv: ExprCheckEnv,
+    syn_ty: syntax.SynType,
+) -> Option<typed.tt.TType> fails { typed.tt.ImportError } {
+    match tc_syn_type(mut w, nenv, mut ecenv.typars, syn_ty)? {
+        .Some(t) => Option.Some(t),
+        .None => Option.None
+    }
+}
+
+/// Extract the simple binder name and optional annotation from a let pattern:
+/// `Named`, `Wild`, `Typed`, and transparent `Paren` only.
+fn exl_binding_pat_info(
+    pat: syntax.SynPat,
+) -> Option<(Option<str>, Option<syntax.SynType>)> {
+    match pat.clone() {
+        syntax.SynPat.Wild { .. } => Option.Some((Option.None, Option.None))
+        syntax.SynPat.Named { ident, .. } => {
+            match ident {
+                syntax.SynIdent.SynIdent { ident, .. } =>
+                    Option.Some((Option.Some(ident.id_text.clone()), Option.None))
+            }
+        }
+        syntax.SynPat.Typed { pat, target_type, .. } => {
+            match exl_binding_pat_info(pat.clone()) {
+                .Some((name, inner_ty)) => match inner_ty {
+                    .None => Option.Some((name, Option.Some(target_type.clone())))
+                    .Some(_) => Option.None
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynPat.Paren { pat, .. } => exl_binding_pat_info(pat.clone()),
+        _ => Option.None
+    }
+}
+
+/// Check a small subset of syntax expressions, returning the typed type and
+/// typed expression. `expected` is checked nullness-insensitively when present.
+/// Unsupported expressions and expected-type mismatches return None.
+pub fn tc_expr_lite(
+    mut w: typed.tt.ImportWorld,
+    nenv: typed.tt.NameResolutionEnv,
+    mut ecenv: ExprCheckEnv,
+    expected: Option<typed.tt.TType>,
+    syn: syntax.SynExpr,
+) -> Option<(typed.tt.TType, typed.tt.Expr)> fails { typed.tt.ImportError } {
+    match syn.clone() {
+        syntax.SynExpr.Const { constant, .. } => {
+            match tc_const(w, constant.clone()) {
+                .Some((c, ty)) => {
+                    let ok = match expected.clone() {
+                        .None => true,
+                        .Some(e) => typed.tt.type_equiv(w, ty.clone(), e)
+                    }
+                    if !ok { return Option.None }
+                    Option.Some((ty.clone(), typed.tt.Expr.Const { value: c, ty }))
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynExpr.Paren { expr, .. } => {
+            tc_expr_lite(mut w, nenv, mut ecenv, expected, expr.clone())?
+        }
+        syntax.SynExpr.Typed { expr, target_type, .. } => {
+            match tc_syn_type(mut w, nenv.clone(), mut ecenv.typars, target_type.clone())? {
+                .Some(target) => {
+                    match tc_expr_lite(
+                        mut w,
+                        nenv.clone(),
+                        mut ecenv,
+                        Option.Some(target.clone()),
+                        expr.clone(),
+                    )? {
+                        .Some((result_ty, te)) => {
+                            let inner_ok = typed.tt.type_equiv(w, result_ty, target.clone())
+                            let outer_ok = inner_ok && match expected.clone() {
+                                .None => true
+                                .Some(e) => typed.tt.type_equiv(w, target.clone(), e)
+                            }
+                            if outer_ok {
+                                Option.Some((target, te))
+                            } else {
+                                Option.None
+                            }
+                        }
+                        .None => Option.None
+                    }
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynExpr.Tuple { is_struct, exprs, .. } => {
+            if exprs.len() == 0u64 { return Option.None }
+            let tys = Vec.with_capacity<typed.tt.TType>(exprs.len())
+            let args = Vec.with_capacity<typed.tt.Expr>(exprs.len())
+            for e in exprs.clone() {
+                match tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.None, e.clone())? {
+                    .Some((t, te)) => {
+                        tys.push(t)
+                        args.push(te)
+                    }
+                    .None => return Option.None
+                }
+            }
+            let res_ty = typed.tt.TType.Tuple { is_struct, tys: tys.clone() }
+            let ok = match expected.clone() {
+                .None => true,
+                .Some(e) => typed.tt.type_equiv(w, res_ty.clone(), e)
+            }
+            if !ok { return Option.None }
+            Option.Some((res_ty, typed.tt.Expr.Op {
+                op: typed.tt.TOp.Tuple { is_struct }
+                type_args: Vec.new<typed.tt.TType>()
+                args
+            }))
+        }
+        syntax.SynExpr.Sequential { expr1, expr2, .. } => {
+            match tc_expr_lite(
+                mut w,
+                nenv.clone(),
+                mut ecenv,
+                Option.None,
+                expr1.clone(),
+            )? {
+                .Some((_ty1, te1)) => {
+                    match tc_expr_lite(
+                        mut w,
+                        nenv.clone(),
+                        mut ecenv,
+                        expected.clone(),
+                        expr2.clone(),
+                    )? {
+                        .Some((ty2, te2)) => Option.Some((ty2, typed.tt.Expr.Sequential {
+                            e1: te1
+                            e2: te2
+                            kind: typed.tt.SequentialOpKind.NormalSeq
+                        }))
+                        .None => Option.None
+                    }
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynExpr.LetOrUse(lou) => {
+            if lou.is_recursive || lou.bindings.len() == 0u64 {
+                return Option.None
+            }
+            let typed_bindings = Vec.with_capacity<typed.tt.Binding>(lou.bindings.len())
+            for b in lou.bindings.clone() {
+                match b.clone() {
+                    syntax.SynBinding.SynBinding { head_pat, return_info, expr, .. } => {
+                        match exl_binding_pat_info(head_pat.clone()) {
+                            .Some((binder_name, ann_opt)) => {
+                                let pat_ty_opt: Option<typed.tt.TType> = match ann_opt.clone() {
+                                    .Some(ann) => match exl_tc_annotation(
+                                        mut w,
+                                        nenv.clone(),
+                                        mut ecenv,
+                                        ann.clone(),
+                                    )? {
+                                        .Some(t) => Option.Some(t),
+                                        .None => return Option.None
+                                    }
+                                    .None => Option.None
+                                }
+                                let ret_ty_opt: Option<typed.tt.TType> = match return_info.clone() {
+                                    .Some(ri) => match ri {
+                                        syntax.SynBindingReturnInfo.SynBindingReturnInfo { type_name, .. } => {
+                                            match exl_tc_annotation(
+                                                mut w,
+                                                nenv.clone(),
+                                                mut ecenv,
+                                                type_name.clone(),
+                                            )? {
+                                                .Some(t) => Option.Some(t),
+                                                .None => return Option.None
+                                            }
+                                        }
+                                    }
+                                    .None => Option.None
+                                }
+                                let expected_opt: Option<typed.tt.TType> = match pat_ty_opt.clone() {
+                                    .Some(pt) => match ret_ty_opt.clone() {
+                                        .Some(rt) => {
+                                            if !typed.tt.type_equiv(w, pt.clone(), rt.clone()) {
+                                                return Option.None
+                                            }
+                                            Option.Some(pt)
+                                        }
+                                        .None => Option.Some(pt)
+                                    }
+                                    .None => ret_ty_opt.clone()
+                                }
+                                match tc_expr_lite(
+                                    mut w,
+                                    nenv.clone(),
+                                    mut ecenv,
+                                    expected_opt.clone(),
+                                    expr.clone(),
+                                )? {
+                                    .Some((rhs_ty, rhs_expr)) => {
+                                        match expected_opt.clone() {
+                                            .Some(e) => {
+                                                if !typed.tt.type_equiv(w, rhs_ty.clone(), e) {
+                                                    return Option.None
+                                                }
+                                            }
+                                            .None => ()
+                                        }
+                                        let id = w.model.vals.len().to_u32()
+                                        let vd = typed.tt.default_val()
+                                        vd.logical_name = match binder_name.clone() {
+                                            .Some(n) => n.clone()
+                                            .None => "_".clone()
+                                        }
+                                        vd.ty = rhs_ty.clone()
+                                        vd.stamp = w.model.new_stamp()
+                                        w.model.set_val(id, vd)
+                                        match binder_name.clone() {
+                                            .Some(n) => ExprCheckEnv.add_value(
+                                                mut ecenv,
+                                                n.clone(),
+                                                typed.tt.ValRef.Local { id }
+                                            ),
+                                            .None => ()
+                                        }
+                                        typed_bindings.push(typed.tt.Binding {
+                                            var: id
+                                            expr: rhs_expr
+                                            debug_point: typed.tt.DebugPointAtBinding.NoneAtSticky
+                                        })
+                                    }
+                                    .None => return Option.None
+                                }
+                            }
+                            .None => return Option.None
+                        }
+                    }
+                }
+            }
+            match tc_expr_lite(
+                mut w,
+                nenv.clone(),
+                mut ecenv,
+                expected.clone(),
+                lou.body.clone(),
+            )? {
+                .Some((body_ty, body_expr)) => {
+                    let ok = match expected.clone() {
+                        .None => true,
+                        .Some(e) => typed.tt.type_equiv(w, body_ty.clone(), e)
+                    }
+                    if !ok { return Option.None }
+                    let out_expr = body_expr
+                    let i = typed_bindings.len()
+                    while i > 0u64 {
+                        i -= 1u64
+                        out_expr = typed.tt.Expr.Let {
+                            binding: typed_bindings[i].clone()
+                            body: out_expr
+                        }
+                    }
+                    Option.Some((body_ty, out_expr))
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynExpr.App { func_expr, arg_expr, .. } => {
+            match tc_expr_lite(
+                mut w,
+                nenv.clone(),
+                mut ecenv,
+                Option.None,
+                func_expr.clone(),
+            )? {
+                .Some((func_raw_ty, func_typed)) => {
+                    let formal_type = typed.tt.strip_ty_eqns(w, func_raw_ty.clone())
+                    match formal_type.clone() {
+                        .Fun { domain, range, .. } => {
+                            let domain_ty = domain.get().clone()
+                            let range_ty = range.get().clone()
+                            match tc_expr_lite(
+                                mut w,
+                                nenv.clone(),
+                                mut ecenv,
+                                Option.Some(domain_ty.clone()),
+                                arg_expr.clone(),
+                            )? {
+                                .Some((arg_ty, arg_typed)) => {
+                                    if !typed.tt.type_equiv(w, arg_ty.clone(), domain_ty.clone()) {
+                                        return Option.None
+                                    }
+                                    let ok = match expected.clone() {
+                                        .None => true,
+                                        .Some(e) => typed.tt.type_equiv(w, range_ty.clone(), e)
+                                    }
+                                    if !ok { return Option.None }
+                                    let args = Vec.with_capacity<typed.tt.Expr>(1u64)
+                                    args.push(arg_typed)
+                                    Option.Some((range_ty, typed.tt.Expr.App {
+                                        func: func_typed
+                                        formal_type: formal_type.clone()
+                                        type_args: Vec.new<typed.tt.TType>()
+                                        args
+                                    }))
+                                }
+                                .None => Option.None
+                            }
+                        }
+                        _ => Option.None
+                    }
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynExpr.Lambda { args, body, .. } => {
+            let simple_pat_opt: Option<syntax.SynSimplePat> = match args.clone() {
+                syntax.SynSimplePats.SimplePats { pats, .. } => {
+                    if pats.len() == 1u64 { Option.Some(pats[0u64].clone()) }
+                    else { Option.None }
+                }
+            }
+            match simple_pat_opt {
+                .Some(simple_pat) => {
+                    let exp_fun_opt: Option<(typed.tt.TType, typed.tt.TType)> = match expected.clone() {
+                        .None => Option.None
+                        .Some(e) => match typed.tt.strip_ty_eqns(w, e.clone()) {
+                            .Fun { domain, range, .. } => Option.Some((domain.get().clone(), range.get().clone()))
+                            _ => Option.None
+                        }
+                    }
+                    if expected.is_some() && exp_fun_opt.is_none() {
+                        return Option.None
+                    }
+                    match exl_simple_pat_info(simple_pat) {
+                        .Some((name, ann_opt)) => {
+                            let ann_ty_opt: Option<typed.tt.TType> = match ann_opt {
+                                .Some(ann) => match exl_tc_annotation(
+                                    mut w,
+                                    nenv.clone(),
+                                    mut ecenv,
+                                    ann.clone(),
+                                )? {
+                                    .Some(t) => Option.Some(t),
+                                    .None => return Option.None
+                                }
+                                .None => Option.None
+                            }
+                            let domain_opt: Option<typed.tt.TType> = match ann_ty_opt {
+                                .Some(t) => {
+                                    match exp_fun_opt.clone() {
+                                        .Some((exp_dom, _)) => {
+                                            if !typed.tt.type_equiv(w, t.clone(), exp_dom.clone()) {
+                                                return Option.None
+                                            }
+                                        }
+                                        .None => ()
+                                    }
+                                    Option.Some(t)
+                                }
+                                .None => match exp_fun_opt.clone() {
+                                    .Some((exp_dom, _)) => Option.Some(exp_dom),
+                                    .None => Option.None
+                                }
+                            }
+                            match domain_opt {
+                                .Some(domain_ty) => {
+                                    let vid = w.model.vals.len().to_u32()
+                                    let vd = typed.tt.default_val()
+                                    vd.logical_name = name.clone()
+                                    vd.ty = domain_ty.clone()
+                                    vd.stamp = w.model.new_stamp()
+                                    w.model.set_val(vid, vd)
+                                    let body_env = ecenv.clone()
+                                    ExprCheckEnv.add_value(
+                                        mut body_env,
+                                        name.clone(),
+                                        typed.tt.ValRef.Local { id: vid }
+                                    )
+                                    let body_expected: Option<typed.tt.TType> = match exp_fun_opt {
+                                        .Some((_, r)) => Option.Some(r),
+                                        .None => Option.None
+                                    }
+                                    match tc_expr_lite(
+                                        mut w,
+                                        nenv.clone(),
+                                        mut body_env,
+                                        body_expected,
+                                        body.clone(),
+                                    )? {
+                                        .Some((body_ty, body_te)) => {
+                                            let fun_ty = typed.tt.mk_fun_ty(
+                                                w,
+                                                domain_ty.clone(),
+                                                body_ty.clone(),
+                                            )
+                                            let ok = match expected.clone() {
+                                                .None => true
+                                                .Some(e) => typed.tt.type_equiv(w, fun_ty.clone(), e)
+                                            }
+                                            if !ok { return Option.None }
+                                            let params = Vec.with_capacity<u32>(1u64)
+                                            params.push(vid)
+                                            Option.Some((fun_ty, typed.tt.Expr.Lambda {
+                                                ctor_this: Option.None
+                                                base_val: Option.None
+                                                val_params: params
+                                                body: body_te
+                                                ty: body_ty.clone()
+                                            }))
+                                        }
+                                        .None => Option.None
+                                    }
+                                }
+                                .None => Option.None
+                            }
+                        }
+                        .None => Option.None
+                    }
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynExpr.Do { expr, .. } => {
+            let unit_ty = exl_core_ty(w, "unit".clone())
+            let outer_ok = match expected.clone() {
+                .None => true
+                .Some(e) => typed.tt.type_equiv(w, unit_ty.clone(), e)
+            }
+            if !outer_ok { return Option.None }
+            match tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.None, expr.clone())? {
+                .Some((inner_ty, inner_te)) => {
+                    if typed.tt.type_equiv(w, inner_ty.clone(), unit_ty.clone()) {
+                        Option.Some((unit_ty.clone(), inner_te))
+                    } else {
+                        let unit_expr = typed.tt.Expr.Const {
+                            value: typed.tt.Const.Unit
+                            ty: unit_ty.clone()
+                        }
+                        Option.Some((unit_ty.clone(), typed.tt.Expr.Sequential {
+                            e1: inner_te
+                            e2: unit_expr
+                            kind: typed.tt.SequentialOpKind.NormalSeq
+                        }))
+                    }
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynExpr.Null { .. } => {
+            match expected.clone() {
+                .Some(e) => {
+                    if exl_type_cannot_take_null(w, e.clone()) {
+                        return Option.None
+                    }
+                    let ty = typed.tt.add_nullness_to_ty(w, e.clone(), typed.tt.NullnessInfo.WithNull)
+                    Option.Some((ty.clone(), typed.tt.Expr.Const {
+                        value: typed.tt.Const.Zero
+                        ty: ty.clone()
+                    }))
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynExpr.ArrayOrList { is_array, exprs, .. } => {
+            // Infer the element type from the first element or from an expected collection type.
+            let elem_ty_opt: Option<typed.tt.TType> = if exprs.len() > 0u64 {
+                match tc_expr_lite(
+                    mut w,
+                    nenv.clone(),
+                    mut ecenv,
+                    Option.None,
+                    exprs[0u64].clone(),
+                )? {
+                    .Some((t, _)) => Option.Some(t)
+                    .None => Option.None
+                }
+            } else {
+                match expected.clone() {
+                    .Some(e) => if is_array {
+                        match typed.tt.try_dest_array_ty(w, e) {
+                            .Some((rank, elem)) => {
+                                if rank == 1u64 { Option.Some(elem) } else { Option.None }
+                            }
+                            .None => Option.None
+                        }
+                    } else {
+                        typed.tt.try_dest_list_ty(w, e)
+                    }
+                    .None => Option.None
+                }
+            }
+            match elem_ty_opt {
+                .Some(elem_ty) => {
+                    let args = Vec.with_capacity<typed.tt.Expr>(exprs.len())
+                    let i = 0u64
+                    while i < exprs.len() {
+                        match tc_expr_lite(
+                            mut w,
+                            nenv.clone(),
+                            mut ecenv,
+                            Option.Some(elem_ty.clone()),
+                            exprs[i].clone(),
+                        )? {
+                            .Some((elem_res_ty, te)) => {
+                                if !typed.tt.type_equiv(w, elem_res_ty.clone(), elem_ty.clone()) {
+                                    return Option.None
+                                }
+                                args.push(te)
+                            }
+                            .None => return Option.None
+                        }
+                        i += 1u64
+                    }
+                    let coll_ty = if is_array {
+                        typed.tt.mk_array_type(w, elem_ty.clone())
+                    } else {
+                        typed.tt.mk_list_ty(w, elem_ty.clone())
+                    }
+                    let ok = match expected.clone() {
+                        .None => true
+                        .Some(e) => typed.tt.type_equiv(w, coll_ty.clone(), e)
+                    }
+                    if !ok { return Option.None }
+                    if is_array {
+                        let type_args = Vec.with_capacity<typed.tt.TType>(1u64)
+                        type_args.push(elem_ty)
+                        Option.Some((coll_ty, typed.tt.Expr.Op {
+                            op: typed.tt.TOp.Array
+                            type_args
+                            args
+                        }))
+                    } else {
+                        // Resolve the list union cases from the imported FSharp.Core list tycon.
+                        let list_ty = typed.tt.mk_list_ty(w, elem_ty.clone())
+                        let list_tcref = match list_ty.clone() {
+                            .App { tcref, .. } => tcref
+                            _ => return Option.None
+                        }
+                        match w.resolve_entity_id(list_tcref.clone()) {
+                            .Some(id) => {
+                                let e = w.model.entity(id)
+                                let cases_opt: Option<(str, str)> = match e.tycon_repr {
+                                    .FSharp { kind: .Union, cases, .. } => {
+                                        let empty_name: Option<str> = Option.None
+                                        let cons_name: Option<str> = Option.None
+                                        for c in cases {
+                                            if c.fields.len() == 0u64 {
+                                                empty_name = Option.Some(c.id.text.clone())
+                                            } else if c.fields.len() == 2u64 {
+                                                cons_name = Option.Some(c.id.text.clone())
+                                            }
+                                        }
+                                        match (empty_name, cons_name) {
+                                            (.Some(en), .Some(cn)) => Option.Some((en, cn)),
+                                            _ => Option.None
+                                        }
+                                    }
+                                    _ => Option.None
+                                }
+                                match cases_opt {
+                                    .Some((empty_name, cons_name)) => {
+                                        let type_args = Vec.with_capacity<typed.tt.TType>(1u64)
+                                        type_args.push(elem_ty.clone())
+                                        let tail_expr = typed.tt.Expr.Op {
+                                            op: typed.tt.TOp.UnionCase {
+                                                ucref: typed.tt.UnionCaseRef {
+                                                    tycon: list_tcref.clone()
+                                                    case_name: empty_name
+                                                }
+                                            }
+                                            type_args: type_args.clone()
+                                            args: Vec.new<typed.tt.Expr>()
+                                        }
+                                        let i2 = args.len()
+                                        while i2 > 0u64 {
+                                            i2 -= 1u64
+                                            let cons_args = Vec.with_capacity<typed.tt.Expr>(2u64)
+                                            cons_args.push(args[i2].clone())
+                                            cons_args.push(tail_expr.clone())
+                                            tail_expr = typed.tt.Expr.Op {
+                                                op: typed.tt.TOp.UnionCase {
+                                                    ucref: typed.tt.UnionCaseRef {
+                                                        tycon: list_tcref.clone()
+                                                        case_name: cons_name.clone()
+                                                    }
+                                                }
+                                                type_args: type_args.clone()
+                                                args: cons_args
+                                            }
+                                        }
+                                        Option.Some((coll_ty, tail_expr))
+                                    }
+                                    .None => Option.None
+                                }
+                            }
+                            .None => Option.None
+                        }
+                    }
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynExpr.IfThenElse { if_expr, then_expr, else_expr, .. } => {
+            let bool_ty = exl_core_ty(w, "bool".clone())
+            match tc_expr_lite(
+                mut w,
+                nenv.clone(),
+                mut ecenv,
+                Option.Some(bool_ty.clone()),
+                if_expr.clone(),
+            )? {
+                .Some((cond_ty, cond_te)) => {
+                    if !typed.tt.type_equiv(w, cond_ty.clone(), bool_ty.clone()) {
+                        return Option.None
+                    }
+                    match else_expr.clone() {
+                        .Some(ee) => {
+                            match expected.clone() {
+                                .Some(e) => {
+                                    match tc_expr_lite(
+                                        mut w,
+                                        nenv.clone(),
+                                        mut ecenv,
+                                        Option.Some(e.clone()),
+                                        then_expr.clone(),
+                                    )? {
+                                        .Some((_, then_te)) => {
+                                            match tc_expr_lite(
+                                                mut w,
+                                                nenv.clone(),
+                                                mut ecenv,
+                                                Option.Some(e.clone()),
+                                                ee.clone(),
+                                            )? {
+                                                .Some((_, else_te)) => Option.Some((
+                                                    e.clone(),
+                                                    exl_mk_if_match(
+                                                        cond_te,
+                                                        then_te,
+                                                        else_te,
+                                                        e.clone(),
+                                                    )
+                                                )),
+                                                .None => Option.None
+                                            }
+                                        }
+                                        .None => Option.None
+                                    }
+                                }
+                                .None => {
+                                    match tc_expr_lite(
+                                        mut w,
+                                        nenv.clone(),
+                                        mut ecenv,
+                                        Option.None,
+                                        then_expr.clone(),
+                                    )? {
+                                        .Some((then_ty, then_te)) => {
+                                            match tc_expr_lite(
+                                                mut w,
+                                                nenv.clone(),
+                                                mut ecenv,
+                                                Option.Some(then_ty.clone()),
+                                                ee.clone(),
+                                            )? {
+                                                .Some((_, else_te)) => Option.Some((
+                                                    then_ty.clone(),
+                                                    exl_mk_if_match(
+                                                        cond_te,
+                                                        then_te,
+                                                        else_te,
+                                                        then_ty.clone(),
+                                                    )
+                                                )),
+                                                .None => Option.None
+                                            }
+                                        }
+                                        .None => Option.None
+                                    }
+                                }
+                            }
+                        }
+                        .None => {
+                            let unit_ty = exl_core_ty(w, "unit".clone())
+                            let outer_ok = match expected.clone() {
+                                .None => true
+                                .Some(e) => typed.tt.type_equiv(w, unit_ty.clone(), e)
+                            }
+                            if !outer_ok { return Option.None }
+                            match tc_expr_lite(
+                                mut w,
+                                nenv.clone(),
+                                mut ecenv,
+                                Option.Some(unit_ty.clone()),
+                                then_expr.clone(),
+                            )? {
+                                .Some((_, then_te)) => {
+                                    let else_te = typed.tt.Expr.Const {
+                                        value: typed.tt.Const.Unit
+                                        ty: unit_ty.clone()
+                                    }
+                                    Option.Some((
+                                        unit_ty.clone(),
+                                        exl_mk_if_match(
+                                            cond_te,
+                                            then_te,
+                                            else_te,
+                                            unit_ty.clone(),
+                                        )
+                                    ))
+                                }
+                                .None => Option.None
+                            }
+                        }
+                    }
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynExpr.Ident { ident } => {
+            let name = ident.id_text.clone()
+            match exl_resolve_unqualified(w, nenv.clone(), ecenv.clone(), name) {
+                .Some(vref) => exl_val_ref_expr(w, vref, expected),
+                .None => Option.None
+            }
+        }
+        syntax.SynExpr.LongIdent { long_dot_id, .. } => {
+            let segs = exl_syn_long_ident_segments(long_dot_id)
+            match exl_resolve_long(w, nenv.clone(), ecenv.clone(), segs) {
+                .Some(vref) => exl_val_ref_expr(w, vref, expected),
+                .None => Option.None
+            }
+        }
+        _ => Option.None
+    }
+}
+
+/// Check an expression with no expected type.
+pub fn tc_expr_lite_default(
+    mut w: typed.tt.ImportWorld,
+    nenv: typed.tt.NameResolutionEnv,
+    mut ecenv: ExprCheckEnv,
+    syn: syntax.SynExpr,
+) -> Option<(typed.tt.TType, typed.tt.Expr)> fails { typed.tt.ImportError } {
+    let res = tc_expr_lite(mut w, nenv, mut ecenv, Option.None, syn)?
+    res
+}
+
+/// Check an expression and return only its inferred type.
+pub fn expr_lite_type_of(
+    mut w: typed.tt.ImportWorld,
+    nenv: typed.tt.NameResolutionEnv,
+    mut ecenv: ExprCheckEnv,
+    syn: syntax.SynExpr,
+) -> Option<typed.tt.TType> fails { typed.tt.ImportError } {
+    match tc_expr_lite_default(mut w, nenv, mut ecenv, syn)? {
+        .Some((ty, _expr)) => Option.Some(ty),
+        .None => Option.None
+    }
+}
+
+/// Check an expression against a required expected type (None on mismatch).
+pub fn check_expr_against(
+    mut w: typed.tt.ImportWorld,
+    nenv: typed.tt.NameResolutionEnv,
+    mut ecenv: ExprCheckEnv,
+    expected: typed.tt.TType,
+    syn: syntax.SynExpr,
+) -> Option<(typed.tt.TType, typed.tt.Expr)> fails { typed.tt.ImportError } {
+    let res = tc_expr_lite(mut w, nenv, mut ecenv, Option.Some(expected.clone()), syn)?
+    res
+}

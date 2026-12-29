@@ -1,0 +1,470 @@
+/// Deterministic text/Blood output for yaccgen.
+namespace yaccgen
+
+priv fn push_num(mut out: str, n: u64) {
+    std.text.push_u64(mut out, n)
+}
+
+/// Append `s` as a Blood string literal (escapes quotes, backslashes, newlines, tabs and `$`).
+pub fn push_blood_string(mut out: str, s: str) {
+    out.push("\"")
+    let i = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if b == 92u8 {
+            out.push("\\\\")
+            i += 1
+        } else if b == 34u8 {
+            out.push("\\\"")
+            i += 1
+        } else if b == 36u8 {
+            out.push("$$")
+            i += 1
+        } else if b == 10u8 {
+            out.push("\\n")
+            i += 1
+        } else if b == 13u8 {
+            out.push("\\r")
+            i += 1
+        } else if b == 9u8 {
+            out.push("\\t")
+            i += 1
+        } else if b < 32u8 {
+            out.push("\\u{")
+            let x = b.to_u64()
+            let hi = x / 16u64
+            let lo = x % 16u64
+            out.push(hex_digit(hi))
+            out.push(hex_digit(lo))
+            out.push("}")
+            i += 1
+        } else if b < 128u8 {
+            // ASCII slice is a valid one-byte string.
+            out.push(s[i..i + 1].clone())
+            i += 1
+        } else {
+            let step: u64 = if b < 0xE0u8 { 2u64 } else if b < 0xF0u8 { 3u64 } else { 4u64 }
+            let end = if i + step <= n { i + step } else { n }
+            out.push(s[i..end].clone())
+            i = end
+        }
+    }
+    out.push("\"")
+}
+
+priv fn hex_digit(x: u64) -> str {
+    let digits = "0123456789abcdef"
+    digits[x..x + 1].clone()
+}
+
+priv fn push_str_vec(mut out: str, xs: Vec<str>) {
+    out.push("[")
+    let first = true
+    for s in xs {
+        if !first {
+            out.push(", ")
+        }
+        first = false
+        push_blood_string(mut out, s)
+    }
+    out.push("]")
+}
+
+pub fn tables_fingerprint(t: ParseTables) -> u64 {
+    let h = 14695981039346656037u64
+    h = fnv_step(h, t.num_terminals.to_u64())
+    h = fnv_step(h, t.end_of_input_tag.to_u64())
+    h = fnv_step(h, t.tag_of_error_terminal.to_u64())
+    h = fnv_step(h, t.action_rows.to_u64())
+    for x in t.immediate_actions { h = fnv_step(h, x.to_u64()) }
+    for x in t.action_table_elements { h = fnv_step(h, x.to_u64()) }
+    for x in t.action_table_row_offsets { h = fnv_step(h, x.to_u64()) }
+    for x in t.gotos { h = fnv_step(h, x.to_u64()) }
+    for x in t.sparse_goto_table_row_offsets { h = fnv_step(h, x.to_u64()) }
+    for x in t.state_to_prod_idxs_table_elements { h = fnv_step(h, x.to_u64()) }
+    for x in t.state_to_prod_idxs_table_row_offsets { h = fnv_step(h, x.to_u64()) }
+    for x in t.reduction_symbol_counts { h = fnv_step(h, x.to_u64()) }
+    for x in t.production_to_nonterminal_table { h = fnv_step(h, x.to_u64()) }
+    h
+}
+
+@overflow(wrap)
+priv fn fnv_mix(h0: u64, x: u64) -> u64 {
+    let h = h0 ^ x
+    let a = h * 1099511628211u64
+    a ^ (a >> 32)
+}
+
+priv fn fnv_step(h0: u64, x: u64) -> u64 {
+    let out = h0
+    let k = 0u64
+    while k < 8u64 {
+        out = fnv_mix(out, (x >> (k * 8u64)) & 255u64)
+        k += 1
+    }
+    out
+}
+
+/// Human-readable statistics and conflict report for `yaccgen check`.
+pub fn stats_text(path: str, g: Grammar, r: LalrResult) -> str {
+    let out = ""
+    out.push("grammar: ")
+    out.push(path)
+    out.push("\n")
+    out.push("tokens_declared: ")
+    push_num(mut out, g.tokens.len())
+    out.push("\n")
+    out.push("terminals: ")
+    push_num(mut out, r.lr.num_terminals.to_u64())
+    out.push(" (error=")
+    push_num(mut out, r.lr.error_tag.to_u64())
+    out.push(", end_of_input=")
+    push_num(mut out, r.lr.end_of_input_tag.to_u64())
+    out.push(")\n")
+    out.push("nonterminals: ")
+    push_num(mut out, r.lr.num_nonterminals.to_u64())
+    out.push("\n")
+    out.push("productions: ")
+    push_num(mut out, r.lr.productions.len())
+    out.push(" (source=")
+    push_num(mut out, g.productions.len())
+    out.push(", synthetic_starts=")
+    push_num(mut out, r.lr.num_starts.to_u64())
+    out.push(")\n")
+    out.push("states: ")
+    push_num(mut out, r.automaton.state_count.to_u64())
+    out.push("\n")
+    out.push("conflicts: shift/reduce=")
+    push_num(mut out, r.automaton.conflicts.shift_reduce)
+    out.push(" reduce/reduce=")
+    push_num(mut out, r.automaton.conflicts.reduce_reduce)
+    out.push(" resolved_by_precedence=")
+    push_num(mut out, r.automaton.conflicts.resolved_shift_reduce)
+    out.push("\n")
+    out.push("table_fingerprint: ")
+    push_hex(mut out, tables_fingerprint(r.tables))
+    out.push("\n")
+    out.push("action_table_hash: ")
+    push_hex(mut out, array_fingerprint(r.tables.action_table_elements))
+    out.push("\n")
+    out.push("action_entries: ")
+    push_num(mut out, r.tables.action_table_elements.len() / 2u64)
+    out.push(" (rows=")
+    push_num(mut out, r.tables.action_rows.to_u64())
+    out.push(", immediate=")
+    let imm_count = 0u64
+    for x in r.tables.immediate_actions {
+        if x != ANY_MARKER {
+            imm_count += 1
+        }
+    }
+    push_num(mut out, imm_count)
+    out.push(")\n")
+    out.push("goto_entries: ")
+    push_num(mut out, r.tables.gotos.len() / 2u64)
+    out.push(" (nonterminal_rows=")
+    push_num(mut out, r.tables.sparse_goto_table_row_offsets.len())
+    out.push(")\n")
+    out
+}
+
+priv fn push_hex(mut out: str, x: u64) {
+    out.push("0x")
+    let shift = 60i32
+    while shift >= 0 {
+        let digit = (x >> shift.to_u32()) & 15u64
+        out.push(hex_digit(digit))
+        shift -= 4
+    }
+}
+
+pub fn dump_text(path: str, g: Grammar, r: LalrResult) -> str {
+    let out = stats_text(path, g, r)
+    out.push("token_tags:\n")
+    let ti = 0u64
+    while ti < r.lr.terminal_names.len() {
+        out.push("  ")
+        push_num(mut out, ti)
+        out.push(" ")
+        out.push(r.lr.terminal_names[ti])
+        if ti < r.lr.terminal_types.len() && !r.lr.terminal_types[ti].is_empty() {
+            out.push(" <")
+            out.push(r.lr.terminal_types[ti])
+            out.push(">")
+        }
+        out.push("\n")
+        ti += 1
+    }
+    out.push("nonterminals:\n")
+    let ni = 0u64
+    while ni < r.lr.nonterminal_names.len() {
+        out.push("  ")
+        push_num(mut out, ni)
+        out.push(" ")
+        out.push(r.lr.nonterminal_names[ni])
+        out.push("\n")
+        ni += 1
+    }
+    out.push("productions:\n")
+    let p = 0u64
+    while p < r.lr.productions.len() {
+        let pr = r.lr.productions[p]
+        out.push("  ")
+        push_num(mut out, p)
+        out.push(" ")
+        out.push(r.lr.nonterminal_names[pr.lhs.to_u64()])
+        out.push(" ->")
+        if pr.rhs.len() == 0 {
+            out.push(" /* empty */")
+        } else {
+            for sym in pr.rhs {
+                out.push(" ")
+                if sym < r.lr.sym_term_count {
+                    out.push(r.lr.terminal_names[sym.to_u64()])
+                } else {
+                    out.push(r.lr.nonterminal_names[(sym - r.lr.sym_term_count).to_u64()])
+                }
+            }
+        }
+        if pr.prec_rank >= 0 {
+            out.push(" %prec(rank=")
+            push_num(mut out, pr.prec_rank.to_u64())
+            out.push(")")
+        }
+        if pr.source_index >= 0 {
+            let sp = g.productions[pr.source_index.to_u64()]
+            out.push(" @lines ")
+            push_num(mut out, sp.action_start_line.to_u64())
+            out.push("-")
+            push_num(mut out, sp.action_end_line.to_u64())
+        }
+        out.push("\n")
+        p += 1
+    }
+    let t = r.automaton.conflicts
+    if t.shift_reduce > 0 || t.reduce_reduce > 0 {
+        out.push("conflict_detail_head:\n")
+        let shown = 0u64
+        for c in r.automaton.conflict_details {
+            if c.kind == 2u8 || c.kind == 1u8 {
+                if shown < 64u64 {
+                    out.push("  state=")
+                    push_num(mut out, c.state.to_u64())
+                    out.push(" token=")
+                    push_num(mut out, c.token.to_u64())
+                    out.push(if c.kind == 2u8 { " reduce/reduce prod=" } else { " shift/reduce prod=" })
+                    push_num(mut out, c.production.to_u64())
+                    out.push("\n")
+                    shown += 1
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_tag_const_name(s: str) -> bool {
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 65u8 && b <= 90u8) || b == 95u8 || (b >= 48u8 && b <= 57u8)
+        if !ok { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Emit a standalone Blood module containing the generated parse tables, token metadata and
+/// production/action metadata (semantic action bodies are preserved as opaque text).
+pub fn generate_blood(source_name: str, g: Grammar, r: LalrResult) -> str {
+    generate_blood_ns(source_name, g, r, "yaccgen.generated")
+}
+
+/// Like `generate_blood`, but emits the given namespace name.
+pub fn generate_blood_ns(source_name: str, g: Grammar, r: LalrResult, ns: str) -> str {
+    let out = "/// Generated by yaccgen from "
+    out.push(source_name)
+    out.push(". Do not edit.\n")
+    out.push("namespace ")
+    out.push(ns)
+    out.push("\n\n")
+    out.push("pub const NUM_TERMINALS: u32 = ")
+    push_num(mut out, r.lr.num_terminals.to_u64())
+    out.push("\npub const NUM_DECLARED_TOKENS: u32 = ")
+    push_num(mut out, r.lr.num_declared_tokens.to_u64())
+    out.push("\npub const END_OF_INPUT_TAG: u32 = ")
+    push_num(mut out, r.lr.end_of_input_tag.to_u64())
+    out.push("\npub const TAG_OF_ERROR_TERMINAL: u32 = ")
+    push_num(mut out, r.lr.error_tag.to_u64())
+    out.push("\npub const NUM_NONTERMINALS: u32 = ")
+    push_num(mut out, r.lr.num_nonterminals.to_u64())
+    out.push("\npub const NUM_PRODUCTIONS: u32 = ")
+    push_num(mut out, r.lr.productions.len())
+    out.push("\npub const NUM_SOURCE_PRODUCTIONS: u32 = ")
+    push_num(mut out, g.productions.len())
+    out.push("\npub const NUM_STARTS: u32 = ")
+    push_num(mut out, r.lr.num_starts.to_u64())
+    out.push("\npub const NUM_STATES: u32 = ")
+    push_num(mut out, r.automaton.state_count.to_u64())
+    out.push("\n\n")
+    let tci = 0u64
+    while tci < r.lr.num_terminals.to_u64() {
+        let tname = r.lr.terminal_names[tci]
+        if tname.len() > 0 && is_tag_const_name(tname) {
+            out.push("pub const TAG_")
+            out.push(tname)
+            out.push(": u32 = ")
+            push_num(mut out, tci)
+            out.push("\n")
+        }
+        tci += 1u64
+    }
+    out.push("\n")
+
+    out.push("pub const IMMEDIATE_ACTIONS: [u32; ")
+    push_num(mut out, r.tables.immediate_actions.len())
+    out.push("] = [")
+    emit_array_body(mut out, r.tables.immediate_actions)
+    out.push("]\n\n")
+    out.push("pub const ACTION_TABLE_ELEMENTS: [u32; ")
+    push_num(mut out, r.tables.action_table_elements.len())
+    out.push("] = [")
+    emit_array_body(mut out, r.tables.action_table_elements)
+    out.push("]\n\n")
+    out.push("pub const ACTION_TABLE_ROW_OFFSETS: [u32; ")
+    push_num(mut out, r.tables.action_table_row_offsets.len())
+    out.push("] = [")
+    emit_array_body(mut out, r.tables.action_table_row_offsets)
+    out.push("]\n\n")
+    out.push("pub const GOTOS: [u32; ")
+    push_num(mut out, r.tables.gotos.len())
+    out.push("] = [")
+    emit_array_body(mut out, r.tables.gotos)
+    out.push("]\n\n")
+    out.push("pub const SPARSE_GOTO_TABLE_ROW_OFFSETS: [u32; ")
+    push_num(mut out, r.tables.sparse_goto_table_row_offsets.len())
+    out.push("] = [")
+    emit_array_body(mut out, r.tables.sparse_goto_table_row_offsets)
+    out.push("]\n\n")
+    out.push("pub const STATE_TO_PROD_IDXS_TABLE_ELEMENTS: [u32; ")
+    push_num(mut out, r.tables.state_to_prod_idxs_table_elements.len())
+    out.push("] = [")
+    emit_array_body(mut out, r.tables.state_to_prod_idxs_table_elements)
+    out.push("]\n\n")
+    out.push("pub const STATE_TO_PROD_IDXS_TABLE_ROW_OFFSETS: [u32; ")
+    push_num(mut out, r.tables.state_to_prod_idxs_table_row_offsets.len())
+    out.push("] = [")
+    emit_array_body(mut out, r.tables.state_to_prod_idxs_table_row_offsets)
+    out.push("]\n\n")
+    out.push("pub const REDUCTION_SYMBOL_COUNTS: [u32; ")
+    push_num(mut out, r.tables.reduction_symbol_counts.len())
+    out.push("] = [")
+    emit_array_body(mut out, r.tables.reduction_symbol_counts)
+    out.push("]\n\n")
+    out.push("pub const PRODUCTION_TO_NONTERMINAL_TABLE: [u32; ")
+    push_num(mut out, r.tables.production_to_nonterminal_table.len())
+    out.push("] = [")
+    emit_array_body(mut out, r.tables.production_to_nonterminal_table)
+    out.push("]\n\n")
+
+    out.push("pub struct TokenMeta {\n    pub name: str\n    pub tag: u32\n    pub payload_type: str\n}\n\n")
+    out.push("pub fn token_meta() -> Vec<TokenMeta> {\n    let out = Vec.new<TokenMeta>()\n")
+    let ti = 0u64
+    while ti < r.lr.num_terminals.to_u64() {
+        out.push("    out.push(TokenMeta { name: ")
+        push_blood_string(mut out, r.lr.terminal_names[ti])
+        out.push(", tag: ")
+        push_num(mut out, ti)
+        out.push(", payload_type: ")
+        push_blood_string(mut out, r.lr.terminal_types[ti])
+        out.push(" })\n")
+        ti += 1
+    }
+    out.push("    out\n}\n\n")
+
+    out.push("pub struct ProductionMeta {\n    pub production: u32\n    pub synthetic: bool\n    pub lhs: str\n    pub rhs: Vec<str>\n    pub prec: str\n    pub action: str\n    pub action_start_line: u32\n    pub action_end_line: u32\n}\n\n")
+    out.push("pub fn production_meta() -> Vec<ProductionMeta> {\n    let out = Vec.new<ProductionMeta>()\n")
+    let p = 0u64
+    while p < r.lr.productions.len() {
+        let pr = r.lr.productions[p]
+        out.push("    out.push(ProductionMeta {\n        production: ")
+        push_num(mut out, p)
+        out.push("\n        synthetic: ")
+        if pr.source_index < 0 {
+            out.push("true")
+        } else {
+            out.push("false")
+        }
+        out.push("\n        lhs: ")
+        push_blood_string(mut out, r.lr.nonterminal_names[pr.lhs.to_u64()])
+        out.push("\n        rhs: ")
+        if pr.source_index >= 0 {
+            let src = g.productions[pr.source_index.to_u64()]
+            push_str_vec(mut out, src.symbols)
+            out.push("\n        prec: ")
+            let prec_s = match src.prec {
+                .Some(x) => x.clone(),
+                .None => ""
+            }
+            push_blood_string(mut out, prec_s)
+            out.push("\n        action: ")
+            push_blood_string(mut out, src.action)
+            out.push("\n        action_start_line: ")
+            push_num(mut out, src.action_start_line.to_u64())
+            out.push("\n        action_end_line: ")
+            push_num(mut out, src.action_end_line.to_u64())
+        } else {
+            let lhs_name = r.lr.nonterminal_names[pr.lhs.to_u64()]
+            let one = Vec.new<str>()
+            one.push(lhs_name[6..lhs_name.len()].clone())
+            push_str_vec(mut out, one)
+            out.push("\n        prec: \"\"")
+            out.push("\n        action: \"\"")
+            out.push("\n        action_start_line: 0")
+            out.push("\n        action_end_line: 0")
+        }
+        out.push("\n    })\n")
+        p += 1
+    }
+    out.push("    out\n}\n")
+    out
+}
+
+priv fn emit_array_body(mut out: str, xs: Vec<u32>) {
+    let i = 0u64
+    while i < xs.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        if i % 16u64 == 0u64 {
+            out.push("\n    ")
+        } else {
+            out.push(" ")
+        }
+        push_num(mut out, xs[i].to_u64())
+        i += 1
+    }
+    if xs.len() > 0 {
+        out.push("\n")
+    }
+}
+
+/// Simple deterministic FNV-1a hash of a u32 table array (bytes little-endian), matching the
+/// reference table hashes used by the test suite.
+@overflow(wrap)
+pub fn array_fingerprint(xs: Vec<u32>) -> u64 {
+    let h = 14695981039346656037u64
+    let i = 0u64
+    while i < xs.len() {
+        let x = xs[i]
+        let k = 0u32
+        while k < 4u32 {
+            h ^= ((x >> (k * 8u32)) & 255u32).to_u64()
+            h = h * 1099511628211u64
+            k += 1u32
+        }
+        i += 1
+    }
+    h
+}

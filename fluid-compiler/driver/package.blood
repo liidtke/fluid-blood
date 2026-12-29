@@ -1,0 +1,7 @@
+Package {
+    name: "driver"
+    entry: "driver.main"
+    deps: [
+        Dep { name: "project" }
+    ]
+}

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Fixture.Lib</AssemblyName>
+    <RootNamespace>Fixture.Lib</RootNamespace>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="B.fs" />
+    <Compile Include="A.fs" />
+    <EmbeddedResource Include="res.txt" />
+    <Content Include="data.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

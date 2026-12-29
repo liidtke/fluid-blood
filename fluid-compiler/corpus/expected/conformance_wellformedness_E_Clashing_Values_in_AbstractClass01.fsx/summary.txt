@@ -1,0 +1,7 @@
+id=conformance/wellformedness/E_Clashing_Values_in_AbstractClass01.fsx
+compile_exit=1
+accepted=false
+error_codes=FS0041
+error_count=1
+ran=false
+run_exit=

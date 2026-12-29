@@ -1,0 +1,649 @@
+/// Parser driver: tokenize, apply LexFilter, interpret the generated parser tables,
+/// post-process the `ParsedInput` (module/namespace assembly, qualified names,
+/// trivia), and collect diagnostics.
+namespace syntax
+
+pub struct ParseOptions {
+    pub file_name: str
+    pub lang_version: str
+    pub defines: Vec<str>
+    pub default_namespace: Option<str>
+    pub is_last_compiland: bool
+    pub is_exe: bool
+    pub capture_identifiers: bool
+}
+
+pub fn ParseOptions.new(file_name: str) -> ParseOptions {
+    ParseOptions {
+        file_name: file_name.clone()
+        lang_version: "default".clone()
+        defines: ["COMPILED"]
+        default_namespace: .None
+        is_last_compiland: true
+        is_exe: false
+        capture_identifiers: false
+    }
+}
+
+pub struct ParseOutcome {
+    pub input: Option<ParsedInput>
+    pub diagnostics: Vec<ParseDiag>
+}
+
+pub fn is_script_file(file_name: str) -> bool {
+    let f = std.text.lower(file_name)
+    f.ends_with(".fsx") || f.ends_with(".fsscript")
+}
+
+pub fn is_impl_file(file_name: str) -> bool {
+    let f = std.text.lower(file_name)
+    f.ends_with(".fs") || f.ends_with(".fsx") || f.ends_with(".fsscript")
+}
+
+pub fn is_sig_file(file_name: str) -> bool {
+    let f = std.text.lower(file_name)
+    f.ends_with(".fsi")
+}
+
+fn file_name_of_path(path: str) -> str {
+    let n = path.len()
+    let mut_i = n
+    let start = 0u64
+    let done = false
+    while !done {
+        if mut_i == 0u64 { break }
+        mut_i -= 1u64
+        let b = path.byte(mut_i)
+        if b == '/' || b == '\\' {
+            start = mut_i + 1u64
+            break
+        }
+    }
+    if start >= n { "".clone() } else { path[start..n].clone() }
+}
+
+fn chop_extension(name: str) -> str {
+    let n = name.len()
+    let mut_i = n
+    let dot: i64 = -1i64
+    while mut_i > 0u64 {
+        mut_i -= 1u64
+        if name.byte(mut_i) == '.' {
+            dot = mut_i.to_i64()
+            break
+        }
+    }
+    if dot > 0i64 {
+        name[0..dot.to_u64()].clone()
+    } else {
+        name.clone()
+    }
+}
+
+fn canonicalize_filename(file_name: str) -> str {
+    let basic = file_name_of_path(file_name)
+    let chopped = chop_extension(basic)
+    if chopped.len() == 0u64 { return "".clone() }
+    let first_c = std.text.scalar_at(chopped, 0u64)
+    let first = std.text.from_scalar(first_c)
+    let rest = chopped[first.len()..chopped.len()].clone()
+    let up = std.text.upper(first)
+    up.push(rest)
+    up
+}
+
+fn is_valid_anon_module_name(modname: str) -> bool {
+    if modname.len() == 0u64 { return false }
+    let n = modname.len()
+    let i = 0u64
+    while i < n {
+        let b = modname.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 128u8
+        if !ok { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn split_namespace_parts(nm: str) -> Vec<str> {
+    nm.split(".")
+}
+
+fn file_requires_module_or_namespace_decl(is_last: bool, is_exe: bool, file_name: str) -> bool {
+    !(is_last && is_exe) && !is_script_file(file_name)
+}
+
+fn compute_anon_module_name(
+    mut env: ParseEnv,
+    check: bool,
+    default_namespace: Option<str>,
+    file_name: str,
+    m: util.Range,
+) -> Vec<Ident> {
+    let modname = canonicalize_filename(file_name)
+    if check && !is_valid_anon_module_name(modname) && !is_script_file(file_name) {
+        warning_r(
+            mut env,
+            util.trim_range_to_line(m),
+            util.fscomp.build_implicit_module_is_not_legal_identifier(modname.clone(), file_name_of_path(file_name)),
+        )
+    }
+    let combined = match default_namespace {
+        .Some(ns) => {
+            let s = ns.clone()
+            s.push(".")
+            s.push(modname)
+            s
+        }
+        .None => modname
+    }
+    let anonymous_range = util.mk_file_index_range(m.file_index(), util.pos0(), util.pos0())
+    path_to_syn_lid(anonymous_range, split_namespace_parts(combined))
+}
+
+fn qualified_name_of_module_name(m: util.Range, file_name: str, modname: Vec<Ident>) -> QualifiedNameOfFile {
+    let suffix = if is_script_file(file_name) { "$$fsx" } else { "" }
+    let text = text_of_lid(modname)
+    let mut_s = text
+    if suffix.len() > 0u64 { mut_s.push(suffix) }
+    QualifiedNameOfFile.QualifiedNameOfFile(mk_syn_id(m, mut_s))
+}
+
+fn qualified_name_of_filename(m: util.Range, file_name: str) -> QualifiedNameOfFile {
+    let base = canonicalize_filename(file_name)
+    let suffix = if is_script_file(file_name) { "$$fsx" } else { "" }
+    if suffix.len() > 0u64 { base.push(suffix) }
+    QualifiedNameOfFile.QualifiedNameOfFile(mk_syn_id(m, base))
+}
+
+fn qual_file_name_of_impls(file_name: str, contents: Vec<SynModuleOrNamespace>) -> QualifiedNameOfFile {
+    if contents.len() == 1u64 {
+        match contents[0u64] {
+            SynModuleOrNamespace.SynModuleOrNamespace { long_id, kind, range, .. } => {
+                if SynModuleOrNamespaceKind.is_module(kind) {
+                    return qualified_name_of_module_name(range, file_name, long_id.clone())
+                } else {
+                    return qualified_name_of_filename(range, file_name)
+                }
+            }
+        }
+    }
+    let r = util.Range.make(1u32, 1, 0, 1, 0)
+    qualified_name_of_filename(r, file_name)
+}
+
+fn qual_file_name_of_specs(file_name: str, contents: Vec<SynModuleOrNamespaceSig>) -> QualifiedNameOfFile {
+    if contents.len() == 1u64 {
+        match contents[0u64] {
+            SynModuleOrNamespaceSig.SynModuleOrNamespaceSig { long_id, kind, range, .. } => {
+                if SynModuleOrNamespaceKind.is_module(kind) {
+                    return qualified_name_of_module_name(range, file_name, long_id.clone())
+                } else {
+                    return qualified_name_of_filename(range, file_name)
+                }
+            }
+        }
+    }
+    let r = util.Range.make(1u32, 1, 0, 1, 0)
+    qualified_name_of_filename(r, file_name)
+}
+
+fn adjust_global_lid(mut env: ParseEnv, move long_id: Vec<Ident>, kind: SynModuleOrNamespaceKind, is_impl_named: bool) -> (Vec<Ident>, SynModuleOrNamespaceKind) {
+    if long_id.len() == 0u64 { return (long_id, kind) }
+    let first_global = long_id[0u64].id_text == MANGLED_GLOBAL_NAME
+    if !first_global { return (long_id, kind) }
+    if is_impl_named && long_id.len() == 1u64 && SynModuleOrNamespaceKind.is_module(kind) {
+        report_error_r(mut env, long_id[0u64].id_range, util.fscomp.build_invalid_module_or_namespace_name())
+        return (long_id, kind)
+    }
+    let out = Vec.with_capacity<Ident>(long_id.len() - 1u64)
+    for i in 1u64..long_id.len() { out.push(long_id[i].clone()) }
+    let kind2 = if out.len() == 0u64 && !is_impl_named {
+        SynModuleOrNamespaceKind.GlobalNamespace
+    } else if out.len() == 0u64 {
+        SynModuleOrNamespaceKind.GlobalNamespace
+    } else {
+        kind
+    }
+    (out, kind2)
+}
+
+fn post_parse_module_impl(
+    mut env: ParseEnv,
+    default_namespace: Option<str>,
+    is_last_compiland: bool,
+    is_exe: bool,
+    file_name: str,
+    move fragment: ParsedImplFileFragment,
+) -> SynModuleOrNamespace {
+    match move fragment {
+        ParsedImplFileFragment.NamedModule { named_module } => {
+            match move named_module {
+                SynModuleOrNamespace.SynModuleOrNamespace {
+                    long_id
+                    is_recursive
+                    kind
+                    decls
+                    xml_doc
+                    attribs
+                    accessibility
+                    range
+                    trivia
+                } => {
+                    let adjusted = match long_id {
+                        ids => {
+                            if ids.len() > 0u64 && ids[0u64].id_text == MANGLED_GLOBAL_NAME {
+                                if ids.len() == 1u64 && SynModuleOrNamespaceKind.is_module(kind) {
+                                    report_error_r(mut env, ids[0u64].id_range, util.fscomp.build_invalid_module_or_namespace_name())
+                                    (ids, kind)
+                                } else {
+                                    let out = Vec.with_capacity<Ident>(ids.len() - 1u64)
+                                    for i in 1u64..ids.len() { out.push(ids[i].clone()) }
+                                    (out, kind)
+                                }
+                            } else {
+                                (ids, kind)
+                            }
+                        }
+                    }
+                    let (lid2, kind2) = adjusted
+                    SynModuleOrNamespace.SynModuleOrNamespace {
+                        long_id: lid2
+                        is_recursive
+                        kind: kind2
+                        decls
+                        xml_doc
+                        attribs
+                        accessibility
+                        range
+                        trivia
+                    }
+                }
+            }
+        }
+        ParsedImplFileFragment.AnonModule { decls, range } => {
+            if file_requires_module_or_namespace_decl(is_last_compiland, is_exe, file_name) {
+                let first_nested = decls.len() > 0u64 && match decls[0u64] {
+                    SynModuleDecl.NestedModule { .. } => true
+                    _ => false
+                }
+                if first_nested {
+                    report_error_r(mut env, trim_range_to_line(range), util.fscomp.no_equal_sign_after_module())
+                } else {
+                    report_error_r(mut env, trim_range_to_line(range), util.fscomp.build_multi_file_requires_namespace_or_module())
+                }
+            }
+            let modname = compute_anon_module_name(mut env, decls.len() > 0u64, default_namespace, file_name, trim_range_to_line(range))
+            SynModuleOrNamespace.SynModuleOrNamespace {
+                long_id: modname
+                is_recursive: false
+                kind: .AnonModule
+                decls: AstRef.new(decls)
+                xml_doc: PreXmlDoc.empty()
+                attribs: Vec.new<SynAttributeList>()
+                accessibility: .None
+                range
+                trivia: SynModuleOrNamespaceTrivia { leading_keyword: .None }
+            }
+        }
+        ParsedImplFileFragment.NamespaceFragment {
+            long_id
+            is_recursive
+            kind
+            decls
+            xml_doc
+            attributes
+            range
+            trivia
+        } => {
+            let (lid2, kind2) = adjust_global_lid(mut env, long_id, kind, false)
+            SynModuleOrNamespace.SynModuleOrNamespace {
+                long_id: lid2
+                is_recursive
+                kind: kind2
+                decls: AstRef.new(decls)
+                xml_doc
+                attribs: attributes
+                accessibility: .None
+                range
+                trivia
+            }
+        }
+    }
+}
+
+fn post_parse_module_spec(
+    mut env: ParseEnv,
+    default_namespace: Option<str>,
+    is_last_compiland: bool,
+    is_exe: bool,
+    file_name: str,
+    move fragment: ParsedSigFileFragment,
+) -> SynModuleOrNamespaceSig {
+    match move fragment {
+        ParsedSigFileFragment.NamedModule { named_module } => {
+            match move named_module {
+                SynModuleOrNamespaceSig.SynModuleOrNamespaceSig {
+                    long_id
+                    is_recursive
+                    kind
+                    decls
+                    xml_doc
+                    attribs
+                    accessibility
+                    range
+                    trivia
+                } => {
+                    let lid2 = if long_id.len() > 0u64 && long_id[0u64].id_text == MANGLED_GLOBAL_NAME {
+                        if long_id.len() == 1u64 && SynModuleOrNamespaceKind.is_module(kind) {
+                            report_error_r(mut env, long_id[0u64].id_range, util.fscomp.build_invalid_module_or_namespace_name())
+                            long_id
+                        } else {
+                            let out = Vec.with_capacity<Ident>(long_id.len() - 1u64)
+                            for i in 1u64..long_id.len() { out.push(long_id[i].clone()) }
+                            out
+                        }
+                    } else {
+                        long_id
+                    }
+                    SynModuleOrNamespaceSig.SynModuleOrNamespaceSig {
+                        long_id: lid2
+                        is_recursive
+                        kind: .NamedModule
+                        decls
+                        xml_doc
+                        attribs
+                        accessibility
+                        range
+                        trivia
+                    }
+                }
+            }
+        }
+        ParsedSigFileFragment.AnonModule { decls, range } => {
+            if file_requires_module_or_namespace_decl(is_last_compiland, is_exe, file_name) {
+                let first_nested = decls.len() > 0u64 && match decls[0u64] {
+                    SynModuleSigDecl.NestedModule { .. } => true
+                    _ => false
+                }
+                if first_nested {
+                    report_error_r(mut env, range, util.fscomp.no_equal_sign_after_module())
+                } else {
+                    report_error_r(mut env, range, util.fscomp.build_multi_file_requires_namespace_or_module())
+                }
+            }
+            let modname = compute_anon_module_name(mut env, decls.len() > 0u64, default_namespace, file_name, trim_range_to_line(range))
+            SynModuleOrNamespaceSig.SynModuleOrNamespaceSig {
+                long_id: modname
+                is_recursive: false
+                kind: .AnonModule
+                decls: AstRef.new(decls)
+                xml_doc: PreXmlDoc.empty()
+                attribs: Vec.new<SynAttributeList>()
+                accessibility: .None
+                range
+                trivia: SynModuleOrNamespaceSigTrivia { leading_keyword: .None }
+            }
+        }
+        ParsedSigFileFragment.NamespaceFragment {
+            long_id
+            is_recursive
+            kind
+            decls
+            xml_doc
+            attributes
+            range
+            trivia
+        } => {
+            let (lid2, kind2) = adjust_global_lid(mut env, long_id, kind, false)
+            SynModuleOrNamespaceSig.SynModuleOrNamespaceSig {
+                long_id: lid2
+                is_recursive
+                kind: kind2
+                decls: AstRef.new(decls)
+                xml_doc
+                attribs: attributes
+                accessibility: .None
+                range
+                trivia
+            }
+        }
+    }
+}
+
+fn trim_range_to_line(r: util.Range) -> util.Range {
+    util.trim_range_to_line(r)
+}
+
+fn comment_range(c: CommentTrivia) -> util.Range {
+    match c {
+        CommentTrivia.LineComment { range } => range
+        CommentTrivia.BlockComment { range } => range
+    }
+}
+
+fn collect_parsed_input_trivia(mut env: ParseEnv) -> ParsedInputTrivia {
+    let conds = env.store.conditional_directives.clone()
+    let comments = env.store.comments.clone()
+    let invalid_ranges = env.store.xml_doc.check_invalid_xml_doc_positions()
+    for r in invalid_ranges.clone() {
+        let (num, msg) = util.fscomp.invalid_xml_doc_position()
+        env.diagnostics.push(ParseDiag {
+            number: num
+            severity: util.DiagnosticSeverity.Info
+            message: msg.clone()
+            range: r
+        })
+        comments.push(CommentTrivia.LineComment { range: r })
+    }
+    // Insertion sort comments by (start_line, start_column) matching reference sortBy.
+    let n = comments.len()
+    let i = 1u64
+    while i < n {
+        let key = comments[i].clone()
+        let kr = comment_range(key.clone())
+        let mut_j = i
+        while mut_j > 0u64 {
+            let prev_r = comment_range(comments[mut_j - 1u64].clone())
+            let before = (prev_r.start_line(), prev_r.start_column())
+            let after = (kr.start_line(), kr.start_column())
+            let need_shift = before.0 > after.0 || (before.0 == after.0 && before.1 > after.1)
+            if !need_shift { break }
+            let prev = comments[mut_j - 1u64].clone()
+            comments[mut_j] = prev
+            mut_j -= 1u64
+        }
+        comments[mut_j] = key
+        i += 1u64
+    }
+    ParsedInputTrivia {
+        conditional_directives: conds
+        warn_directives: warn_directive_trivias(env.store.warn_directives)
+        code_comments: comments
+    }
+}
+
+fn lex_severity_to_diag(s: LexSeverity) -> util.DiagnosticSeverity {
+    match s {
+        .Error => util.DiagnosticSeverity.Error
+        .Warning => util.DiagnosticSeverity.Warning
+        .Info => util.DiagnosticSeverity.Info
+    }
+}
+
+fn collect_identifiers(tokens: Vec<ParseToken>) -> Set<str> {
+    let ids = Set.new<str>()
+    for tok in tokens {
+        let tag = tok.tag
+        let is_ident_tag = tag == syntax.pars_tables.TAG_IDENT
+            || tag == syntax.pars_tables.TAG_PERCENT_OP
+            || tag == syntax.pars_tables.TAG_FUNKY_OPERATOR_NAME
+            || tag == syntax.pars_tables.TAG_ADJACENT_PREFIX_OP
+            || tag == syntax.pars_tables.TAG_PLUS_MINUS_OP
+            || tag == syntax.pars_tables.TAG_INFIX_AMP_OP
+            || tag == syntax.pars_tables.TAG_INFIX_STAR_DIV_MOD_OP
+            || tag == syntax.pars_tables.TAG_PREFIX_OP
+            || tag == syntax.pars_tables.TAG_INFIX_BAR_OP
+            || tag == syntax.pars_tables.TAG_INFIX_AT_HAT_OP
+            || tag == syntax.pars_tables.TAG_INFIX_COMPARE_OP
+            || tag == syntax.pars_tables.TAG_INFIX_STAR_STAR_OP
+        if is_ident_tag {
+            let s = tok.text.clone()
+            if s.len() > 0u64 { ids.insert(s); }
+        }
+    }
+    ids
+}
+
+pub fn parse_input(source: str, opts: ParseOptions) -> ParseOutcome {
+    let bom = "\u{FEFF}"
+    let source = if source.starts_with(bom) { source[bom.len()..source.len()].clone() } else { source.clone() }
+    let diags = Vec.new<ParseDiag>()
+    if !is_sig_file(opts.file_name) && !is_impl_file(opts.file_name) {
+        let r = util.Range.make(1u32, 1, 0, 1, 0)
+        diags.push(ParseDiag {
+            number: 226u32
+            severity: util.DiagnosticSeverity.Error
+            message: util.fscomp.build_invalid_source_file_extension_updated(opts.file_name).1
+            range: r
+        })
+        return ParseOutcome { input: .None, diagnostics: diags }
+    }
+    let lexopts = LexOptions {
+        defines: opts.defines.clone()
+        lang_version: opts.lang_version.clone()
+        file_name: opts.file_name.clone()
+        skip_trivia: true
+        file_index: 1u32
+    }
+    let fopts = FilterOptions {
+        source: source.clone()
+        lang_version: opts.lang_version.clone()
+        compiling_fsharp_core: false
+        debug: false
+        file_index: 1u32
+    }
+    let (tokens, lex_store) = tokenize_for_parse_event_tokens_with_store(source, lexopts, fopts)
+    let mut_env = ParseEnv.new(opts.file_name.clone())
+    mut_env.store = lex_store
+    mut_env.lang_version = opts.lang_version.clone()
+    mut_env.report_library_only_features = true
+    let ids = if opts.capture_identifiers { collect_identifiers(tokens) } else { Set.new<str>() }
+    let start_state: u32 = if is_sig_file(opts.file_name) { 0u32 } else { 2u32 }
+    let tables = parse_tables_from_generated()
+    let result = parse_tokens(tables, move tokens, start_state, mut mut_env)
+    if mut_env.failed {
+        return ParseOutcome { input: .None, diagnostics: mut_env.diagnostics }
+    }
+    if is_sig_file(opts.file_name) {
+        let parsed = match result {
+            ParseValue.Ast8(b) => match b.take() {
+                ParseAstGroup8.ParsedSigFile(r) => AstRef.take(r),
+                _ => { assert false }
+            }
+            _ => { assert false }
+        }
+        let pf = match move parsed {
+            ParsedSigFile.ParsedSigFile { hash_directives, fragments } => (hash_directives, fragments)
+        }
+        let (hash_directives, fragments) = pf
+        let trivia = collect_parsed_input_trivia(mut mut_env)
+        // duplicate named modules check
+        let last_named: Option<Vec<Ident>> = {
+            let found: Option<Vec<Ident>> = .None
+            for frag in fragments {
+                match frag {
+                    ParsedSigFileFragment.NamedModule { named_module } => match named_module {
+                        SynModuleOrNamespaceSig.SynModuleOrNamespaceSig { long_id, .. } => found = .Some(long_id.clone())
+                    }
+                    _ => ()
+                }
+            }
+            found
+        }
+        match last_named {
+            .Some(lid) if fragments.len() > 1u64 => {
+                if lid.len() > 0u64 {
+                    report_error_r(mut mut_env, range_of_long_ident(lid), util.fscomp.build_multiple_toplevel_modules())
+                } else {
+                    report_error_r(mut mut_env, util.Range.make(1u32, 1, 0, 1, 0), util.fscomp.build_multiple_toplevel_modules())
+                }
+            }
+            _ => ()
+        }
+        let contents = Vec.with_capacity<SynModuleOrNamespaceSig>(fragments.len())
+        for frag in move fragments {
+            contents.push(post_parse_module_spec(mut mut_env, opts.default_namespace.clone(), opts.is_last_compiland, opts.is_exe, opts.file_name.clone(), move frag))
+        }
+        let qual = qual_file_name_of_specs(opts.file_name.clone(), contents.clone())
+        let input = ParsedInput.SigFile(ParsedSigFileInput.ParsedSigFileInput {
+            file_name: opts.file_name.clone()
+            qualified_name_of_file: qual
+            hash_directives
+            contents
+            trivia
+            identifiers: ids
+        })
+        return ParseOutcome { input: .Some(input), diagnostics: mut_env.diagnostics }
+    } else {
+        let parsed = match result {
+            ParseValue.Ast8(b) => match b.take() {
+                ParseAstGroup8.ParsedImplFile(r) => AstRef.take(r),
+                _ => { assert false }
+            }
+            _ => { assert false }
+        }
+        let (hash_directives, fragments) = match move parsed {
+            ParsedImplFile.ParsedImplFile { hash_directives, fragments } => (hash_directives, fragments)
+        }
+        let trivia = collect_parsed_input_trivia(mut mut_env)
+        let last_named: Option<Vec<Ident>> = {
+            let found: Option<Vec<Ident>> = .None
+            for frag in fragments {
+                match frag {
+                    ParsedImplFileFragment.NamedModule { named_module } => match named_module {
+                        SynModuleOrNamespace.SynModuleOrNamespace { long_id, .. } => found = .Some(long_id.clone())
+                    }
+                    _ => ()
+                }
+            }
+            found
+        }
+        match last_named {
+            .Some(lid) if fragments.len() > 1u64 => {
+                if lid.len() > 0u64 {
+                    report_error_r(mut mut_env, range_of_long_ident(lid), util.fscomp.build_multiple_toplevel_modules())
+                } else {
+                    report_error_r(mut mut_env, util.Range.make(1u32, 1, 0, 1, 0), util.fscomp.build_multiple_toplevel_modules())
+                }
+            }
+            _ => ()
+        }
+        let contents = Vec.with_capacity<SynModuleOrNamespace>(fragments.len())
+        for frag in move fragments {
+            contents.push(post_parse_module_impl(mut mut_env, opts.default_namespace.clone(), opts.is_last_compiland, opts.is_exe, opts.file_name.clone(), move frag))
+        }
+        let qual = qual_file_name_of_impls(opts.file_name.clone(), contents.clone())
+        let is_script = is_script_file(opts.file_name)
+        let input = ParsedInput.ImplFile(ParsedImplFileInput.ParsedImplFileInput {
+            file_name: opts.file_name.clone()
+            is_script
+            qualified_name_of_file: qual
+            hash_directives
+            contents
+            flags: (opts.is_last_compiland, opts.is_exe)
+            trivia
+            identifiers: ids
+        })
+        return ParseOutcome { input: .Some(input), diagnostics: mut_env.diagnostics }
+    }
+}
+
+/// Parse carefully-discriminated entry points used by parser tests and services.
+pub fn parse_signature_file(source: str, opts: ParseOptions) -> ParseOutcome {
+    parse_input(source, opts)
+}
+
+pub fn parse_implementation_file(source: str, opts: ParseOptions) -> ParseOutcome {
+    parse_input(source, opts)
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "ildump"
+    entry: "ildump.main"
+    deps: [
+        Dep { name: "il" }
+    ]
+}

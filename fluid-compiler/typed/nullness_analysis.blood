@@ -1,0 +1,568 @@
+/// Nullness analysis predicates and helpers (port slice of
+/// `TypedTreeOps.Transforms.fs` `NullnessAnalysis` and `TypeTestsAndPatterns`).
+namespace typed.tt
+
+fn na_core_name(w: ImportWorld, name: str) -> EntityRef {
+    let asm = match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path } }
+}
+
+fn na_primary_name(w: ImportWorld, name: str) -> EntityRef {
+    let asm = match w.primary_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => {
+            let j = 0u64
+            let found = false
+            let out = "System.Runtime".clone()
+            while j < w.assemblies.len() {
+                if !w.assemblies[j].is_fsharp {
+                    out = w.assemblies[j].name.clone()
+                    found = true
+                    break
+                }
+                j += 1u64
+            }
+            out
+        }
+    }
+    let path = Vec.with_capacity<str>(2u64)
+    path.push("System".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path } }
+}
+
+fn na_typar_has_constraint(w: ImportWorld, typar: u32, kind: i32) -> bool {
+    if typar.to_u64() >= w.model.typars.len() { return false }
+    let tp = w.model.typar(typar)
+    for c in tp.constraints {
+        match c {
+            .IsNonNullableStruct => if kind == 1 { return true }
+            .IsReferenceType | .SupportsNull => if kind == 2 { return true }
+            .RequiresDefaultConstructor => if kind == 3 { return true }
+            _ => ()
+        }
+    }
+    false
+}
+
+pub fn is_non_nullable_struct_typar_ty(w: ImportWorld, ty: TType) -> bool {
+    match try_dest_typar_ty(w, ty) {
+        .Some(tp) => na_typar_has_constraint(w, tp, 1)
+        .None => false
+    }
+}
+
+pub fn is_reference_typar_ty(w: ImportWorld, ty: TType) -> bool {
+    match try_dest_typar_ty(w, ty) {
+        .Some(tp) => na_typar_has_constraint(w, tp, 2)
+        .None => false
+    }
+}
+
+pub fn get_typar_ty_if_supports_null(w: ImportWorld, ty: TType) -> Option<u32> {
+    match try_dest_typar_ty(w, ty) {
+        .Some(tp) => {
+            if na_typar_has_constraint(w, tp, 2) { Option.Some(tp) } else { Option.None }
+        }
+        .None => Option.None
+    }
+}
+
+fn na_entity(w: ImportWorld, tcref: EntityRef) -> Option<EntityData> {
+    match resolve_entity_ref_id(w, tcref, 0i64) {
+        .Some(id) => Option.Some(w.model.entity(id))
+        .None => Option.None
+    }
+}
+
+fn na_entity_is_struct_or_enum(w: ImportWorld, tcref: EntityRef) -> bool {
+    match na_entity(w, tcref) {
+        .Some(e) => match e.il_def {
+            .Some(td) => (td.additional_flags & (2u32 | 8u32)) != 0u32
+            .None => match e.tycon_repr {
+                .FSharp { kind, .. } => match kind {
+                    .Record | .Union => (e.flags & 32u64) != 0u64
+                    .Struct | .Enum => true
+                    _ => false
+                }
+                _ => false
+            }
+        }
+        .None => false
+    }
+}
+
+pub fn is_struct_ty(w: ImportWorld, ty: TType) -> bool {
+    match try_tcref_of_app_ty(w, ty.clone()) {
+        .Some(tcref) => na_entity_is_struct_or_enum(w, tcref)
+        .None => {
+            is_struct_tuple_ty(w, ty.clone()) || {
+                match try_dest_anon_rec_ty(w, ty) {
+                    .Some((id, _)) => w.model.anon(id).is_struct
+                    .None => false
+                }
+            }
+        }
+    }
+}
+
+pub fn is_byref_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, .. } => {
+            tycon_ref_eq(w, tcref.clone(), na_core_name(w, "byref`2")) ||
+            tycon_ref_eq(w, tcref, na_core_name(w, "byref`1")) ||
+            tycon_ref_eq(w, tcref, na_core_name(w, "inref`1")) ||
+            tycon_ref_eq(w, tcref, na_core_name(w, "outref`1"))
+        }
+        _ => false
+    }
+}
+
+pub fn is_il_reference_ty(w: ImportWorld, ty: TType) -> bool {
+    match try_tcref_of_app_ty(w, ty.clone()) {
+        .Some(tcref) => match na_entity(w, tcref) {
+            .Some(e) => match e.il_def {
+                .Some(td) => (td.additional_flags & (2u32 | 8u32)) == 0u32
+                .None => is_array_ty(w, ty)
+            }
+            .None => is_array_ty(w, ty)
+        }
+        .None => is_array_ty(w, ty)
+    }
+}
+
+pub fn is_delegate_ty(w: ImportWorld, ty: TType) -> bool {
+    match try_tcref_of_app_ty(w, ty) {
+        .Some(tcref) => match na_entity(w, tcref) {
+            .Some(e) => match e.il_def {
+                .Some(td) => (td.additional_flags & 16u32) != 0u32
+                .None => match e.tycon_repr {
+                    .FSharp { kind: .Delegate { .. }, .. } => true
+                    _ => false
+                }
+            }
+            .None => false
+        }
+        .None => false
+    }
+}
+
+pub fn is_unit_ty(w: ImportWorld, ty: TType) -> bool {
+    match try_tcref_of_app_ty(w, ty) {
+        .Some(tcref) => tycon_ref_eq(w, tcref, na_core_name(w, "Unit")),
+        .None => false
+    }
+}
+
+fn na_entity_is_byref_like(w: ImportWorld, e: EntityData) -> bool {
+    match e.il_def {
+        .Some(td) => il_attrs_have_flag(td.custom_attrs.clone(), WK_IL_IS_BYREFLIKE),
+        .None => attribs_have_entity_flag(w, WK_ENT_IS_BYREFLIKE, e.attribs)
+    }
+}
+
+pub fn tycon_ref_allows_null(w: ImportWorld, tcref: EntityRef) -> Option<bool> {
+    match na_entity(w, tcref) {
+        .Some(e) => match e.il_def {
+            .Some(td) => {
+                if il_attrs_have_flag(td.custom_attrs.clone(), WK_IL_ALLOW_NULL_LITERAL) {
+                    Option.Some(true)
+                } else {
+                    Option.None
+                }
+            }
+            .None => entity_try_get_bool_attribute(
+                w,
+                WK_ENT_ALLOW_NULL_LITERAL_TRUE,
+                WK_ENT_ALLOW_NULL_LITERAL_FALSE,
+                e
+            )
+        }
+        .None => Option.None
+    }
+}
+
+pub fn type_null_never(w: ImportWorld, ty: TType) -> bool {
+    let underlying = strip_ty_eqns_and_measure_eqns(w, ty.clone())
+    is_struct_ty(w, underlying.clone()) ||
+    is_byref_ty(w, underlying) ||
+    is_non_nullable_struct_typar_ty(w, ty)
+}
+
+/// Pre-nullness logic: whether a type admits `null` as a value.
+pub fn type_null_is_extra_value(w: ImportWorld, ty: TType) -> bool {
+    if is_il_reference_ty(w, ty.clone()) || is_delegate_ty(w, ty.clone()) {
+        match try_tcref_of_app_ty(w, ty.clone()) {
+            .Some(tcref) => tycon_ref_allows_null(w, tcref) != Option.Some(false)
+            .None => true
+        }
+    } else if type_null_never(w, ty.clone()) {
+        false
+    } else {
+        match try_tcref_of_app_ty(w, ty.clone()) {
+            .Some(tcref) => tycon_ref_allows_null(w, tcref) == Option.Some(true)
+            .None => get_typar_ty_if_supports_null(w, ty).is_some()
+        }
+    }
+}
+
+pub fn intrinsic_nullness_of_tycon_ref(w: ImportWorld, tcref: EntityRef) -> NullnessInfo {
+    match tycon_ref_allows_null(w, tcref) {
+        .Some(true) => .WithNull
+        _ => known_without_null(w)
+    }
+}
+
+pub fn nullness_of_ty(w: ImportWorld, ty: TType) -> NullnessInfo {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, nullness, .. } => {
+            let intrinsic = intrinsic_nullness_of_tycon_ref(w, tcref)
+            match intrinsic {
+                .WithoutNull => nullness
+                _ => combine_nullness(nullness, intrinsic)
+            }
+        }
+        .Fun { nullness, .. } => nullness
+        .Var { nullness, .. } => nullness
+        _ => known_without_null(w)
+    }
+}
+
+fn na_struct_tycon_ref(w: ImportWorld, tcref: EntityRef) -> bool {
+    na_entity_is_struct_or_enum(w, tcref)
+}
+
+fn na_tycon_is_measureable_repr(w: ImportWorld, tcref: EntityRef) -> Option<TType> {
+    match na_entity(w, tcref) {
+        .Some(e) => match e.tycon_repr {
+            .MeasureableRepr { ty } => Option.Some(ty)
+            _ => Option.None
+        }
+        .None => Option.None
+    }
+}
+
+fn na_tycon_abbrev(w: ImportWorld, tcref: EntityRef) -> Option<TType> {
+    match na_entity(w, tcref) {
+        .Some(e) => e.type_abbrev.clone()
+        .None => Option.None
+    }
+}
+
+fn na_measure_var_solutions(w: ImportWorld, m: Measure, mut out: Vec<Option<TType>>) {
+    match m {
+        .One => ()
+        .Const { .. } => ()
+        .Var { typar } => {
+            if typar.to_u64() < w.model.typars.len() {
+                out.push(w.model.typar(typar).solution.clone())
+            }
+        }
+        .Inv { arg } => na_measure_var_solutions(w, arg.get().clone(), mut out)
+        .Prod { left, right } => {
+            let _ = na_measure_var_solutions(w, left.get().clone(), mut out)
+            na_measure_var_solutions(w, right.get().clone(), mut out)
+        }
+        .RationalPower { arg, .. } => na_measure_var_solutions(w, arg.get().clone(), mut out)
+    }
+}
+
+fn na_has_with_null_anywhere(w: ImportWorld, ty: TType, outer_with_null: bool, mut out: Vec<TType>) {
+    match ty.clone() {
+        .Var { typar, nullness } => {
+            let with_null = outer_with_null || nullness is .WithNull
+            if typar.to_u64() < w.model.typars.len() {
+                match w.model.typar(typar).solution.clone() {
+                    .Some(sol) => na_has_with_null_anywhere(w, sol, with_null, mut out)
+                    .None => ()
+                }
+            }
+        }
+        .App { tcref, tinst, .. } => {
+            let args = Vec.new<TType>()
+            for t in tinst { na_has_with_null_anywhere(w, t, false, mut args) }
+            let is_struct = na_struct_tycon_ref(w, tcref.clone())
+            let repr_opt = na_tycon_is_measureable_repr(w, tcref.clone())
+            let abbrev_opt = na_tycon_abbrev(w, tcref)
+            if outer_with_null && is_struct {
+                out.push(ty.clone())
+                for a in args { out.push(a.clone()) }
+            } else if outer_with_null && repr_opt.is_some() {
+                let repr = match repr_opt { .Some(r) => r, .None => ty.clone() }
+                let inner = Vec.new<TType>()
+                na_has_with_null_anywhere(w, repr, true, mut inner)
+                if inner.len() != 0u64 { out.push(ty.clone()) }
+            } else if outer_with_null && abbrev_opt.is_some() {
+                let abbrev = match abbrev_opt { .Some(a) => a, .None => ty.clone() }
+                na_has_with_null_anywhere(w, abbrev, true, mut out)
+                for a in args { out.push(a.clone()) }
+            } else {
+                for a in args { out.push(a.clone()) }
+            }
+        }
+        .Tuple { tys, .. } => {
+            let inner = Vec.new<TType>()
+            for t in tys { na_has_with_null_anywhere(w, t, false, mut inner) }
+            if outer_with_null { out.push(ty.clone()) }
+            for i in inner { out.push(i.clone()) }
+        }
+        .Anon { tys, .. } => {
+            let inner = Vec.new<TType>()
+            for t in tys { na_has_with_null_anywhere(w, t, false, mut inner) }
+            if outer_with_null { out.push(ty.clone()) }
+            for i in inner { out.push(i.clone()) }
+        }
+        .Fun { domain, range, .. } => {
+            na_has_with_null_anywhere(w, domain.get().clone(), false, mut out)
+            na_has_with_null_anywhere(w, range.get().clone(), false, mut out)
+        }
+        .Forall { .. } | .Ucase { .. } => ()
+        .Measure { measure } => {
+            if outer_with_null {
+                out.push(ty.clone())
+                let sols = Vec.new<Option<TType>>()
+                na_measure_var_solutions(w, measure, mut sols)
+                for sol in sols {
+                    match sol {
+                        .Some(s) => na_has_with_null_anywhere(w, s, true, mut out)
+                        .None => ()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// All sub-types that illegally carry with-null under a type argument.
+pub fn get_disallowed_nullness(w: ImportWorld, ty: TType) -> Vec<TType> {
+    if !w.check_nullness { return Vec.new<TType>() }
+    let out = Vec.new<TType>()
+    na_has_with_null_anywhere(w, ty, false, mut out)
+    out
+}
+
+pub fn type_has_allow_null(w: ImportWorld, tcref: EntityRef) -> bool {
+    if na_entity_is_struct_or_enum(w, tcref.clone()) { return false }
+    match na_entity(w, tcref.clone()) {
+        .Some(e) => {
+            if na_entity_is_byref_like(w, e.clone()) { return false }
+            tycon_ref_allows_null(w, tcref) == Option.Some(true)
+        }
+        .None => false
+    }
+}
+
+/// New-nullness logic: whether a type admits `null` as a value.
+pub fn type_null_is_extra_value_new(w: ImportWorld, ty: TType) -> bool {
+    let sty = strip_typar_eqns(w, ty.clone())
+    let by_attr = match try_tcref_of_app_ty(w, sty.clone()) {
+        .Some(tcref) => type_has_allow_null(w, tcref)
+        .None => false
+    }
+    if by_attr { return true }
+    if nullness_of_ty(w, sty.clone()) is .WithNull { return true }
+    get_typar_ty_if_supports_null(w, ty).is_some()
+}
+
+pub fn is_union_type_with_null_as_true_value(w: ImportWorld, tcref: EntityRef) -> bool {
+    match na_entity(w, tcref) {
+        .Some(e) => match e.tycon_repr {
+            .FSharp { kind: .Union, cases, .. } => {
+                if !attribs_have_entity_flag(w, WK_ENT_COMPILATION_REPRESENTATION_PERMIT_NULL, e.attribs) {
+                    false
+                } else {
+                    let mut_nullary_count = 0u64
+                    let mut_nonnullary = false
+                    for c in cases {
+                        if c.fields.len() == 0u64 {
+                            mut_nullary_count += 1u64
+                        } else {
+                            mut_nonnullary = true
+                        }
+                    }
+                    cases.len() == 0u64 || (mut_nullary_count == 1u64 && mut_nonnullary)
+                }
+            }
+            _ => false
+        }
+        .None => false
+    }
+}
+
+pub fn type_null_is_true_value(w: ImportWorld, ty: TType) -> bool {
+    match try_tcref_of_app_ty(w, ty.clone()) {
+        .Some(tcref) => is_union_type_with_null_as_true_value(w, tcref),
+        .None => false
+    } || is_unit_ty(w, ty)
+}
+
+pub fn type_null_not_liked(w: ImportWorld, ty: TType) -> bool {
+    !type_null_is_extra_value(w, ty.clone()) &&
+    !type_null_is_true_value(w, ty.clone()) &&
+    !type_null_never(w, ty)
+}
+
+fn na_type_has_default_value_aux(w: ImportWorld, is_new: bool, ty: TType, depth: i64) -> bool {
+    if depth > 64i64 { return true }
+    let ty = strip_ty_eqns_and_measure_eqns(w, ty)
+    let null_ok = if is_new {
+        type_null_is_extra_value_new(w, ty.clone())
+    } else {
+        type_null_is_extra_value(w, ty.clone())
+    }
+    if null_ok { return true }
+    if is_struct_ty(w, ty.clone()) {
+        match try_tcref_of_app_ty(w, ty.clone()) {
+            .Some(tcref) => {
+                match na_entity(w, tcref.clone()) {
+                    .Some(e) => match e.tycon_repr {
+                        .FSharp { .. } => {
+                            let tinst = args_of_app_ty(w, ty);
+                            let inst = mk_tycon_inst(w, tcref.clone(), tinst);
+                            let rfields = match e.tycon_repr {
+                                .FSharp { rfields, .. } => rfields,
+                                _ => Vec.new<RecdField>()
+                            }
+                            let all_ok = true
+                            let i = 0u64
+                            while i < rfields.len() {
+                                let rf = rfields[i]
+                                let field_attrs = rf.fattribs
+                                if attribs_have_val_flag(w, WK_VAL_DEFAULT_VALUE_FALSE, field_attrs.clone()) {
+                                    // Ignore fields with DefaultValue(false)
+                                } else {
+                                    let ft = instantiate_type(w, inst.clone(), rf.ty.clone())
+                                    if !na_type_has_default_value_aux(w, is_new, ft, depth + 1i64) {
+                                        all_ok = false
+                                        break
+                                    }
+                                }
+                                i += 1u64
+                            }
+                            all_ok
+                        }
+                        _ => true
+                    }
+                    .None => true
+                }
+            }
+            .None => {
+                // Struct tuple / anon record or other struct
+                if is_struct_tuple_ty(w, ty.clone()) {
+                    match dest_tuple_ty(w, ty.clone()) {
+                        .Some((_, tys)) => {
+                            for t in tys {
+                                if !na_type_has_default_value_aux(w, is_new, t.clone(), depth + 1i64) {
+                                    return false
+                                }
+                            }
+                            return true
+                        }
+                        .None => return true
+                    }
+                }
+                match dest_struct_anon_rec_ty(w, ty.clone()) {
+                    .Some(tys) => {
+                        for t in tys {
+                            if !na_type_has_default_value_aux(w, is_new, t.clone(), depth + 1i64) {
+                                return false
+                            }
+                        }
+                        true
+                    }
+                    .None => true
+                }
+            }
+        }
+    } else {
+        // Type variables with :struct and (new : unit -> 'T)
+        match try_dest_typar_ty(w, ty.clone()) {
+            .Some(tp) => na_typar_has_constraint(w, tp, 1) && na_typar_has_constraint(w, tp, 3),
+            .None => false
+        }
+    }
+}
+
+pub fn type_has_default_value(w: ImportWorld, ty: TType) -> bool {
+    na_type_has_default_value_aux(w, false, ty, 0i64)
+}
+
+pub fn type_has_default_value_new(w: ImportWorld, ty: TType) -> bool {
+    na_type_has_default_value_aux(w, true, ty, 0i64)
+}
+
+// ---------------------------------------------------------------------------
+// TypeTestsAndPatterns subset
+// ---------------------------------------------------------------------------
+
+pub fn special_comparable_head_type(w: ImportWorld, ty: TType) -> Option<Vec<TType>> {
+    if is_tuple_ty(w, ty.clone()) {
+        match dest_tuple_ty(w, ty) {
+            .Some((_, tys)) => return Option.Some(tys),
+            .None => return Option.Some(Vec.new<TType>())
+        }
+    }
+    if is_anon_rec_ty(w, ty.clone()) {
+        match try_dest_anon_rec_ty(w, ty) {
+            .Some((_info, tys)) => return Option.Some(tys),
+            .None => return Option.Some(Vec.new<TType>())
+        }
+    }
+    match try_app_ty(w, ty) {
+        .Some((tcref, tinst)) => {
+            if is_array_ty(w, TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness: .Ambivalent }) ||
+               tycon_ref_eq(w, tcref.clone(), na_primary_name(w, "UIntPtr")) ||
+               tycon_ref_eq(w, tcref.clone(), na_primary_name(w, "IntPtr")) ||
+               tycon_ref_eq(w, tcref.clone(), na_core_name(w, "unativeint")) ||
+               tycon_ref_eq(w, tcref, na_core_name(w, "nativeint")) {
+                Option.Some(tinst)
+            } else {
+                Option.None
+            }
+        }
+        .None => Option.None
+    }
+}
+
+pub fn special_not_equatable_head_type(w: ImportWorld, ty: TType) -> bool {
+    is_fun_type(w, ty)
+}
+
+pub fn can_use_type_test_fast(w: ImportWorld, ty: TType) -> bool {
+    try_dest_typar_ty(w, ty.clone()).is_none() && !type_null_is_true_value(w, ty)
+}
+
+pub fn can_use_unbox_fast(w: ImportWorld, ty: TType) -> bool {
+    if w.check_nullness {
+        let sty = strip_ty_eqns(w, ty.clone())
+        if try_dest_typar_ty(w, sty.clone()).is_some() {
+            return nullness_of_ty(w, sty) is .WithNull
+        }
+        if is_struct_ty(w, sty.clone()) { return true }
+        if type_null_is_true_value(w, sty.clone()) { return true }
+        match nullness_of_ty(w, sty) {
+            .WithNull => true
+            _ => false
+        }
+    } else {
+        try_dest_typar_ty(w, ty.clone()).is_none() && !type_null_not_liked(w, ty)
+    }
+}
+
+pub fn is_com_interop_ty(w: ImportWorld, ty: TType) -> bool {
+    match try_tcref_of_app_ty(w, ty) {
+        .Some(tcref) => match na_entity(w, tcref) {
+            .Some(e) => entity_has_well_known_attribute(w, WK_ENT_COM_IMPORT_TRUE, e),
+            .None => false
+        }
+        .None => false
+    }
+}

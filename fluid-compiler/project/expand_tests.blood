@@ -1,0 +1,74 @@
+namespace project
+
+fn ep_props(pairs: Vec<(str, str)>) -> PropertyMap {
+    let p = PropertyMap.new()
+    let loc = SourceLocation.make("test.fsproj", 1u32, 1u32)
+    for pair in pairs {
+        p.set(pair.0.clone(), pair.1.clone(), loc.clone())
+    }
+    p
+}
+
+test "expand properties is case-insensitive, preserves whitespace and handles nesting" {
+    provide { std.sys.Host } {
+        let p = ep_props([("Name", "App"), ("OutDir", "bin\\Release/net10.0/"), ("Empty", "")])
+        assert expand_properties("$(Name)", p.clone(), "/w", "/w") == "App"
+        assert expand_properties("$(name)", p.clone(), "/w", "/w") == "App"
+        assert expand_properties("x/$(Name)/y", p.clone(), "/w", "/w") == "x/App/y"
+        assert expand_properties("[$(Missing)]", p.clone(), "/w", "/w") == "[]"
+        assert expand_properties("$(Empty)!", p.clone(), "/w", "/w") == "!"
+        assert expand_properties("a$($(Name))b", p.clone(), "/w", "/w") == "ab"
+        assert expand_properties("  x  ", p.clone(), "/w", "/w") == "  x  "
+    }
+}
+
+test "expand property functions and methods" {
+    provide { std.sys.Host } {
+        let p = ep_props([("PCase", "Upper"), ("Path", "a/b/c.fs")])
+        assert expand_properties("$(PCase.Trim())", p.clone(), "/w", "/w") == "Upper"
+        assert expand_properties("$(PCase.ToLower())", p.clone(), "/w", "/w") == "upper"
+        assert expand_properties("$(PCase.ToUpper())", p.clone(), "/w", "/w") == "UPPER"
+        assert expand_properties("$(PCase.Replace('U', 'x'))", p.clone(), "/w", "/w") == "xpper"
+        assert expand_properties("$(PCase.Contains('pp'))", p.clone(), "/w", "/w") == "True"
+        assert expand_properties("$(PCase.StartsWith('U'))", p.clone(), "/w", "/w") == "True"
+        assert expand_properties("$(PCase.Substring(1, 3))", p.clone(), "/w", "/w") == "ppe"
+        assert expand_properties("$([MSBuild]::EnsureTrailingSlash('foo'))", p.clone(), "/w", "/w") == "foo/"
+        assert expand_properties("$([MSBuild]::EnsureTrailingSlash('foo/'))", p.clone(), "/w", "/w") == "foo/"
+        assert expand_properties("$([System.IO.Path]::Combine('a','b'))", p.clone(), "/w", "/w") == "a/b"
+        assert expand_properties("$([System.IO.Path]::GetFileName('a/b/c.fs'))", p.clone(), "/w", "/w") == "c.fs"
+        assert expand_properties("$([System.IO.Path]::GetFileNameWithoutExtension('a/b/c.fs'))", p.clone(), "/w", "/w") == "c"
+        assert expand_properties("$([System.IO.Path]::GetExtension('a/b/c.fs'))", p.clone(), "/w", "/w") == ".fs"
+        assert expand_properties("$([MSBuild]::Add(2, 3))", p.clone(), "/w", "/w") == "5"
+        assert expand_properties("$([MSBuild]::Subtract(10, 4))", p.clone(), "/w", "/w") == "6"
+        assert expand_properties("$([MSBuild]::ValueOrDefault('', 'fallback'))", p.clone(), "/w", "/w") == "fallback"
+        assert expand_properties("$([MSBuild]::ValueOrDefault('given', 'fallback'))", p.clone(), "/w", "/w") == "given"
+    }
+}
+
+test "expand property functions that touch the filesystem" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/dir")?
+        std.sys.write_text("/w/dir/file.txt", "x")?
+        let p = ep_props([("P", "x")])
+        assert expand_properties("$([System.IO.File]::Exists('/w/dir/file.txt'))", p.clone(), "/w", "/w") == "True"
+        assert expand_properties("$([System.IO.File]::Exists('/w/dir/nope.txt'))", p.clone(), "/w", "/w") == "False"
+        assert expand_properties("$([MSBuild]::GetPathOfFileAbove('', 'file.txt'))", p.clone(), "/w/dir", "/w") == "/w/dir/file.txt"
+        assert expand_properties("$([MSBuild]::GetDirectoryNameOfFileAbove('/w/dir', 'file.txt'))", p.clone(), "/w", "/w") == "/w/dir/"
+        assert expand_properties("$([MSBuild]::GetDirectoryNameOfFileAbove('/w/dir', 'missing.txt'))", p.clone(), "/w", "/w") == ""
+    }
+}
+
+test "expand items and metadata" {
+    provide { std.sys.Host } {
+        let loc = SourceLocation.make("test.fsproj", 1u32, 1u32)
+        let items = Vec.new<EvalItem>()
+        items.push(EvalItem { kind: "Compile".clone(), identity: "A.fs".clone(), metadata: Vec.new<ItemMeta>(), loc: loc.clone() })
+        items.push(EvalItem { kind: "Compile".clone(), identity: "sub/B.fs".clone(), metadata: Vec.new<ItemMeta>(), loc: loc.clone() })
+        let p = ep_props([("Sep", ",")])
+        assert expand_with_items("@(Compile)", p.clone(), items.clone(), "/w", "/w", Option.None) == "A.fs;sub/B.fs"
+        assert expand_with_items("@(Compile, '$(Sep)')", p.clone(), items.clone(), "/w", "/w", Option.None) == "A.fs,sub/B.fs"
+        assert expand_with_items("@(Compile->'%(Filename)')", p.clone(), items.clone(), "/w", "/w", Option.None) == "A;B"
+        let item = items[1u64].clone()
+        assert expand_item_metadata("%(Filename)|%(Extension)|%(RelativeDir)|%(FullPath)", p.clone(), items.clone(), "/w", "/w", item) == "B|.fs|sub/|/w/sub/B.fs"
+    }
+}

@@ -1,0 +1,7 @@
+id=conformance/expressions/type-relatedexpressions/E_RigidTypeAnnotation03.fsx
+compile_exit=1
+accepted=false
+error_codes=FS0001,FS0041,FS0001,FS0041,FS0001,FS0001,FS0041,FS0001,FS0041
+error_count=9
+ran=false
+run_exit=

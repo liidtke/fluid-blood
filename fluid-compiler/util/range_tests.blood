@@ -1,0 +1,586 @@
+/// Tests for util.range (positions, ranges, file table, line directives).
+namespace util
+
+priv fn expect_not_found_index(t: FileTable, index: u32) -> bool {
+    let missing = try {
+        let _name = t.index_to_file(index)?
+        false
+    } catch {
+        std.NotFound { .. } => true,
+    }
+    missing
+}
+
+test "position clamps, encodes, decodes and compares like the reference" {
+    let p = mk_pos(2, 3)
+    assert Position.line(p) == 2
+    assert Position.column(p) == 3
+    let want: i64 = (3i64 | (2i64 << 22i64))
+    assert Position.encoding(p) == want
+    let decoded = Position.from_encoding(want)
+    assert decoded == p
+    assert Position.line(decoded) == 2
+    assert Position.column(decoded) == 3
+
+    // Negative values clamp to zero.
+    assert mk_pos(-5, -2) == mk_pos(0, 0)
+    assert Position.line(mk_pos(-5, -2)) == 0
+    assert Position.column(mk_pos(-5, -2)) == 0
+
+    // Reference packing keeps 22 column bits and 31 line bits.
+    assert Position.column(mk_pos(1, 4194303)) == 4194303
+    assert Position.column(mk_pos(1, 4194304)) == 0
+    assert mk_pos(1, 4194304) == mk_pos(1, 0)
+    assert Position.line(Position.from_encoding(want)) == 2
+
+    // pos0 is (1, 0).
+    assert pos0() == mk_pos(1, 0)
+    assert string_of_pos(p) == "(2,3)"
+    assert std.text.show(p) == "(2,3)"
+
+    // Comparisons order by line then column; pos_eq compares the encoding.
+    let a = mk_pos(1, 9)
+    let b = mk_pos(2, 0)
+    let c = mk_pos(2, 0)
+    assert pos_lt(a, b)
+    assert pos_gt(b, a)
+    assert !pos_gt(a, b)
+    assert pos_eq(b, c)
+    assert !pos_eq(a, b)
+    assert pos_geq(b, c)
+    assert pos_geq(b, a)
+    assert !pos_geq(a, b)
+    assert pos_leq(a, b)
+    assert pos_leq(b, c)
+    assert pos_order(a, b) is .Less
+    assert pos_order(b, a) is .Greater
+    assert pos_order(b, c) is .Equal
+    assert std.Ord.cmp(a, b) is .Less
+    assert std.Eq.eq(b, c)
+
+    assert Position.is_adjacent_to(mk_pos(2, 4), mk_pos(2, 5))
+    assert !Position.is_adjacent_to(mk_pos(2, 4), mk_pos(2, 4))
+    assert !Position.is_adjacent_to(mk_pos(2, 4), mk_pos(3, 5))
+}
+
+test "line and position zero-based conversions" {
+    assert line_from_z(0) == 1
+    assert line_from_z(4) == 5
+    assert line_to_z(1) == 0
+    assert line_to_z(5) == 4
+    assert line_to_z(0) == -1
+    assert line_from_z(-1) == 0
+
+    let p = Position.from_z(0, 5)
+    assert p == mk_pos(1, 5)
+    let z = Position.to_z(mk_pos(3, 7))
+    assert z.0 == 2
+    assert z.1 == 7
+    assert pos_to_z(mk_pos(3, 7)) == (2, 7)
+}
+
+test "range packs fields and preserves reference getters" {
+    let r = Range.make(1, 2, 3, 4, 5)
+    let want_c1: u64 = 1u64 | (3u64 << 20u64) | (5u64 << 42u64)
+    let want_c2: u64 = 2u64 | (2u64 << 31u64)
+    assert Range.code1(r) == want_c1.to_i64()
+    assert Range.code2(r) == want_c2.to_i64()
+
+    assert Range.start_line(r) == 2
+    assert Range.start_column(r) == 3
+    assert Range.end_line(r) == 4
+    assert Range.end_column(r) == 5
+    assert Range.file_index(r) == 1
+    assert r.start() == mk_pos(2, 3)
+    assert r.end() == mk_pos(4, 5)
+    assert string_of_pos(r.start()) == "(2,3)"
+    assert string_of_pos(r.end()) == "(4,5)"
+    assert std.text.show(r) == "(2,3--4,5)"
+
+    let s = r.start_range()
+    assert s == Range.make(1, 2, 3, 2, 3)
+    let e = r.end_range()
+    assert e == Range.make(1, 4, 5, 4, 5)
+
+    let decoded = Range.from_encoding(want_c1.to_i64(), want_c2.to_i64())
+    assert decoded == r
+    assert Range.start_line(decoded) == 2
+
+    // File index is masked to 20 bits as in the reference.
+    let masked = Range.make(0x0012_3456, 1, 0, 1, 0)
+    assert Range.file_index(masked) == 0x0002_3456
+
+    assert !r.is_synthetic()
+    assert r.noted_source_construct() is .None
+
+    // Range.zero decodes as all zeroes, distinct from range0.
+    let z = Range.zero()
+    assert Range.start_line(z) == 0
+    assert Range.start_column(z) == 0
+    assert Range.end_line(z) == 0
+    assert Range.end_column(z) == 0
+    assert Range.file_index(z) == 0
+    assert z.noted_source_construct() is .None
+}
+
+test "synthetic and noted source construct bits behave like the reference" {
+    let base = Range.make(3, 10, 2, 12, 4)
+    let synth = base.make_synthetic()
+    assert synth.is_synthetic()
+    assert !base.is_synthetic()
+    assert Range.code2(synth) == Range.code2(base) | (1i64 << 58i64)
+    assert synth == base
+    assert std.Eq.eq(synth, base)
+    assert synth.start_line() == 10
+    assert synth.end_column() == 4
+
+    // Every noted kind round-trips; setter clears the previous tag.
+    assert base.note_source_construct(.While).noted_source_construct() is .While
+    assert base.note_source_construct(.For).noted_source_construct() is .For
+    assert base.note_source_construct(.InOrTo).noted_source_construct() is .InOrTo
+    assert base.note_source_construct(.Try).noted_source_construct() is .Try
+    assert base.note_source_construct(.Binding).noted_source_construct() is .Binding
+    assert base.note_source_construct(.Finally).noted_source_construct() is .Finally
+    assert base.note_source_construct(.With).noted_source_construct() is .With
+    assert base.note_source_construct(.Combine).noted_source_construct() is .Combine
+    assert base.note_source_construct(.DelayOrQuoteOrRun).noted_source_construct() is .DelayOrQuoteOrRun
+    let cleared = base.note_source_construct(.While).note_source_construct(.None)
+    assert cleared.noted_source_construct() is .None
+
+    // Raw tag values follow the reference setter/getter mapping (not enum order).
+    let while_r = base.note_source_construct(.While)
+    assert Range.code2(while_r) == Range.code2(base) | (1i64 << 59i64)
+    let in_or_to = base.note_source_construct(.InOrTo)
+    assert Range.code2(in_or_to) == Range.code2(base) | (6i64 << 59i64)
+    let try_r = base.note_source_construct(.Try)
+    assert Range.code2(try_r) == Range.code2(base) | (3i64 << 59i64)
+
+    // Unknown debug tag values read as None.
+    let unknown_tag = Range.from_encoding(
+        Range.code1(base),
+        Range.code2(base) | (15i64 << 59i64),
+    )
+    assert unknown_tag.noted_source_construct() is .None
+
+    // Equality ignores both synthetic and noted-kind bits; hash agrees.
+    let decorated = base.make_synthetic().note_source_construct(.Combine)
+    assert decorated == base
+    assert decorated.equals(base)
+    let set = Set.new<Range>()
+    assert set.insert(base)
+    assert !set.insert(decorated)
+    assert set.len() == 1
+
+    // Synthetic survives noting and vice versa.
+    let both = base.make_synthetic().note_source_construct(.Try)
+    assert both.is_synthetic()
+    assert both.noted_source_construct() is .Try
+
+    // A different geometric range is not equal.
+    assert Range.make(3, 10, 2, 12, 5) != base
+}
+
+test "file table assigns stable indices, aliases and rejects bad lookups" {
+    let t = FileTable.new()
+    assert t.count() == 0
+    assert expect_not_found_index(t, 0)
+
+    let a = t.file_to_index(false, "relative/a.fs")
+    assert a == 0
+    assert t.count() == 1
+    assert t.index_to_file(a)? == "relative/a.fs"
+    assert t.file_to_index(false, "relative/a.fs") == a
+    assert t.file_to_index(true, "relative/a.fs") == a
+    assert t.count() == 1
+
+    // Relative paths are not normalized, matching FileSystem.NormalizePathShim.
+    let raw_rel = "./a/../b.fs"
+    let ri = t.file_to_index(true, raw_rel)
+    assert t.index_to_file(ri)? == raw_rel
+    assert t.file_to_index(false, raw_rel) == ri
+    assert t.file_to_index(true, "a/b.fs") != ri
+    assert t.count() == 3
+
+    // Rooted paths normalize; normalized and raw spellings share one index.
+    let flavor = std.path.host_flavor()
+    if std.path.is_abs_in(flavor, "/tmp/range_table/x.fs") {
+        let raw_abs = "/tmp/range_table/./d/../x.fs"
+        let canon = std.path.normalize_in(flavor, raw_abs)
+        let ai = t.file_to_index(true, raw_abs)
+        assert t.index_to_file(ai)? == canon
+        assert t.file_to_index(true, canon) == ai
+        assert t.file_to_index(false, raw_abs) == ai
+        assert t.file_to_index(true, raw_abs) == ai
+    }
+
+    // A previously recorded spelling wins before normalization is consulted.
+    let tn = FileTable.new()
+    let first = tn.file_to_index(false, "/tmp/range_table/./q.fs")
+    let again = tn.file_to_index(true, "/tmp/range_table/./q.fs")
+    assert first == again
+    assert tn.count() == 1
+    assert tn.index_to_file(first)? == "/tmp/range_table/./q.fs"
+
+    // Out-of-range lookup fails NotFound.
+    assert expect_not_found_index(tn, 99)
+    assert expect_not_found_index(tn, 0xffff_ffff)
+}
+
+test "mk_range normalizes rooted paths and records reserved helper ranges" {
+    let t = FileTable.new()
+    let p0 = mk_pos(2, 1)
+    let p1 = mk_pos(2, 9)
+    let rel = "src/./main.fs"
+    let rr = mk_range(mut t, rel, p0, p1)
+    assert rr.file_index() == 0
+    assert rr.start() == p0
+    assert rr.end() == p1
+    assert t.index_to_file(0)? == rel
+
+    let abs_raw = "/tmp/range_test/./sub/../main.fs"
+    let flavor = std.path.host_flavor()
+    let ar = mk_range(mut t, abs_raw, p0, p1)
+    if std.path.is_abs_in(flavor, abs_raw) {
+        let canon = std.path.normalize_in(flavor, abs_raw)
+        assert ar.file_index() == 1
+        assert t.index_to_file(ar.file_index())? == canon
+    } else {
+        assert ar.file_index() == 1
+        assert t.index_to_file(ar.file_index())? == abs_raw
+    }
+    assert t.count() == 2
+
+    // Explicit file index ranges do not consult the table.
+    let direct = mk_file_index_range(17, p0, p1)
+    assert direct.file_index() == 17
+    assert t.count() == 2
+
+    // mk_file_index_range masks the file index to 20 bits.
+    let masked = mk_file_index_range(0x0012_3456, p0, p1)
+    assert masked.file_index() == 0x0002_3456
+
+    let st = FileTable.new()
+    let z = range0(mut st)
+    assert z.file_index() == 0
+    assert string_of_range(st, z)? == "unknown(1,0)-(1,0)"
+    let z2 = range0(mut st)
+    assert z2 == z
+    let s = range_startup(mut st)
+    assert s.file_index() == 1
+    assert string_of_range(st, s)? == "startup(1,0)-(1,0)"
+    let ca = range_cmd_args(mut st)
+    assert ca.file_index() == 2
+    assert string_of_range(st, ca)? == "commandLineArgs(0,0)-(0,0)"
+    assert st.count() == 3
+    assert st.index_to_file(0)? == "unknown"
+    assert st.index_to_file(1)? == "startup"
+    assert st.index_to_file(2)? == "commandLineArgs"
+    assert UNKNOWN_FILE_NAME == "unknown"
+    assert STARTUP_FILE_NAME == "startup"
+    assert COMMAND_LINE_ARGS_FILE_NAME == "commandLineArgs"
+
+    let rn = range_n(mut st, "generated.fs", 7)
+    assert rn.start_line() == 7
+    assert rn.end_line() == 7
+    assert rn.start_column() == 0
+    assert string_of_range(st, rn)? == "generated.fs(7,0)-(7,0)"
+}
+
+test "withStartEnd, withStart, withEnd, shifts and trim match reference" {
+    let base = Range.make(4, 5, 6, 50, 10)
+    let ns = mk_pos(2, 4)
+    let ne = mk_pos(7, 23)
+
+    let r1 = with_start_end(ns, ne, base)
+    assert r1.file_index() == 4
+    assert r1.start() == ns
+    assert r1.end() == ne
+    assert !r1.is_synthetic()
+    assert r1.noted_source_construct() is .None
+
+    let r2 = with_start(ns, base)
+    assert r2.start() == ns
+    assert r2.end() == base.end()
+    let r3 = with_end(ne, base)
+    assert r3.start() == base.start()
+    assert r3.end() == ne
+
+    // with_* clear synthetic/noted bits because they construct a fresh range.
+    let decorated = base.make_synthetic().note_source_construct(.With)
+    let fresh = with_start(ns, decorated)
+    assert !fresh.is_synthetic()
+    assert fresh.noted_source_construct() is .None
+
+    let shifted_start = shift_start(10, 20, base)
+    assert shifted_start.start_line() == 15
+    assert shifted_start.start_column() == 26
+    assert shifted_start.end() == base.end()
+    let shifted_end = shift_end(-3, 4, base)
+    assert shifted_end.start() == base.start()
+    assert shifted_end.end_line() == 47
+    assert shifted_end.end_column() == 14
+
+    // Shifting clamps negative coordinates to zero via mk_pos.
+    let clamp_start = shift_start(-100, -100, base)
+    assert clamp_start.start() == mk_pos(0, 0)
+    assert clamp_start.end() == base.end()
+    let edge = Range.make(4, 0, 0, 0, 5)
+    let clamp_end = shift_end(0, -100, edge)
+    assert clamp_end.start() == mk_pos(0, 0)
+    assert clamp_end.end() == mk_pos(0, 0)
+    let clamp_end_col = shift_start(0, -100, edge)
+    assert clamp_end_col.start() == mk_pos(0, 0)
+    assert clamp_end_col.end() == mk_pos(0, 5)
+
+    let multi = Range.make(4, 1, 2, 3, 4).make_synthetic().note_source_construct(.Combine)
+    let trimmed = trim_range_to_line(multi)
+    assert trimmed.file_index() == 4
+    assert trimmed.start_line() == 1
+    assert trimmed.start_column() == 2
+    assert trimmed.end_line() == 2
+    assert trimmed.end_column() == 0
+    assert !trimmed.is_synthetic()
+    assert trimmed.noted_source_construct() is .None
+
+    // Already on one line: returned unchanged, preserving bits.
+    let same_line = Range.make(4, 1, 2, 1, 8).make_synthetic().note_source_construct(.For)
+    let same_trimmed = trim_range_to_line(same_line)
+    assert same_trimmed == same_line
+    assert same_trimmed.is_synthetic()
+    assert same_trimmed.noted_source_construct() is .For
+}
+
+test "containment, adjacency and union ordering follow the reference" {
+    let a = Range.make(0, 1, 0, 3, 5)
+    let inner = Range.make(0, 2, 0, 2, 4)
+    let edge_start = Range.make(0, 1, 0, 1, 0)
+    let edge_end = Range.make(0, 3, 5, 3, 5)
+    let bigger = Range.make(0, 0, 0, 4, 0)
+    let other_file = Range.make(1, 1, 0, 3, 5)
+
+    assert range_contains_range(a, inner)
+    assert range_contains_range(a, edge_start)
+    assert range_contains_range(a, edge_end)
+    assert !range_contains_range(a, bigger)
+    assert !range_contains_range(a, other_file)
+    assert !range_contains_range(inner, a)
+
+    assert range_contains_pos(a, mk_pos(1, 0))
+    assert range_contains_pos(a, mk_pos(3, 5))
+    assert range_contains_pos(a, mk_pos(2, 2))
+    assert !range_contains_pos(a, mk_pos(0, 9))
+    assert !range_contains_pos(a, mk_pos(3, 6))
+    assert !range_contains_pos(a, mk_pos(4, 0))
+
+    assert range_before_pos(a, mk_pos(3, 5))
+    assert range_before_pos(a, mk_pos(3, 6))
+    assert range_before_pos(a, mk_pos(4, 0))
+    assert !range_before_pos(a, mk_pos(3, 4))
+    assert !range_before_pos(a, mk_pos(1, 0))
+
+    let first = Range.make(0, 1, 0, 1, 5)
+    let second = Range.make(0, 1, 5, 2, 0)
+    assert first.is_adjacent_to(second)
+    assert !first.is_adjacent_to(first)
+    let gap = Range.make(0, 1, 6, 2, 0)
+    assert !first.is_adjacent_to(gap)
+    assert !first.is_adjacent_to(Range.make(1, 1, 5, 2, 0))
+
+    // Earliest start, latest end.
+    let u1 = Range.make(0, 2, 4, 5, 1)
+    let u2 = Range.make(0, 1, 9, 4, 2)
+    let u = union_ranges(u1, u2)
+    assert u.start() == mk_pos(1, 9)
+    assert u.end() == mk_pos(5, 1)
+    let ur = union_ranges(u2, u1)
+    assert ur.start() == mk_pos(1, 9)
+    assert ur.end() == mk_pos(5, 1)
+
+    // Equal starts prefer m1; equal ends prefer m2 (geometry is identical either way).
+    let e1 = Range.make(0, 2, 4, 3, 0)
+    let e2 = Range.make(0, 2, 4, 5, 1)
+    let ue = union_ranges(e1, e2)
+    assert ue.start() == mk_pos(2, 4)
+    assert ue.end() == mk_pos(5, 1)
+
+    // Different files return m2 unchanged, including its attributes.
+    let f0 = Range.make(0, 1, 0, 9, 9).note_source_construct(.While)
+    let f1 = Range.make(1, 2, 0, 2, 1).make_synthetic().note_source_construct(.For)
+    let uf = union_ranges(f0, f1)
+    assert uf.file_index() == 1
+    assert uf.start() == mk_pos(2, 0)
+    assert uf.is_synthetic()
+    assert uf.noted_source_construct() is .For
+
+    // Identical raw code returns m1, preserving noted kind.
+    let noted = Range.make(0, 1, 0, 2, 0).note_source_construct(.Binding)
+    let same = union_ranges(noted, noted)
+    assert same.noted_source_construct() is .Binding
+    assert same.is_synthetic() == false
+
+    // Synthetic ORs across non-identical ranges; noted bits are not carried.
+    let plain = Range.make(0, 1, 0, 2, 0)
+    let syn = Range.make(0, 1, 0, 3, 0).make_synthetic().note_source_construct(.DelayOrQuoteOrRun)
+    let us = union_ranges(plain, syn)
+    assert us.is_synthetic()
+    assert us.end_line() == 3
+    assert us.noted_source_construct() is .None
+    let us2 = union_ranges(syn, plain)
+    assert us2.is_synthetic()
+    assert us2.end_line() == 3
+    assert us2.noted_source_construct() is .None
+}
+
+test "range ordering, string formats, zero-based conversion and file names" {
+    let t = FileTable.new()
+    let a = mk_range(mut t, "a.fs", mk_pos(1, 0), mk_pos(1, 2))
+    let a2 = mk_range(mut t, "a.fs", mk_pos(2, 0), mk_pos(2, 1))
+    let b = mk_range(mut t, "b.fs", mk_pos(1, 0), mk_pos(1, 1))
+    let a_end_bigger = mk_range(mut t, "a.fs", mk_pos(1, 0), mk_pos(1, 3))
+    let a_same_start_earlier_end = mk_range(mut t, "a.fs", mk_pos(1, 0), mk_pos(1, 1))
+
+    assert range_order(t, a, a2)? is .Less
+    assert range_order(t, a2, a)? is .Greater
+    assert range_order(t, a, b)? is .Less
+    assert range_order(t, b, a)? is .Greater
+    assert range_order(t, a, a)? is .Equal
+    // Same start: ends decide.
+    assert range_order(t, a, a_end_bigger)? is .Less
+    // Different starts decide before the end: a2 starts later than the earlier-start range.
+    assert range_order(t, a2, a_same_start_earlier_end)? is .Greater
+    assert range_order(t, a_same_start_earlier_end, a2)? is .Less
+
+    // Compare by UTF-16 ordinal file name: U+10000 (D800 DC00) sorts before U+E000.
+    let t2 = FileTable.new()
+    let nonbmp = mk_range(mut t2, "\u{10000}.fs", mk_pos(1, 0), mk_pos(1, 0))
+    let bmp = mk_range(mut t2, "\u{E000}.fs", mk_pos(1, 0), mk_pos(1, 0))
+    assert range_order(t2, nonbmp, bmp)? is .Less
+    assert range_order(t2, bmp, nonbmp)? is .Greater
+
+    assert range_short_file_name(t, a)? == "a.fs"
+
+    let sample = mk_range(mut t, "Sample.fs", mk_pos(2, 4), mk_pos(2, 5))
+    assert string_of_range(t, sample)? == "Sample.fs(2,4)-(2,5)"
+    assert range_file_name(t, sample)? == "Sample.fs"
+
+    let z = range_to_z(sample)
+    assert z.0.0 == 1
+    assert z.0.1 == 4
+    assert z.1.0 == 1
+    assert z.1.1 == 5
+    assert to_z(sample) == z
+    let fz: (str, ((i32, i32), (i32, i32))) = to_file_z(t, sample)?
+    assert fz.0 == "Sample.fs"
+    assert fz.1.0.0 == 1
+    assert fz.1.0.1 == 4
+    assert fz.1.1.0 == 1
+    assert fz.1.1.1 == 5
+
+    // Zero range navigates through table.
+    let t3 = FileTable.new()
+    let f = t3.file_to_index(false, "zero.fs")
+    let zr = Range.zero()
+    assert zr.file_index() == f
+    assert string_of_range(t3, zr)? == "zero.fs(0,0)-(0,0)"
+
+    // Invalid file index fails NotFound, not a trap.
+    let bad = mk_file_index_range(1234, mk_pos(1, 0), mk_pos(1, 1))
+    let bad_failed = try {
+        let _s = string_of_range(t, bad)?
+        false
+    } catch {
+        std.NotFound { .. } => true,
+    }
+    assert bad_failed
+    let bad_order = try {
+        let _o = range_order(t, bad, sample)?
+        false
+    } catch {
+        std.NotFound { .. } => true,
+    }
+    assert bad_order
+}
+
+test "line directives remap lines and preserve synthetic/noted bits" {
+    let t = FileTable.new()
+    let gen_idx = t.file_to_index(false, "generated.fs")
+    let src_idx = t.file_to_index(false, "source.fs")
+    let r = Range.make(gen_idx, 10, 2, 11, 3)
+
+    let lds = LineDirectives.new()
+    let ds = Vec.with_capacity<LineDirective>(1)
+    ds.push(LineDirective { line: 5, file_index: src_idx, target_line: 100 })
+    lds.add(gen_idx, ds)
+
+    let applied = apply_line_directives(lds, r)
+    assert applied.file_index() == src_idx
+    assert applied.start_line() == 104
+    assert applied.start_column() == 2
+    assert applied.end_line() == 105
+    assert applied.end_column() == 3
+    assert string_of_range_with_directives(t, lds, r)? == "source.fs(104,2)-(105,3)"
+
+    // On the directive line or before, the range is unchanged.
+    let on_directive = Range.make(gen_idx, 5, 0, 5, 4)
+    assert apply_line_directives(lds, on_directive) == on_directive
+    assert apply_line_directives(lds, on_directive).is_synthetic() == false
+    let before = Range.make(gen_idx, 4, 0, 4, 4).make_synthetic().note_source_construct(.Try)
+    let before_applied = apply_line_directives(lds, before)
+    assert before_applied == before
+    assert before_applied.is_synthetic()
+    assert before_applied.noted_source_construct() is .Try
+
+    // First line after the directive maps exactly to target_line.
+    let next_line = Range.make(gen_idx, 6, 0, 6, 1)
+    let next_applied = apply_line_directives(lds, next_line)
+    assert next_applied.file_index() == src_idx
+    assert next_applied.start_line() == 100
+    assert next_applied.end_line() == 100
+
+    // Multiple directives: find the last one whose line is before the range start.
+    let lds2 = LineDirectives.new()
+    let ds2 = Vec.with_capacity<LineDirective>(2)
+    ds2.push(LineDirective { line: 2, file_index: src_idx, target_line: 10 })
+    ds2.push(LineDirective { line: 8, file_index: gen_idx, target_line: 50 })
+    lds2.add(gen_idx, ds2)
+    let after_first = Range.make(gen_idx, 5, 1, 5, 4)
+    let af = apply_line_directives(lds2, after_first)
+    assert af.file_index() == src_idx
+    assert af.start_line() == 12
+    assert af.end_line() == 12
+    let after_second = Range.make(gen_idx, 9, 1, 9, 4)
+    let asecond = apply_line_directives(lds2, after_second)
+    assert asecond.file_index() == gen_idx
+    assert asecond.start_line() == 50
+    assert asecond.end_line() == 50
+
+    // Adding again for a file replaces its previous directive list.
+    let ds3 = Vec.with_capacity<LineDirective>(1)
+    ds3.push(LineDirective { line: 5, file_index: src_idx, target_line: 200 })
+    lds.add(gen_idx, ds3)
+    let replaced = lds.apply(r)
+    assert replaced.file_index() == src_idx
+    assert replaced.start_line() == 204
+    assert replaced.end_line() == 205
+
+    // Synthetic and noted construct survive the remap.
+    let deco = r.make_synthetic().note_source_construct(.Combine)
+    let remapped = apply_line_directives(lds, deco)
+    assert remapped.file_index() == src_idx
+    assert remapped.start_line() == 204
+    assert remapped.is_synthetic()
+    assert remapped.noted_source_construct() is .Combine
+
+    // Files without directives are returned unchanged.
+    let unrelated = Range.make(src_idx, 1, 0, 1, 1)
+    assert apply_line_directives(lds, unrelated) == unrelated
+    assert apply_line_directives(lds, unrelated).is_synthetic() == false
+
+    // An empty directive list leaves the range unchanged.
+    let lds_empty = LineDirectives.new()
+    let empty = Vec.new<LineDirective>()
+    lds_empty.add(gen_idx, empty)
+    let untouched = apply_line_directives(lds_empty, r)
+    assert untouched == r
+    assert untouched.is_synthetic() == false
+}

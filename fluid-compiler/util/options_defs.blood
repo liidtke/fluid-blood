@@ -1,0 +1,241 @@
+/// Option definition table extracted from the reference `Driver/CompilerOptions.fs`.
+namespace util
+@derive(Copy, Eq)
+pub enum OptionSpecKind {
+    Unit
+    Switch
+    Set
+    Clear
+    String
+    Int
+    Float
+    IntList
+    IntListSwitch
+    StringList
+    StringListSwitch
+    Rest
+    ConsoleOnly
+    General
+}
+@derive(Copy, Eq)
+pub enum OptionAction {
+    Ignore
+    Help
+    LangVersions
+    Version
+    Nologo
+    Out
+    Target
+    TargetLibrary
+    DebugSwitch
+    DebugType
+    Optimize
+    Tailcalls
+    Deterministic
+    Define
+    Reference
+    Lib
+    NoFramework
+    SimpleResolution
+    TargetProfile
+    Flaterrors
+    FullPaths
+    HighEntropy
+    NoCopyFSharpCore
+    RefOut
+    RefOnly
+    Doc
+    SigModule
+    SigPrint
+    AllSigs
+    WarnLevel
+    WarnAsErrorSwitch
+    WarnAsErrorList
+    NoWarn
+    WarnOn
+    LangVersion
+    Checked
+    Platform
+    CodePage
+    PrefUiLang
+    Utf8Output
+    SubSystemVersion
+    ChecksumAlgorithm
+    MaxErrors
+    TestOption
+}
+@derive(Eq)
+pub struct OptionDef {
+    pub name: str
+    pub tag: str
+    pub kind: OptionSpecKind
+    pub action: OptionAction
+}
+pub fn option_defs() -> Vec<OptionDef> {
+    let v = Vec.with_capacity<OptionDef>(164)
+    v.push(OptionDef { name: "help", tag: "", kind: .ConsoleOnly, action: .Help })
+    v.push(OptionDef { name: "nologo", tag: "", kind: .Unit, action: .Nologo })
+    v.push(OptionDef { name: "version", tag: "", kind: .ConsoleOnly, action: .Version })
+    v.push(OptionDef { name: "?", tag: "", kind: .ConsoleOnly, action: .Help })
+    v.push(OptionDef { name: "@<file>", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "I", tag: "<dir;...>", kind: .StringList, action: .Lib })
+    v.push(OptionDef { name: "LCID", tag: "<n>", kind: .Int, action: .Ignore })
+    v.push(OptionDef { name: "O", tag: "", kind: .Switch, action: .Optimize })
+    v.push(OptionDef { name: "Ooff", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "a", tag: "<string>", kind: .Unit, action: .TargetLibrary })
+    v.push(OptionDef { name: "abortonerror", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "allsigs", tag: "", kind: .Unit, action: .AllSigs })
+    v.push(OptionDef { name: "always-inline", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "alwayscallvirt", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "ast", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "baseaddress", tag: "<address>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "bufferwidth", tag: "", kind: .Int, action: .Ignore })
+    v.push(OptionDef { name: "checked", tag: "", kind: .Switch, action: .Checked })
+    v.push(OptionDef { name: "checknulls", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "checksumalgorithm", tag: "{SHA1|SHA256}", kind: .String, action: .ChecksumAlgorithm })
+    v.push(OptionDef { name: "clearResultsCache", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "cliroot", tag: "<string>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "codepage", tag: "<n>", kind: .Int, action: .CodePage })
+    v.push(OptionDef { name: "compilertool", tag: "<file>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "compiling-fslib", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "compiling-fslib-20", tag: "", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "compiling-fslib-40", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "compiling-fslib-nobigint", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "compressmetadata", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "consolecolors", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "cross-optimize", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "crossoptimize", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "d", tag: "<string>", kind: .String, action: .Define })
+    v.push(OptionDef { name: "debug", tag: "", kind: .Switch, action: .DebugSwitch })
+    v.push(OptionDef { name: "debug", tag: "{full|pdbonly|portable|embedded}", kind: .String, action: .DebugType })
+    v.push(OptionDef { name: "debug-file", tag: "", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "debug-parse", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "define", tag: "<string>", kind: .String, action: .Define })
+    v.push(OptionDef { name: "delaysign", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "deterministic", tag: "", kind: .Switch, action: .Deterministic })
+    v.push(OptionDef { name: "detuple", tag: "", kind: .Int, action: .Ignore })
+    v.push(OptionDef { name: "disableLanguageFeature", tag: "<string>", kind: .StringList, action: .Ignore })
+    v.push(OptionDef { name: "doc", tag: "<file>", kind: .String, action: .Doc })
+    v.push(OptionDef { name: "dumpAllCommandLineOptions", tag: "", kind: .ConsoleOnly, action: .Ignore })
+    v.push(OptionDef { name: "embed", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "embed", tag: "<file;...>", kind: .StringList, action: .Ignore })
+    v.push(OptionDef { name: "exename", tag: "", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "extraoptimizationloops", tag: "", kind: .Int, action: .Ignore })
+    v.push(OptionDef { name: "finalSimplify", tag: "<n>", kind: .Int, action: .Ignore })
+    v.push(OptionDef { name: "flaterrors", tag: "", kind: .Unit, action: .Flaterrors })
+    v.push(OptionDef { name: "full-help", tag: "", kind: .ConsoleOnly, action: .Help })
+    v.push(OptionDef { name: "fullpaths", tag: "", kind: .Unit, action: .FullPaths })
+    v.push(OptionDef { name: "g", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "gccerrors", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "generate-filter-blocks", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "gnu-style-errors", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "highentropyva", tag: "", kind: .Switch, action: .HighEntropy })
+    v.push(OptionDef { name: "i", tag: "<string>", kind: .Unit, action: .SigPrint })
+    v.push(OptionDef { name: "ignorelinedirectives", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "implicitresolution", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "inlinethreshold", tag: "<n>", kind: .Int, action: .Ignore })
+    v.push(OptionDef { name: "jit", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "jit-optimize", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "jit-tracking", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "keycontainer", tag: "<string>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "keyfile", tag: "<file>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "langversion", tag: "{version|latest|preview}", kind: .String, action: .LangVersion })
+    v.push(OptionDef { name: "langversion:?", tag: "", kind: .ConsoleOnly, action: .LangVersions })
+    v.push(OptionDef { name: "lib", tag: "<dir;...>", kind: .StringList, action: .Lib })
+    v.push(OptionDef { name: "linkresource", tag: "<resinfo>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "local-optimize", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "localoptimize", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "max-errors", tag: "<n>", kind: .Int, action: .MaxErrors })
+    v.push(OptionDef { name: "maxerrors", tag: "<n>", kind: .Int, action: .MaxErrors })
+    v.push(OptionDef { name: "metadataversion", tag: "<string>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "msbuildresolution", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "no-cross-optimize", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "no-debug-file", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "no-jit-optimize", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "no-jit-tracking", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "no-local-optimize", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "no-string-interning", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "noconditionalerasure", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "nocopyfsharpcore", tag: "", kind: .Unit, action: .NoCopyFSharpCore })
+    v.push(OptionDef { name: "nodebugdata", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "noframework", tag: "", kind: .Unit, action: .NoFramework })
+    v.push(OptionDef { name: "nointerfacedata", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "nooptimizationdata", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "nowarn", tag: "<warn;...>", kind: .StringList, action: .NoWarn })
+    v.push(OptionDef { name: "nowin32manifest", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "o", tag: "<string>", kind: .String, action: .Out })
+    v.push(OptionDef { name: "optimize", tag: "", kind: .Switch, action: .Optimize })
+    v.push(OptionDef { name: "out", tag: "<file>", kind: .String, action: .Out })
+    v.push(OptionDef { name: "parallelcompilation", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "parallelreferenceresolution", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "parseonly", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "pathmap", tag: "<path=sourcePath;...>", kind: .StringList, action: .Ignore })
+    v.push(OptionDef { name: "pause", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "pdb", tag: "<string>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "platform", tag: "<string>", kind: .String, action: .Platform })
+    v.push(OptionDef { name: "preferreduilang", tag: "<string>", kind: .String, action: .PrefUiLang })
+    v.push(OptionDef { name: "progress", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "publicsign", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "quotations-debug", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "r", tag: "<file>", kind: .String, action: .Reference })
+    v.push(OptionDef { name: "realsig", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "reference", tag: "<file>", kind: .String, action: .Reference })
+    v.push(OptionDef { name: "reflectionfree", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "refonly", tag: "", kind: .Switch, action: .RefOnly })
+    v.push(OptionDef { name: "refout", tag: "<file>", kind: .String, action: .RefOut })
+    v.push(OptionDef { name: "resolutionassemblyfoldersconditions", tag: "<string>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "resolutionassemblyfoldersuffix", tag: "<string>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "resolutionframeworkregistrybase", tag: "<string>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "resolutions", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "resource", tag: "<resinfo>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "richerrors", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "showextensionresolution", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "sig", tag: "<file>", kind: .String, action: .SigModule })
+    v.push(OptionDef { name: "simpleresolution", tag: "", kind: .Unit, action: .SimpleResolution })
+    v.push(OptionDef { name: "simulateException", tag: "", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "sourcelink", tag: "<file>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "splitting", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "sqmsessionguid", tag: "", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "stackReserveSize", tag: "", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "standalone", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "staticlink", tag: "<file>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "statistics", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "subsystemversion", tag: "<string>", kind: .String, action: .SubSystemVersion })
+    v.push(OptionDef { name: "tailcalls", tag: "", kind: .Switch, action: .Tailcalls })
+    v.push(OptionDef { name: "target", tag: "exe", kind: .String, action: .Target })
+    v.push(OptionDef { name: "target", tag: "library", kind: .String, action: .Target })
+    v.push(OptionDef { name: "target", tag: "module", kind: .String, action: .Target })
+    v.push(OptionDef { name: "target", tag: "winexe", kind: .String, action: .Target })
+    v.push(OptionDef { name: "targetprofile", tag: "<string>", kind: .String, action: .TargetProfile })
+    v.push(OptionDef { name: "test", tag: "<string>", kind: .String, action: .TestOption })
+    v.push(OptionDef { name: "testInteractionParser", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "testparsererrorrecovery", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "times", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "times", tag: "<file>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "tlr", tag: "<n>", kind: .Int, action: .Ignore })
+    v.push(OptionDef { name: "tokenize", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "tokenize-debug", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "tokenize-unfiltered", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "typecheck-only", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "typecheckonly", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "typedtree", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "typedtreefile", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "typedtreeranges", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "typedtreestamps", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "typedtreetypes", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "typedtreevalreprinfo", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "usesdkrefs", tag: "", kind: .Switch, action: .Ignore })
+    v.push(OptionDef { name: "utf8output", tag: "", kind: .Unit, action: .Utf8Output })
+    v.push(OptionDef { name: "validate-type-providers", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "version", tag: "<string>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "versionfile", tag: "<string>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "vserrors", tag: "", kind: .Unit, action: .Ignore })
+    v.push(OptionDef { name: "warn", tag: "<n>", kind: .Int, action: .WarnLevel })
+    v.push(OptionDef { name: "warnaserror", tag: "", kind: .Switch, action: .WarnAsErrorSwitch })
+    v.push(OptionDef { name: "warnaserror", tag: "<warn;...>", kind: .StringListSwitch, action: .WarnAsErrorList })
+    v.push(OptionDef { name: "warnon", tag: "<warn;...>", kind: .StringList, action: .WarnOn })
+    v.push(OptionDef { name: "win32icon", tag: "<file>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "win32manifest", tag: "<file>", kind: .String, action: .Ignore })
+    v.push(OptionDef { name: "win32res", tag: "<file>", kind: .String, action: .Ignore })
+    v
+}

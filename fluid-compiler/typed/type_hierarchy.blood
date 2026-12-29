@@ -1,0 +1,455 @@
+/// Type hierarchy metadata over the imported typed-tree world. Port slice of
+/// `Checking/TypeHierarchy.fs` (`GetSuperTypeOfType` and supporting helpers).
+namespace typed.tt
+
+fn th_core_assembly_name(w: ImportWorld) -> str {
+    match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+}
+
+fn th_primary_assembly_name(w: ImportWorld) -> str {
+    match w.primary_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => {
+            let i = 0u64
+            while i < w.assemblies.len() {
+                if !w.assemblies[i].is_fsharp {
+                    return w.assemblies[i].name.clone()
+                }
+                i += 1u64
+            }
+            "System.Runtime".clone()
+        }
+    }
+}
+
+fn th_core_name(w: ImportWorld, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: th_core_assembly_name(w), path } }
+}
+
+fn th_sys_name(w: ImportWorld, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(2u64)
+    path.push("System".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: th_primary_assembly_name(w), path } }
+}
+
+fn th_sys_non_generic_ty(w: ImportWorld, name: str) -> TType {
+    TType.App {
+        tcref: th_sys_name(w, name)
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+}
+
+fn th_obj_ty_no_null(w: ImportWorld) -> TType {
+    TType.App {
+        tcref: th_core_name(w, "obj")
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+}
+
+fn th_ty_nullness(w: ImportWorld, ty: TType) -> NullnessInfo {
+    match strip_ty_eqns(w, ty) {
+        .App { nullness, .. } => nullness
+        .Fun { nullness, .. } => nullness
+        .Var { nullness, .. } => nullness
+        _ => known_without_null(w)
+    }
+}
+
+fn th_entity_scope(tcref: EntityRef, ed: EntityData) -> il.ILScopeRef {
+    match ed.cpath.clone() {
+        .Some(cp) => cp.scope.clone()
+        .None => match tcref {
+            .NonLocal { nlr } => {
+                let aref = il.ILAssemblyRef {
+                    name: nlr.assembly.clone()
+                    hash: Option.None
+                    public_key: Option.None
+                    retargetable: false
+                    version: Option.None
+                    locale: Option.None
+                }
+                il.ILScopeRef.Assembly { assembly_ref: aref }
+            }
+            .Local { .. } => il.ILScopeRef.PrimaryAssembly
+        }
+    }
+}
+
+fn th_import_il_super(
+    w: ImportWorld,
+    tcref: EntityRef,
+    ed: EntityData,
+    tinst: Vec<TType>,
+    il_super: il.ILType,
+) -> Option<TType> fails { ImportError } {
+    let scope = th_entity_scope(tcref.clone(), ed.clone())
+    let scoped = rescope_il_type(scope, il_super)
+    let attrs = match ed.il_def {
+        .Some(td) => td.custom_attrs.clone()
+        .None => Vec.new<il.ILAttribute>()
+    }
+    let flags = try {
+        get_nullable_flags_or_context(attrs.clone(), attrs)?
+    } catch {
+        std.Malformed { .. } => {
+            let v = Vec.with_capacity<u8>(1u64)
+            v.push(0u8)
+            v
+        }
+    }
+    let pair = import_il_type_with_nullness(w, tinst, NullableFlags.with_data(flags), scoped)?
+    let (super_ty, _) = pair
+    Option.Some(super_ty)
+}
+
+fn th_is_byref_ref(w: ImportWorld, tcref: EntityRef) -> bool {
+    tycon_ref_eq(w, tcref.clone(), th_core_name(w, "byref`1")) ||
+    tycon_ref_eq(w, tcref, th_core_name(w, "byref`2"))
+}
+
+/// Returns the base type of `ty`, accounting for instantiations and nullness.
+pub fn get_super_type_of_type(w: ImportWorld, ty: TType) -> Option<TType> fails { ImportError } {
+    let ty_stripped = strip_ty_eqns_and_measure_eqns(w, ty.clone())
+    let res: Option<TType> = match ty_stripped.clone() {
+        .App { tcref, tinst, .. } => {
+            match resolve_entity_ref_id(w, tcref.clone(), 0i64) {
+                .Some(id) => {
+                    let ed = w.model.entity(id)
+                    match ed.il_def.clone() {
+                        .Some(tdef) => match tdef.extends.clone() {
+                            .Some(il_super) => th_import_il_super(w, tcref.clone(), ed.clone(), tinst.clone(), il_super)?
+                            .None => Option.None
+                        },
+                        .None => {
+                            match ed.tycon_repr.clone() {
+                                .FSharp { kind, .. } => match kind {
+                                    .Record | .Union => {
+                                        if (ed.flags & 32u64) != 0u64 {
+                                            Option.Some(th_sys_non_generic_ty(w, "ValueType"))
+                                        } else {
+                                            Option.Some(th_obj_ty_no_null(w))
+                                        }
+                                    }
+                                    .Class | .Interface | .Delegate { .. } => {
+                                        match ed.tcaug.super.clone() {
+                                            .Some(sup) => {
+                                                let inst = mk_typar_inst(ed.typars.clone(), tinst.clone())
+                                                Option.Some(instantiate_type(w, inst, sup))
+                                            }
+                                            .None => Option.Some(th_obj_ty_no_null(w))
+                                        }
+                                    }
+                                    .Struct => Option.Some(th_sys_non_generic_ty(w, "ValueType"))
+                                    .Enum => Option.Some(th_sys_non_generic_ty(w, "Enum"))
+                                }
+                                _ => {
+                                    if is_array_ty(w, ty_stripped.clone()) {
+                                        Option.Some(th_sys_non_generic_ty(w, "Array"))
+                                    } else if th_is_byref_ref(w, tcref.clone()) {
+                                        Option.Some(th_obj_ty_no_null(w))
+                                    } else {
+                                        match ed.exn_info.clone() {
+                                            .TExnNone => Option.None
+                                            .TExnAbbrevRepr { entity } => {
+                                                // Follow exception abbreviations through the type chain.
+                                                let ety = TType.App {
+                                                    tcref: entity
+                                                    tinst: tinst.clone()
+                                                    nullness: known_without_null(w)
+                                                }
+                                                match get_super_type_of_type(w, ety)? {
+                                                    .Some(s) => Option.Some(s)
+                                                    .None => Option.Some(th_obj_ty_no_null(w))
+                                                }
+                                            }
+                                            _ => match ed.tcaug.super.clone() {
+                                                .Some(sup) => {
+                                                    let inst = mk_typar_inst(ed.typars.clone(), tinst.clone())
+                                                    Option.Some(instantiate_type(w, inst, sup))
+                                                }
+                                                .None => Option.Some(th_obj_ty_no_null(w))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .None => Option.None
+            }
+        }
+        .Tuple { is_struct, .. } => {
+            if is_struct {
+                Option.Some(th_sys_non_generic_ty(w, "ValueType"))
+            } else {
+                Option.Some(th_obj_ty_no_null(w))
+            }
+        }
+        .Anon { anon_info, .. } => {
+            let info = w.model.anon(anon_info)
+            if info.is_struct {
+                Option.Some(th_sys_non_generic_ty(w, "ValueType"))
+            } else {
+                Option.Some(th_obj_ty_no_null(w))
+            }
+        }
+        .Ucase { .. } => Option.Some(th_obj_ty_no_null(w)),
+        .Fun { .. } => Option.Some(th_obj_ty_no_null(w)),
+        .Forall { .. } | .Var { .. } | .Measure { .. } => Option.None
+    }
+    match res {
+        .None => Option.None
+        .Some(super_ty) => {
+            let nullness = th_ty_nullness(w, ty)
+            Option.Some(add_nullness_to_ty(w, super_ty, nullness))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Immediate interfaces and interface hierarchy queries
+// ---------------------------------------------------------------------------
+
+pub enum SkipUnrefInterfaces {
+    Yes
+    No
+}
+
+fn th_import_il_interface(
+    w: ImportWorld,
+    scope: il.ILScopeRef,
+    tinst: Vec<TType>,
+    ii: il.InterfaceImpl,
+    skip_unref: SkipUnrefInterfaces,
+) -> Option<TType> fails { ImportError } {
+    let scoped = rescope_il_type(scope, ii.ty.clone())
+    match skip_unref {
+        .Yes => if !can_import_il_type(w, scoped.clone()) { return Option.None }
+        .No => ()
+    }
+    let attrs = ii.custom_attrs.clone()
+    let flags = try {
+        get_nullable_flags_or_context(attrs.clone(), attrs)?
+    } catch {
+        std.Malformed { .. } => {
+            let v = Vec.with_capacity<u8>(1u64)
+            v.push(0u8)
+            v
+        }
+    }
+    let pair = import_il_type_with_nullness(w, tinst, NullableFlags.with_data(flags), scoped)?
+    let (ty, _) = pair
+    Option.Some(ty)
+}
+
+fn th_immediate_interfaces_of_app(
+    w: ImportWorld,
+    skip_unref: SkipUnrefInterfaces,
+    tcref: EntityRef,
+    tinst: Vec<TType>,
+) -> Vec<TType> fails { ImportError } {
+    let out = Vec.new<TType>()
+    match resolve_entity_ref_id(w, tcref.clone(), 0i64) {
+        .Some(id) => {
+            let ed = w.model.entity(id)
+            match ed.il_def.clone() {
+                .Some(tdef) => {
+                    let scope = th_entity_scope(tcref.clone(), ed.clone())
+                    for ii in tdef.implements {
+                        match th_import_il_interface(w, scope.clone(), tinst.clone(), ii.clone(), skip_unref.clone())? {
+                            .Some(ity) => out.push(ity)
+                            .None => ()
+                        }
+                    }
+                }
+                .None => {
+                    let inst = mk_typar_inst(ed.typars.clone(), tinst.clone())
+                    for pair in ed.tcaug.interfaces.clone() {
+                        out.push(instantiate_type(w, inst.clone(), pair.0.clone()))
+                    }
+                }
+            }
+        }
+        .None => ()
+    }
+    out
+}
+
+fn th_immediate_interfaces_of_measure_annotated(
+    w: ImportWorld,
+    skip_unref: SkipUnrefInterfaces,
+    ty: TType,
+    repr_ty: TType,
+) -> Vec<TType> fails { ImportError } {
+    let out = Vec.new<TType>()
+    let comparable = th_sys_name(w, "IComparable`1")
+    let equatable = th_sys_name(w, "IEquatable`1")
+    let repr_ifs = get_immediate_interfaces_of_type(w, skip_unref.clone(), repr_ty)?
+    for ity in repr_ifs {
+        let skip =
+            exists_head_type_in_interface_hierarchy(w, skip_unref.clone(), comparable.clone(), ity.clone(), 0i64)?
+            || exists_head_type_in_interface_hierarchy(w, skip_unref.clone(), equatable.clone(), ity.clone(), 0i64)?
+            || exists_system_numerics_type_in_interface_hierarchy(w, skip_unref.clone(), ity.clone(), 0i64)?
+        if !skip { out.push(ity.clone()) }
+    }
+    let tinst = Vec.with_capacity<TType>(1u64)
+    tinst.push(ty.clone())
+    out.push(TType.App { tcref: comparable, tinst: tinst.clone(), nullness: known_without_null(w) })
+    out.push(TType.App { tcref: equatable, tinst, nullness: known_without_null(w) })
+    out
+}
+
+/// Collect the immediate interfaces declared by an F#/IL type.
+pub fn get_immediate_interfaces_of_type(
+    w: ImportWorld,
+    skip_unref: SkipUnrefInterfaces,
+    ty: TType,
+) -> Vec<TType> fails { ImportError } {
+    let out = Vec.new<TType>()
+    match try_app_ty(w, ty.clone()) {
+        .Some((tcref, tinst)) => {
+            let mut_is_measureable = false
+            let mut_repr: TType = ty.clone()
+            let mut_handled = false
+            match resolve_entity_ref_id(w, tcref.clone(), 0i64) {
+                .Some(id) => {
+                    let ed = w.model.entity(id)
+                    if ed.il_def.is_none() {
+                        match ed.tycon_repr.clone() {
+                            .MeasureableRepr { ty: repr } => {
+                                mut_is_measureable = true
+                                mut_repr = repr
+                                mut_handled = true
+                            }
+                            _ => ()
+                        }
+                    }
+                }
+                .None => ()
+            }
+            if mut_is_measureable {
+                let ifs = th_immediate_interfaces_of_measure_annotated(w, skip_unref.clone(), ty.clone(), mut_repr)?
+                for i in ifs { out.push(i.clone()) }
+            } else if !mut_handled {
+                let ifs = th_immediate_interfaces_of_app(w, skip_unref.clone(), tcref, tinst)?
+                for i in ifs { out.push(i.clone()) }
+            }
+        }
+        .None => {
+            // Tuples erase to metadata types whose interfaces are declared in metadata.
+            if is_tuple_ty(w, ty.clone()) {
+                let meta = convert_to_type_with_metadata_if_possible(w, ty.clone())
+                match try_app_ty(w, meta) {
+                    .Some((tcref, tinst)) => {
+                        let ifs = th_immediate_interfaces_of_app(w, skip_unref.clone(), tcref, tinst)?
+                        for i in ifs { out.push(i.clone()) }
+                    }
+                    .None => ()
+                }
+            }
+        }
+    }
+    // 1-D .NET/F# arrays implement IList<'T>.
+    match try_dest_array_ty(w, ty) {
+        .Some((rank, elem)) => {
+            if rank == 1u64 {
+                out.push(mk_system_collections_generic_ilist_ty(w, elem))
+            }
+        }
+        .None => ()
+    }
+    out
+}
+
+pub fn is_interface_ty(w: ImportWorld, ty: TType) -> bool {
+    match try_app_ty(w, ty) {
+        .Some((tcref, _)) => match resolve_entity_ref_id(w, tcref, 0i64) {
+            .Some(id) => {
+                let ed = w.model.entity(id)
+                match ed.il_def.clone() {
+                    .Some(td) => (td.additional_flags & 4u32) != 0u32
+                    .None => match ed.tycon_repr {
+                        .FSharp { kind: .Interface, .. } => true
+                        _ => false
+                    }
+                }
+            }
+            .None => false
+        }
+        .None => false
+    }
+}
+
+pub fn exists_head_type_in_interface_hierarchy(
+    w: ImportWorld,
+    skip_unref: SkipUnrefInterfaces,
+    target: EntityRef,
+    intf_ty: TType,
+    depth: i64,
+) -> bool fails { ImportError } {
+    if depth > 32i64 { return false }
+    match try_app_ty(w, intf_ty.clone()) {
+        .Some((tcref, _)) => {
+            if tycon_ref_eq(w, tcref, target.clone()) { return true }
+            let ifs = get_immediate_interfaces_of_type(w, skip_unref.clone(), intf_ty.clone())?
+            for i in ifs {
+                if exists_head_type_in_interface_hierarchy(w, skip_unref.clone(), target.clone(), i, depth + 1i64)? {
+                    return true
+                }
+            }
+            false
+        }
+        .None => false
+    }
+}
+
+fn th_is_numerics_ref(w: ImportWorld, tcref: EntityRef) -> bool {
+    match resolve_entity_ref_id(w, tcref.clone(), 0i64) {
+        .Some(id) => match w.model.entity(id).cpath {
+            .Some(cp) => {
+                if cp.access.len() < 2u64 { return false }
+                cp.access[0u64].0 == "System" && cp.access[1u64].0 == "Numerics"
+            }
+            .None => false
+        }
+        .None => match tcref {
+            .NonLocal { nlr } => nlr.path.len() >= 3u64 &&
+                nlr.path[0u64] == "System" && nlr.path[1u64] == "Numerics",
+            .Local { .. } => false
+        }
+    }
+}
+
+pub fn exists_system_numerics_type_in_interface_hierarchy(
+    w: ImportWorld,
+    skip_unref: SkipUnrefInterfaces,
+    intf_ty: TType,
+    depth: i64,
+) -> bool fails { ImportError } {
+    if depth > 32i64 { return false }
+    match try_app_ty(w, intf_ty.clone()) {
+        .Some((tcref, _)) => {
+            if th_is_numerics_ref(w, tcref) { return true }
+            let ifs = get_immediate_interfaces_of_type(w, skip_unref.clone(), intf_ty.clone())?
+            for i in ifs {
+                if exists_system_numerics_type_in_interface_hierarchy(w, skip_unref.clone(), i, depth + 1i64)? {
+                    return true
+                }
+            }
+            false
+        }
+        .None => false
+    }
+}

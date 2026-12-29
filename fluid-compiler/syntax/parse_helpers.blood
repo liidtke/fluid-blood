@@ -1,0 +1,93 @@
+/// Parsing helpers shared with parser actions (foundation slice of SyntaxTree/ParseHelpers.fs).
+namespace syntax
+
+pub fn warning_string_of_coords(line: i32, column: i32) -> str {
+    "($line:${column + 1})"
+}
+
+pub fn warning_string_of_pos(p: util.Position) -> str {
+    warning_string_of_coords(p.line(), p.column())
+}
+
+fn is_printf_specifier_end(b: u8) -> bool {
+    match b {
+        'b' | 's' | 'c' | 'd' | 'i' | 'u' | 'x' | 'X' | 'o' | 'B' | 'e' | 'E' | 'f' | 'F' | 'g' | 'G'
+        | 'M' | 'O' | 'A' | 'a' | 't' => true
+        _ => false
+    }
+}
+
+/// Split a trailing printf specifier (e.g. "%d") off an interpolated-string literal that
+/// precedes a hole. `%%` is a literal escape. Returns (literal, Some(specifier)) or
+/// (literal, None).
+pub fn peel_trailing_printf_specifier(lit_text: str) -> (str, Option<str>) {
+    let n = lit_text.len()
+    if n == 0 { return (lit_text.clone(), .None) }
+    let i: u64 = 0
+    let spec_start: i64 = -1
+    while i < n {
+        if lit_text.byte(i) == '%' {
+            if i + 1 < n && lit_text.byte(i + 1) == '%' {
+                i += 2
+                continue
+            } else {
+                spec_start = i.to_i64()
+                break
+            }
+        } else {
+            i += 1
+        }
+    }
+    if spec_start < 0 || !is_printf_specifier_end(lit_text.byte(n - 1)) {
+        return (lit_text.clone(), .None)
+    }
+    let pos = spec_start.to_u64()
+    let prefix = if pos == 0 { "" } else { lit_text[0..pos].clone() }
+    let suffix = lit_text[pos..].clone()
+    (prefix, .Some(suffix))
+}
+
+
+pub fn mk_interpolated_string_fill_parts(
+    lit_text: str,
+    lit_range: util.Range,
+    fill: (SynExpr, Option<Ident>),
+) -> Vec<SynInterpolatedStringPart> {
+    let (fill_expr, qualifier) = fill
+    let split_tuple = match fill_expr {
+        SynExpr.Tuple { is_struct: false, exprs: exprs, .. } => {
+            if exprs.len() == 2 {
+                match exprs[1] {
+                    SynExpr.Const { constant: SynConst.Int32(_), .. } => true
+                    _ => false
+                }
+            } else {
+                false
+            }
+        }
+        _ => false
+    }
+    let (actual_hole, actual_alignment): (SynExpr, Option<SynExpr>) = if split_tuple {
+        match fill_expr {
+            SynExpr.Tuple { exprs: exprs, .. } => (exprs[0].clone(), .Some(exprs[1].clone())),
+            _ => (fill_expr.clone(), .None),
+        }
+    } else {
+        (fill_expr.clone(), .None)
+    }
+    let has_any = qualifier.is_some() || actual_alignment.is_some()
+    let lit_and_fmt: (str, SynInterpolationFormatting) = if !has_any {
+        let (lit, spec) = peel_trailing_printf_specifier(lit_text)
+        match spec {
+            .Some(specifier) => (lit, SynInterpolationFormatting.Printf { specifier, range: lit_range }),
+            .None => (lit_text.clone(), SynInterpolationFormatting.DotNet { alignment: .None, format: .None }),
+        }
+    } else {
+        (lit_text.clone(), SynInterpolationFormatting.DotNet { alignment: actual_alignment.clone(), format: qualifier.clone() })
+    }
+    let (lit_value, formatting) = lit_and_fmt
+    let out = Vec.with_capacity<SynInterpolatedStringPart>(2)
+    out.push(SynInterpolatedStringPart.String { value: lit_value, range: lit_range })
+    out.push(SynInterpolatedStringPart.FillExpr { fill_expr: actual_hole, formatting })
+    out
+}

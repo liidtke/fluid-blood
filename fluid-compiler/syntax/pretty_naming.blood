@@ -1,0 +1,903 @@
+/// F# identifier/operator name utilities (port of SyntaxTree/PrettyNaming.fs).
+namespace syntax
+
+pub const PAREN_GET: str = ".()"
+pub const PAREN_SET: str = ".()<-"
+pub const QMARK: str = "?"
+pub const QMARK_SET: str = "?<-"
+pub const OP_NAME_PREFIX: str = "op_"
+pub const COMPILER_GENERATED_MARKER: str = "@"
+pub const FSHARP_MODULE_SUFFIX: str = "Module"
+pub const UNION_CASE_TESTER_PROPERTY_PREFIX: str = "get_Is"
+pub const MANGLED_GLOBAL_NAME: str = "`global`"
+pub const UNASSIGNED_TYPAR_NAME: str = "?"
+pub const OUT_ARG_COMPILER_GENERATED_NAME: str = "outArg"
+pub const FSI_DYNAMIC_MODULE_PREFIX: str = "FSI_"
+
+// ---------------------------------------------------------------------------
+// Unicode character classification (approx. Unicode categories L*/Nd/Pc/Mn/Mc)
+// ---------------------------------------------------------------------------
+
+fn is_letter_scalar(c: u32) -> bool {
+    (c >= 65u32 && c <= 90u32)
+        || (c >= 97u32 && c <= 122u32)
+        || c == 170u32 || c == 181u32 || c == 186u32
+        || (c >= 192u32 && c <= 214u32)
+        || (c >= 216u32 && c <= 246u32)
+        || (c >= 248u32 && c <= 767u32)
+        || (c >= 880u32 && c <= 8191u32)
+        || (c >= 11264u32 && c <= 12287u32)
+        || (c >= 12352u32 && c <= 40959u32)
+        || (c >= 40960u32 && c <= 55295u32)
+        || (c >= 63744u32 && c <= 65023u32)
+        || (c >= 65024u32 && c <= 65535u32)
+        || (c >= 65280u32 && c <= 65519u32)
+}
+
+fn is_combining_mark(c: u32) -> bool {
+    (c >= 768u32 && c <= 879u32) || (c >= 6832u32 && c <= 6911u32) || (c >= 7616u32 && c <= 7679u32)
+        || (c >= 8400u32 && c <= 8447u32) || (c >= 65024u32 && c <= 65039u32)
+}
+
+fn is_connector_punct(c: u32) -> bool {
+    c == 95u32 || (c >= 8255u32 && c <= 8256u32) || c == 8276u32 || c == 65343u32
+}
+
+fn is_decimal_digit(c: u32) -> bool {
+    (c >= 48u32 && c <= 57u32) || (c >= 1632u32 && c <= 1641u32) || (c >= 1776u32 && c <= 1785u32)
+        || (c >= 2406u32 && c <= 2415u32) || (c >= 65296u32 && c <= 65305u32)
+}
+
+pub fn is_identifier_first_character(c: u32) -> bool {
+    if c == 95u32 { return true }
+    is_letter_scalar(c)
+}
+
+pub fn is_identifier_part_character(c: u32) -> bool {
+    if c == 39u32 { return true }
+    is_letter_scalar(c) || is_decimal_digit(c) || is_connector_punct(c) || is_combining_mark(c)
+}
+
+pub fn is_long_identifier_part_character(c: u32) -> bool {
+    c == 46u32 || is_identifier_part_character(c)
+}
+
+// ---------------------------------------------------------------------------
+// Operators
+// ---------------------------------------------------------------------------
+
+fn standard_op_name(op: str) -> Option<str> {
+    match op {
+        "[]" => .Some("op_Nil")
+        "::" => .Some("op_ColonColon")
+        "+" => .Some("op_Addition")
+        "~%" => .Some("op_Splice")
+        "~%%" => .Some("op_SpliceUntyped")
+        "~++" => .Some("op_Increment")
+        "~--" => .Some("op_Decrement")
+        "-" => .Some("op_Subtraction")
+        "*" => .Some("op_Multiply")
+        "**" => .Some("op_Exponentiation")
+        "/" => .Some("op_Division")
+        "@" => .Some("op_Append")
+        "^" => .Some("op_Concatenate")
+        "%" => .Some("op_Modulus")
+        "&&&" => .Some("op_BitwiseAnd")
+        "|||" => .Some("op_BitwiseOr")
+        "^^^" => .Some("op_ExclusiveOr")
+        "<<<" => .Some("op_LeftShift")
+        "~~~" => .Some("op_LogicalNot")
+        ">>>" => .Some("op_RightShift")
+        "~+" => .Some("op_UnaryPlus")
+        "~-" => .Some("op_UnaryNegation")
+        "~&" => .Some("op_AddressOf")
+        "~&&" => .Some("op_IntegerAddressOf")
+        "&&" => .Some("op_BooleanAnd")
+        "||" => .Some("op_BooleanOr")
+        "<=" => .Some("op_LessThanOrEqual")
+        "=" => .Some("op_Equality")
+        "<>" => .Some("op_Inequality")
+        ">=" => .Some("op_GreaterThanOrEqual")
+        "<" => .Some("op_LessThan")
+        ">" => .Some("op_GreaterThan")
+        "|>" => .Some("op_PipeRight")
+        "||>" => .Some("op_PipeRight2")
+        "|||>" => .Some("op_PipeRight3")
+        "<|" => .Some("op_PipeLeft")
+        "<||" => .Some("op_PipeLeft2")
+        "<|||" => .Some("op_PipeLeft3")
+        "!" => .Some("op_Dereference")
+        ">>" => .Some("op_ComposeRight")
+        "<<" => .Some("op_ComposeLeft")
+        "<< >>" => .Some("op_TypedQuotationUnicode")
+        "<<| |>>" => .Some("op_ChevronsBar")
+        "<@ @>" => .Some("op_Quotation")
+        "<@@ @@>" => .Some("op_QuotationUntyped")
+        "+=" => .Some("op_AdditionAssignment")
+        "-=" => .Some("op_SubtractionAssignment")
+        "*=" => .Some("op_MultiplyAssignment")
+        "/=" => .Some("op_DivisionAssignment")
+        ".." => .Some("op_Range")
+        ".. .." => .Some("op_RangeStep")
+        "?" => .Some("op_Dynamic")
+        "?<-" => .Some("op_DynamicAssignment")
+        ".()" => .Some("op_ArrayLookup")
+        ".()<-" => .Some("op_ArrayAssign")
+        _ => .None
+    }
+}
+
+fn standard_op_decompile(op_name: str) -> Option<str> {
+    match op_name {
+        "op_Nil" => .Some("[]")
+        "op_ColonColon" => .Some("::")
+        "op_Addition" => .Some("+")
+        "op_Splice" => .Some("~%")
+        "op_SpliceUntyped" => .Some("~%%")
+        "op_Increment" => .Some("~++")
+        "op_Decrement" => .Some("~--")
+        "op_Subtraction" => .Some("-")
+        "op_Multiply" => .Some("*")
+        "op_Exponentiation" => .Some("**")
+        "op_Division" => .Some("/")
+        "op_Append" => .Some("@")
+        "op_Concatenate" => .Some("^")
+        "op_Modulus" => .Some("%")
+        "op_BitwiseAnd" => .Some("&&&")
+        "op_BitwiseOr" => .Some("|||")
+        "op_ExclusiveOr" => .Some("^^^")
+        "op_LeftShift" => .Some("<<<")
+        "op_LogicalNot" => .Some("~~~")
+        "op_RightShift" => .Some(">>>")
+        "op_UnaryPlus" => .Some("~+")
+        "op_UnaryNegation" => .Some("~-")
+        "op_AddressOf" => .Some("~&")
+        "op_IntegerAddressOf" => .Some("~&&")
+        "op_BooleanAnd" => .Some("&&")
+        "op_BooleanOr" => .Some("||")
+        "op_LessThanOrEqual" => .Some("<=")
+        "op_Equality" => .Some("=")
+        "op_Inequality" => .Some("<>")
+        "op_GreaterThanOrEqual" => .Some(">=")
+        "op_LessThan" => .Some("<")
+        "op_GreaterThan" => .Some(">")
+        "op_PipeRight" => .Some("|>")
+        "op_PipeRight2" => .Some("||>")
+        "op_PipeRight3" => .Some("|||>")
+        "op_PipeLeft" => .Some("<|")
+        "op_PipeLeft2" => .Some("<||")
+        "op_PipeLeft3" => .Some("<|||")
+        "op_Dereference" => .Some("!")
+        "op_ComposeRight" => .Some(">>")
+        "op_ComposeLeft" => .Some("<<")
+        "op_TypedQuotationUnicode" => .Some("<< >>")
+        "op_ChevronsBar" => .Some("<<| |>>")
+        "op_Quotation" => .Some("<@ @>")
+        "op_QuotationUntyped" => .Some("<@@ @@>")
+        "op_AdditionAssignment" => .Some("+=")
+        "op_SubtractionAssignment" => .Some("-=")
+        "op_MultiplyAssignment" => .Some("*=")
+        "op_DivisionAssignment" => .Some("/=")
+        "op_Range" => .Some("..")
+        "op_RangeStep" => .Some(".. ..")
+        "op_Dynamic" => .Some("?")
+        "op_DynamicAssignment" => .Some("?<-")
+        "op_ArrayLookup" => .Some(".()")
+        "op_ArrayAssign" => .Some(".()<-")
+        _ => .None
+    }
+}
+
+fn is_op_char_byte(b: u8) -> bool {
+    b == '>' || b == '<' || b == '+' || b == '-' || b == '*' || b == '=' || b == '~' || b == '%'
+        || b == '.' || b == '$' || b == '&' || b == '|' || b == '@' || b == '#' || b == '^' || b == '!'
+        || b == '?' || b == '/' || b == ':' || b == '(' || b == ',' || b == ')' || b == ' ' || b == '['
+        || b == ']'
+}
+
+fn op_char_name(c: u8) -> Option<str> {
+    match c {
+        '>' => .Some("Greater")
+        '<' => .Some("Less")
+        '+' => .Some("Plus")
+        '-' => .Some("Minus")
+        '*' => .Some("Multiply")
+        '=' => .Some("Equals")
+        '~' => .Some("Twiddle")
+        '%' => .Some("Percent")
+        '.' => .Some("Dot")
+        '$' => .Some("Dollar")
+        '&' => .Some("Amp")
+        '|' => .Some("Bar")
+        '@' => .Some("At")
+        '#' => .Some("Hash")
+        '^' => .Some("Hat")
+        '!' => .Some("Bang")
+        '?' => .Some("Qmark")
+        '/' => .Some("Divide")
+        ':' => .Some("Colon")
+        '(' => .Some("LParen")
+        ',' => .Some("Comma")
+        ')' => .Some("RParen")
+        ' ' => .Some("Space")
+        '[' => .Some("LBrack")
+        ']' => .Some("RBrack")
+        _ => .None
+    }
+}
+
+fn compile_custom_op_name(op: str) -> str {
+    let out = OP_NAME_PREFIX
+    let n = op.len()
+    let i: u64 = 0
+    while i < n {
+        let b = op.byte(i)
+        match op_char_name(b) {
+            .Some(name) => out.push(name)
+            .None => out.push(std.text.from_scalar(b.to_u32()))
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn is_unencoded_op_name(name: str) -> bool {
+    name == "mod"
+}
+
+fn is_keyword_lookup_name(name: str) -> bool {
+    match name {
+        "abstract" | "and" | "as" | "assert" | "base" | "begin" | "class" | "const" | "default"
+        | "delegate" | "do" | "done" | "downcast" | "downto" | "elif" | "else" | "end"
+        | "exception" | "extern" | "false" | "finally" | "for" | "fun" | "function" | "global"
+        | "if" | "in" | "inherit" | "inline" | "interface" | "internal" | "lazy" | "let" | "let!"
+        | "match" | "match!" | "member" | "module" | "mutable" | "namespace" | "new" | "not"
+        | "null" | "of" | "open" | "or" | "override" | "private" | "public" | "rec" | "return"
+        | "return!" | "sig" | "static" | "struct" | "then" | "to" | "true" | "try" | "type"
+        | "upcast" | "use" | "use!" | "val" | "void" | "when" | "while" | "while!" | "with"
+        | "yield" | "yield!" | "->" | "<-" | ":>" | ":?" | ":?>" | "<@" | "@>" | "<@@" | "@@>" => true
+        _ => false
+    }
+}
+
+pub fn is_identifier_name(name: str) -> bool {
+    if is_unencoded_op_name(name) || is_keyword_lookup_name(name) { return false }
+    if name.is_empty() { return false }
+    let first = true
+    for c in name.chars() {
+        if first {
+            if !is_identifier_first_character(c) { return false }
+            first = false
+        } else if !is_identifier_part_character(c) {
+            return false
+        }
+    }
+    true
+}
+
+fn is_core_active_pattern_name(name: str, idx: u64, seen_non_op: bool) -> bool {
+    let n = name.len()
+    if idx >= n || idx + 1 == n {
+        return seen_non_op
+    }
+    let b = name.byte(idx)
+    if is_op_char_byte(b) && b != '|' && b != ' ' {
+        false
+    } else {
+        is_core_active_pattern_name(name, idx + 1, seen_non_op || b != '|')
+    }
+}
+
+pub fn is_active_pattern_name(name: str) -> bool {
+    let n = name.len()
+    if n < 3 || name.byte(0) != '|' || name.byte(n - 1) != '|' { return false }
+    is_core_active_pattern_name(name, 1, false)
+}
+
+pub fn is_operator_display_name(name: str) -> bool {
+    if name == ".. .." || name == "(.. ..)" { return true }
+    let skip: u64 = if name.starts_with("( ") && name.ends_with(" )") {
+        2u64
+    } else if name.starts_with("(") && name.ends_with(")") {
+        1u64
+    } else {
+        0u64
+    }
+    let n = name.len()
+    if skip * 2 >= n { return false }
+    let start = skip
+    let end_idx = n - skip
+    let i = start
+    while i < end_idx {
+        let b = name.byte(i)
+        if !is_op_char_byte(b) || b == ' ' { return false }
+        i += 1
+    }
+    start < end_idx
+}
+
+pub fn is_possible_op_name(name: str) -> bool {
+    name.starts_with(OP_NAME_PREFIX)
+}
+
+pub fn compile_op_name(op: str) -> str {
+    match standard_op_name(op) {
+        .Some(x) => x
+        .None => if is_unencoded_op_name(op) || is_identifier_name(op) {
+            op.clone()
+        } else {
+            compile_custom_op_name(op)
+        }
+    }
+}
+
+fn decompile_custom_op_name(op_name: str) -> str {
+    if !op_name.starts_with(OP_NAME_PREFIX) { return op_name.clone() }
+    let n = op_name.len()
+    let out = ""
+    let i: u64 = 3u64
+    let failed = false
+    while i < n && !failed {
+        let remaining = n - i
+        let found = false
+        // Match in reference table order.
+        let candidates: [(str, u8)] = [("Greater", '>'), ("Less", '<'), ("Plus", '+'), ("Minus", '-'),
+            ("Multiply", '*'), ("Equals", '='), ("Twiddle", '~'), ("Percent", '%'),
+            ("Dot", '.'), ("Dollar", '$'), ("Amp", '&'), ("Bar", '|'), ("At", '@'),
+            ("Hash", '#'), ("Hat", '^'), ("Bang", '!'), ("Qmark", '?'), ("Divide", '/'),
+            ("Colon", ':'), ("LParen", '('), ("Comma", ','), ("RParen", ')'), ("Space", ' '),
+            ("LBrack", '['), ("RBrack", ']')]
+        let j = 0
+        while j < candidates.len() && !found {
+            let name = candidates[j].0
+            let ch = candidates[j].1
+            let l = name.len()
+            if l <= remaining && std.text.matches_at(op_name, i, name) {
+                out.push(std.text.from_scalar(ch.to_u32()))
+                i += l
+                found = true
+            } else {
+                j += 1
+            }
+        }
+        if !found {
+            failed = true
+        }
+    }
+    if failed || i != n { op_name.clone() } else { out }
+}
+
+pub fn convert_val_logical_name_to_display_name_core(op_name: str) -> str {
+    match standard_op_decompile(op_name) {
+        .Some(x) => x
+        .None => if is_possible_op_name(op_name) {
+            decompile_custom_op_name(op_name)
+        } else {
+            op_name.clone()
+        }
+    }
+}
+
+pub fn convert_val_logical_name_to_display_name_core_std(op_name: str) -> str {
+    convert_val_logical_name_to_display_name_core(op_name)
+}
+
+pub fn escape_active_pattern_cases(op_name: str) -> str {
+    if !is_active_pattern_name(op_name) { return op_name.clone() }
+    let inner: str = op_name[1..op_name.len() - 1].clone()
+    let cases = inner.split("|")
+    let out = Vec.with_capacity<str>(cases.len())
+    for c in cases {
+        if c == "_" {
+            out.push("_")
+        } else if !is_identifier_name(c) {
+            let s = "``"
+            s.push(c)
+            s.push("``")
+            out.push(move s)
+        } else {
+            out.push(c.clone())
+        }
+    }
+    let joined = std.text.join(out, "|")
+    let res = "|"
+    res.push(joined)
+    res.push("|")
+    res
+}
+
+pub fn does_identifier_need_backticks(name: str) -> bool {
+    !is_unencoded_op_name(name) && !is_identifier_name(name) && !is_active_pattern_name(name)
+}
+
+pub fn add_backticks_to_identifier_if_needed(name: str) -> str {
+    if does_identifier_need_backticks(name) && !name.starts_with("``") && !name.ends_with("``") {
+        let out = "``"
+        out.push(name)
+        out.push("``")
+        out
+    } else {
+        name.clone()
+    }
+}
+
+pub fn normalize_identifier_backticks(name: str) -> str {
+    let s = if name.starts_with("``") && name.ends_with("``") && name.len() >= 4 {
+        name[2..name.len() - 2].clone()
+    } else {
+        name.clone()
+    }
+    add_backticks_to_identifier_if_needed(s)
+}
+
+pub fn convert_logical_name_to_display_name(name: str) -> str {
+    add_backticks_to_identifier_if_needed(name)
+}
+
+pub fn convert_val_logical_name_to_display_name(is_base_val: bool, name: str) -> str {
+    if is_base_val && name == "base" {
+        return "base"
+    }
+    if is_unencoded_op_name(name) || is_possible_op_name(name) || is_active_pattern_name(name) {
+        let nm = escape_active_pattern_cases(convert_val_logical_name_to_display_name_core(name))
+        if is_possible_op_name(name) && nm == name {
+            return add_backticks_to_identifier_if_needed(nm)
+        }
+        if nm != "*" && (nm.starts_with("*") || nm.ends_with("*")) {
+            let out = "( "
+            out.push(nm)
+            out.push(" )")
+            return out
+        }
+        let out = "("
+        out.push(nm)
+        out.push(")")
+        return out
+    }
+    convert_logical_name_to_display_name(name)
+}
+
+pub const OP_NAME_CONS: str = "op_ColonColon"
+pub const OP_NAME_NIL: str = "op_Nil"
+pub const OP_NAME_EQUALS: str = "op_Equality"
+pub const OP_NAME_EQUALS_NULLABLE: str = "op_EqualityNullable"
+pub const OP_NAME_NULLABLE_EQUALS: str = "op_NullableEquality"
+pub const OP_NAME_NULLABLE_EQUALS_NULLABLE: str = "op_NullableEqualityNullable"
+
+fn is_tilde_only_string(s: str) -> bool {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        if s.byte(i) != '~' { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn is_valid_prefix_operator_use(s: str) -> bool {
+    if s.is_empty() { return false }
+    match s {
+        "?+" | "?-" | "+" | "-" | "+." | "-." | "%" | "%%" | "&" | "&&" => true
+        _ => s.byte(0) == '!' || is_tilde_only_string(s)
+    }
+}
+
+pub fn is_valid_prefix_operator_definition_name(s: str) -> bool {
+    if s.is_empty() { return false }
+    match s.byte(0) {
+        '~' => is_tilde_only_string(s)
+            || s == "~?+" || s == "~?-" || s == "~+" || s == "~-" || s == "~+." || s == "~-."
+            || s == "~%" || s == "~%%" || s == "~&" || s == "~&&"
+        '!' => s != "!="
+        _ => false
+    }
+}
+
+pub fn is_logical_prefix_operator(logical_name: str) -> bool {
+    if logical_name.is_empty() { return false }
+    let display_name = convert_val_logical_name_to_display_name_core(logical_name)
+    display_name != logical_name && is_valid_prefix_operator_definition_name(display_name)
+}
+
+pub fn is_logical_ternary_operator(logical_name: str) -> bool {
+    let display_name = convert_val_logical_name_to_display_name_core(logical_name)
+    display_name != logical_name && display_name == QMARK_SET
+}
+
+pub fn is_punctuation(s: str) -> bool {
+    match s {
+        "," | ";" | "|" | ":" | "." | "*" | "(" | ")" | "[" | "]" | "{" | "}" | "<" | ">" | "[|"
+        | "|]" | "[<" | ">]" => true
+        _ => false
+    }
+}
+
+fn starts_relational(s: str) -> bool {
+    s.starts_with("=") || s.starts_with("!=") || s.starts_with("<") || s.starts_with(">") || s.starts_with("$")
+}
+
+fn starts_concat(s: str) -> bool {
+    s.starts_with("@") || s.starts_with("^")
+}
+
+fn starts_plus_minus(s: str) -> bool {
+    s.starts_with("+") || s.starts_with("-")
+}
+
+fn starts_other_math(s: str) -> bool {
+    s.starts_with("*") || s.starts_with("/") || s.starts_with("%")
+}
+
+pub fn is_logical_infix_op_name(logical_name: str) -> bool {
+    let s = convert_val_logical_name_to_display_name_core(logical_name)
+    let skip: u64 = 0
+    while skip < s.len() && (s.byte(skip) == '.' || s.byte(skip) == '?') { skip += 1 }
+    let skip_s = s[skip..].clone()
+    s != logical_name
+        && (s == ":="
+            || skip_s.starts_with("|")
+            || skip_s.starts_with("&")
+            || starts_relational(skip_s)
+            || s == "$"
+            || starts_concat(skip_s)
+            || s == "::"
+            || s == QMARK
+            || s == QMARK_SET
+            || s == PAREN_GET
+            || s == PAREN_SET
+            || starts_plus_minus(skip_s)
+            || starts_other_math(skip_s)
+            || s == "**")
+}
+
+pub fn is_logical_op_name(logical_name: str) -> bool {
+    is_logical_prefix_operator(logical_name)
+        || is_logical_infix_op_name(logical_name)
+        || is_logical_ternary_operator(logical_name)
+}
+
+pub fn is_compiler_generated_name(nm: str) -> bool {
+    nm.contains(COMPILER_GENERATED_MARKER)
+}
+
+pub fn compiler_generated_name(nm: str) -> str {
+    if is_compiler_generated_name(nm) {
+        nm.clone()
+    } else {
+        let out = nm.clone()
+        out.push(COMPILER_GENERATED_MARKER)
+        out
+    }
+}
+
+pub fn get_basic_name_of_possible_compiler_generated_name(name: str) -> str {
+    let i: u64 = 0
+    let n = name.len()
+    while i < n {
+        if name.byte(i) == '@' {
+            if i == 0 { return name.clone() }
+            return name[0..i].clone()
+        }
+        i += 1
+    }
+    name.clone()
+}
+
+pub fn compiler_generated_name_suffix(basic_name: str, suffix: str) -> str {
+    let out = basic_name.clone()
+    out.push(COMPILER_GENERATED_MARKER)
+    out.push(suffix)
+    out
+}
+
+pub fn try_demangle_generic_name_and_pos(n: str) -> Option<u64> {
+    let len = n.len()
+    if len == 0 { return .None }
+    let i = len
+    while i > 0 {
+        if n.byte(i - 1) == '`' {
+            let pos = i - 1
+            if pos + 1 >= len { return .None }
+            let j = pos + 1
+            while j < len {
+                let b = n.byte(j)
+                if b < '0' || b > '9' { return .None }
+                j += 1
+            }
+            return .Some(pos)
+        }
+        i -= 1
+    }
+    .None
+}
+
+pub struct NameArityPair {
+    pub name: str
+    pub arity: i32
+}
+
+pub fn demangle_generic_type_name_with_pos(pos: u64, mangled_name: str) -> str {
+    mangled_name[0..pos].clone()
+}
+
+pub fn decode_generic_type_name_with_pos(pos: u64, mangled_name: str) -> NameArityPair {
+    let name = demangle_generic_type_name_with_pos(pos, mangled_name)
+    let num_str = mangled_name[pos + 1..].clone()
+    let arity = std.num.parse_i32(num_str) ?? 0
+    NameArityPair { name, arity }
+}
+
+pub fn demangle_generic_type_name(mangled_name: str) -> str {
+    match try_demangle_generic_name_and_pos(mangled_name) {
+        .Some(pos) => demangle_generic_type_name_with_pos(pos, mangled_name)
+        .None => mangled_name.clone()
+    }
+}
+
+pub fn decode_generic_type_name(mangled_name: str) -> NameArityPair {
+    match try_demangle_generic_name_and_pos(mangled_name) {
+        .Some(pos) => decode_generic_type_name_with_pos(pos, mangled_name)
+        .None => NameArityPair { name: mangled_name.clone(), arity: 0 }
+    }
+}
+
+fn chop_string_to(s: str, c: u8) -> str {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        if s.byte(i) == c {
+            return s[i + 1..].clone()
+        }
+        i += 1
+    }
+    s.clone()
+}
+
+pub fn try_chop_property_name(s: str) -> Option<str> {
+    if s.len() <= 4 { return .None }
+    if s.starts_with("get_") || s.starts_with("set_") { return .Some(s[4..].clone()) }
+    let tail = chop_string_to(s, '.')
+    if tail.starts_with("get_") || tail.starts_with("set_") {
+        .Some(tail[4..].clone())
+    } else {
+        .None
+    }
+}
+
+pub fn split_names_for_il_path(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    if s.starts_with("``") && s.ends_with("``") && s.len() > 4 {
+        out.push(s[2..s.len() - 2].clone())
+        return out
+    }
+    let cur = ""
+    for c in s.chars() {
+        if c == 46u32 || c == 96u32 {
+            out.push(cur.clone())
+            cur.clear()
+        } else {
+            cur.push(std.text.from_scalar(c))
+        }
+    }
+    out.push(cur)
+    out
+}
+
+pub fn is_union_case_tester_property_name(name: str) -> bool {
+    name.starts_with(UNION_CASE_TESTER_PROPERTY_PREFIX)
+}
+
+pub fn is_illegal_character_in_type_and_namespace_names(c: u32) -> bool {
+    c == 46u32 || c == 43u32 || c == 36u32 || c == 38u32 || c == 91u32 || c == 93u32 || c == 47u32
+        || c == 92u32 || c == 42u32 || c == 34u32 || c == 96u32
+}
+
+pub fn split_around_quotation(text: str, separator: u32) -> Vec<str> {
+    let out = Vec.new<str>()
+    let n = text.len()
+    if n == 0 { return out }
+    let inside = false
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        // decode at byte i using chars would be simpler; operate on ASCII separators/quotes via byte
+        let b = text.byte(i)
+        if b == separator.to_u8() && !inside {
+            out.push(text[start..i].clone())
+            start = i + 1
+        }
+        if b == 34u8 {
+            let quoted = i > 0 && text.byte(i - 1) == '\\'
+            if !quoted { inside = !inside }
+        }
+        i += 1
+    }
+    out.push(text[start..].clone())
+    out
+}
+
+pub fn split_around_quotation_with_count(text: str, separator: u32, count: i32) -> Vec<str> {
+    if count <= 1 {
+        let out = Vec.with_capacity<str>(1)
+        out.push(text.clone())
+        return out
+    }
+    let parts = split_around_quotation(text, separator)
+    let c = count.to_u64()
+    if parts.len() > c {
+        let out = Vec.new<str>()
+        for j in 0..c - 1 {
+            out.push(parts[j].clone())
+        }
+        let joined = ""
+        for j in c - 1..parts.len() {
+            if j > c - 1 { joined.push(std.text.from_scalar(separator)) }
+            joined.push(parts[j])
+        }
+        out.push(joined)
+        out
+    } else {
+        parts
+    }
+}
+
+pub struct ActivePatternInfo {
+    pub is_total: bool
+    pub tags: Vec<(str, util.Range)>
+    pub range: util.Range
+}
+
+pub fn ActivePatternInfo.active_tags(info: ActivePatternInfo) -> Vec<str> {
+    let out = Vec.with_capacity<str>(info.tags.len())
+    for t in info.tags { out.push(t.0.clone()) }
+    out
+}
+
+pub fn ActivePatternInfo.logical_name(info: ActivePatternInfo) -> str {
+    let tags = Vec.with_capacity<str>(info.tags.len())
+    for t in info.tags { tags.push(t.0.clone()) }
+    let s = std.text.join(tags, "|")
+    if info.is_total { "(|$s|)" } else { "(|$s|_|)" }
+}
+
+pub fn active_pattern_info_of_val_name(nm: str, m: util.Range) -> Option<ActivePatternInfo> {
+    let display = convert_val_logical_name_to_display_name_core(nm)
+    if !is_active_pattern_name(display) { return .None }
+    let inner: str = display[1..display.len() - 1].clone()
+    let parts = inner.split("|")
+    let tags = Vec.with_capacity<(str, util.Range)>(parts.len())
+    let base_col = m.start_column()
+    let line = m.start_line()
+    let acc: u64 = 0
+    for p in parts {
+        let start = util.mk_pos(line, base_col + 1 + acc.to_i32())
+        let end = util.mk_pos(line, base_col + 1 + acc.to_i32() + p.len().to_i32())
+        tags.push((p.clone(), util.with_start_end(start, end, m)))
+        acc += p.len() + 1
+    }
+    let is_total = if tags.len() > 0 {
+        tags[tags.len() - 1].0 != "_"
+    } else {
+        false
+    }
+    .Some(ActivePatternInfo { is_total, tags, range: m })
+}
+
+pub fn mangle_static_string_arg(nm: str, v: str) -> str {
+    let out = nm.clone()
+    out.push("=\"")
+    out.push(v.replace("\\", "\\\\").replace("\"", "\\\""))
+    out.push("\"")
+    out
+}
+
+pub fn try_demangle_static_string_arg(mangled_text: str) -> Option<(str, str)> {
+    let parts = split_around_quotation_with_count(mangled_text, 61, 2)
+    if parts.len() == 2 {
+        let nm = parts[0].clone()
+        let v = parts[1].clone()
+        if v.len() >= 2 {
+            let inner = v[1..v.len() - 1].clone()
+            .Some((nm, inner.replace("\\\\", "\\").replace("\\\"", "\"")))
+        } else {
+            .Some((nm, v))
+        }
+    } else {
+        .None
+    }
+}
+
+pub fn mangle_provided_type_name(type_logical_name: str, non_default_args: Vec<(str, str)>) -> str {
+    if non_default_args.len() == 0 { return type_logical_name.clone() }
+    let parts = Vec.with_capacity<str>(non_default_args.len())
+    for (k, v) in non_default_args {
+        parts.push(mangle_static_string_arg(k, v))
+    }
+    let args = std.text.join(parts, ",")
+    let out = type_logical_name.clone()
+    out.push(",")
+    out.push(args)
+    out
+}
+
+pub fn extra_witness_method_name(nm: str) -> str {
+    let out = nm.clone()
+    out.push("$$W")
+    out
+}
+
+pub fn mk_union_case_field_name(n_fields: u64, i: u64) -> str {
+    if n_fields <= 1 { return "Item" }
+    let idx = i + 1
+    if n_fields >= 2 && i < 10 { "Item$idx" } else { "Item${i + 1}" }
+}
+
+pub fn mk_exception_field_name(i: u64) -> str {
+    "Data$i"
+}
+
+pub fn format_and_other_overloads_string(remaining_overloads: i32) -> str {
+    util.fscomp.type_info_other_overloads(remaining_overloads)
+}
+
+pub const FSHARP_OPTIMIZATION_DATA_RESOURCE_NAME: str = "FSharpOptimizationData."
+pub const FSHARP_SIGNATURE_DATA_RESOURCE_NAME: str = "FSharpSignatureData."
+pub const FSHARP_OPTIMIZATION_DATA_RESOURCE_NAME_B: str = "FSharpOptimizationDataB."
+pub const FSHARP_SIGNATURE_DATA_RESOURCE_NAME_B: str = "FSharpSignatureDataB."
+pub const FSHARP_OPTIMIZATION_COMPRESSED_DATA_RESOURCE_NAME: str = "FSharpOptimizationCompressedData."
+pub const FSHARP_SIGNATURE_COMPRESSED_DATA_RESOURCE_NAME: str = "FSharpSignatureCompressedData."
+pub const FSHARP_OPTIMIZATION_COMPRESSED_DATA_RESOURCE_NAME_B: str = "FSharpOptimizationCompressedDataB."
+pub const FSHARP_SIGNATURE_COMPRESSED_DATA_RESOURCE_NAME_B: str = "FSharpSignatureCompressedDataB."
+pub const FSHARP_OPTIMIZATION_DATA_RESOURCE_NAME_2: str = "FSharpOptimizationInfo."
+pub const FSHARP_SIGNATURE_DATA_RESOURCE_NAME_2: str = "FSharpSignatureInfo."
+pub const SUFFIX_FOR_VARIABLES_THAT_MAY_NOT_BE_ELIMINATED: str = "$$cont"
+pub const SUFFIX_FOR_TUPLE_ELEMENT_ASSIGNMENT_TARGET: str = "$$tupleElem"
+pub const STACK_VAR_PREFIX: str = "__stack_"
+
+pub fn demangle_provided_type_name(type_logical_name: str) -> (str, Vec<(str, str)>) {
+    let empty_args = Vec.new<(str, str)>()
+    if !type_logical_name.contains(",") {
+        return (type_logical_name.clone(), empty_args)
+    }
+    let pieces = split_around_quotation(type_logical_name, 44u32)
+    if pieces.len() == 2 && pieces[1].is_empty() {
+        return (pieces[0].clone(), empty_args)
+    }
+    let args = Vec.new<(str, str)>()
+    let idx: u64 = 1
+    while idx < pieces.len() {
+        match try_demangle_static_string_arg(pieces[idx]) {
+            .Some(pair) => args.push(pair)
+            .None => ()
+        }
+        idx += 1
+    }
+    if args.len() == pieces.len() - 1 {
+        (pieces[0].clone(), args)
+    } else {
+        (type_logical_name.clone(), empty_args)
+    }
+}
+
+pub fn compute_mangled_name_without_default_arg_values(
+    nm: str,
+    static_args: Vec<str>,
+    default_arg_values: Vec<(str, Option<str>)>,
+) -> str {
+    let non_default = Vec.new<(str, str)>()
+    let n = static_args.len()
+    let i: u64 = 0
+    while i < n && i < default_arg_values.len() {
+        let actual = static_args[i].clone()
+        let (name, default_opt) = default_arg_values[i].clone()
+        let use_default = match default_opt {
+            .Some(v) => v == actual
+            .None => false
+        }
+        if !use_default {
+            non_default.push((name, actual))
+        }
+        i += 1
+    }
+    mangle_provided_type_name(nm, non_default)
+}

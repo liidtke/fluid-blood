@@ -1,0 +1,25 @@
+namespace tokdump
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let argv = std.os.args()
+    if argv.len() < 1u64 { return 2u8 }
+    let path = argv[0u64].clone()
+    let source = std.sys.Fs.read_text(path)?
+    let lopts = syntax.LexOptions { defines: ["COMPILED"], lang_version: "latestmajor", file_name: path.clone(), skip_trivia: true, file_index: 0u32 }
+    let fopts = syntax.FilterOptions { source: source.clone(), lang_version: "latestmajor", compiling_fsharp_core: false, debug: false, file_index: 0u32 }
+    let (pts, diags, _store) = syntax.tokenize_for_parse_tokens_with_store(source, lopts, fopts)
+    for d in diags {
+        std.sys.Stdio.write_out("DIAG FS${d.number} ${d.range.start_line()}:${d.range.start_column() + 1} ${d.message}\n")?
+    }
+    for pt in pts {
+        std.sys.Stdio.write_out("${pt.range.start_line()}:${pt.range.start_column() + 1} tag=${pt.tag} text=${pt.text}\n")?
+    }
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try { run()? } catch {
+        std.sys.IoError { .. } => 1u8
+        std.Malformed { .. } => 1u8
+    }
+}

@@ -1,0 +1,304 @@
+/// Pure dependency-graph operations and deterministic wavefront scheduling,
+/// foundation for `Driver/GraphChecking/Graph.fs` and `GraphProcessing.fs`.
+namespace check.m5
+
+pub struct NamedGraphNode {
+    pub item: u32
+    pub deps: Vec<u32>
+}
+
+pub struct DependencyGraph {
+    pub nodes: Vec<NamedGraphNode>
+}
+
+pub fn DependencyGraph.empty() -> DependencyGraph {
+    DependencyGraph { nodes: Vec.new<NamedGraphNode>() }
+}
+
+pub fn DependencyGraph.make(entries: Vec<(u32, Vec<u32>)>) -> DependencyGraph {
+    let g = DependencyGraph.empty()
+    for pair in entries {
+        let deps = Vec.new<u32>()
+        for d in pair.1 {
+            let seen = false
+            for x in deps.clone() { if x == d { seen = true } }
+            if !seen { deps.push(d) }
+        }
+        g.nodes.push(NamedGraphNode { item: pair.0, deps })
+    }
+    g
+}
+
+fn gs_find_node(g: DependencyGraph, item: u32) -> Option<u64> {
+    let i = 0u64
+    while i < g.nodes.len() {
+        if g.nodes[i].item == item { return Option.Some(i) }
+        i += 1u64
+    }
+    Option.None
+}
+
+pub fn DependencyGraph.has_node(g: DependencyGraph, item: u32) -> bool {
+    gs_find_node(g, item).is_some()
+}
+
+pub fn DependencyGraph.add_node(mut g: DependencyGraph, item: u32) {
+    if g.has_node(item) { return }
+    g.nodes.push(NamedGraphNode { item, deps: Vec.new<u32>() })
+}
+
+pub fn DependencyGraph.add_dependency(mut g: DependencyGraph, item: u32, dep: u32) {
+    g.add_node(item);
+    g.add_node(dep);
+    match gs_find_node(g.clone(), item) {
+        .Some(idx) => {
+            let i = idx
+            let exists = false
+            for d in g.nodes[i].deps.clone() { if d == dep { exists = true } }
+            if !exists { g.nodes[i].deps.push(dep) }
+        }
+        .None => ()
+    }
+}
+
+pub fn DependencyGraph.node_ids(g: DependencyGraph) -> Vec<u32> {
+    let ids = Vec.with_capacity<u32>(g.nodes.len())
+    for n in g.nodes { ids.push(n.item) }
+    ids.sort()
+    ids
+}
+
+pub fn DependencyGraph.deps_of(g: DependencyGraph, item: u32) -> Option<Vec<u32>> {
+    match gs_find_node(g, item) {
+        .Some(idx) => Option.Some(g.nodes[idx].deps.clone())
+        .None => Option.None
+    }
+}
+
+pub fn DependencyGraph.missing_dependency(g: DependencyGraph) -> Option<(u32, u32)> {
+    for n in g.nodes {
+        for d in n.deps {
+            if !g.has_node(d) { return Option.Some((n.item, d)) }
+        }
+    }
+    Option.None
+}
+
+fn gs_add_unique(mut xs: Vec<u32>, x: u32) -> bool {
+    for y in xs.clone() { if y == x { return false } }
+    xs.push(x)
+    true
+}
+
+/// Reverse graph: dependency -> dependent nodes.
+pub fn DependencyGraph.reverse(g: DependencyGraph) -> DependencyGraph {
+    let r = DependencyGraph.empty()
+    for id in g.node_ids() { r.add_node(id) }
+    for n in g.nodes.clone() {
+        for d in n.deps {
+            match gs_find_node(r.clone(), d) {
+                .Some(idx) => {
+                    let i = idx
+                    let exists = false
+                    for x in r.nodes[i].deps.clone() { if x == n.item { exists = true } }
+                    if !exists { r.nodes[i].deps.push(n.item) }
+                }
+                .None => ()
+            }
+        }
+    }
+    r
+}
+
+fn gs_transitive_visit(g: DependencyGraph, item: u32, mut visited: Vec<u32>) {
+    match g.deps_of(item) {
+        .Some(deps) => {
+            for d in deps {
+                if gs_add_unique(mut visited, d) {
+                    gs_transitive_visit(g.clone(), d, mut visited)
+                }
+            }
+        }
+        .None => ()
+    }
+}
+
+/// Transitive dependencies of one node (does not include the node itself unless cyclic).
+pub fn DependencyGraph.transitive_deps_of(g: DependencyGraph, item: u32) -> Vec<u32> {
+    let visited = Vec.new<u32>()
+    gs_transitive_visit(g, item, mut visited)
+    visited.sort()
+    visited
+}
+
+pub fn DependencyGraph.transitive(g: DependencyGraph) -> DependencyGraph {
+    let out = DependencyGraph.empty()
+    for id in g.node_ids() {
+        out.nodes.push(NamedGraphNode { item: id, deps: g.transitive_deps_of(id) })
+    }
+    out
+}
+
+pub fn DependencyGraph.subgraph_for(g: DependencyGraph, item: u32) -> DependencyGraph {
+    let relevant = Vec.new<u32>()
+    gs_add_unique(mut relevant, item);
+    for d in g.transitive_deps_of(item) { gs_add_unique(mut relevant, d) }
+    let out = DependencyGraph.empty()
+    for n in g.nodes {
+        let included = false
+        for r in relevant.clone() { if r == n.item { included = true } }
+        if included {
+            let deps = Vec.new<u32>()
+            for d in n.deps {
+                for r in relevant.clone() { if r == d { deps.push(d) } }
+            }
+            out.nodes.push(NamedGraphNode { item: n.item, deps })
+        }
+    }
+    out
+}
+
+/// Deterministic topological order; None when a cycle or missing dependency exists.
+pub fn DependencyGraph.topological_order(g: DependencyGraph) -> Option<Vec<u32>> {
+    if g.missing_dependency().is_some() { return Option.None }
+    let ids = g.node_ids()
+    let remaining = Vec.with_capacity<u32>(ids.len())
+    for id in ids { remaining.push(id) }
+    let emitted = Vec.new<u32>()
+    while remaining.len() > 0u64 {
+        let found = false
+        let chosen = 0u32
+        for id in remaining.clone() {
+            let ready = true
+            match g.deps_of(id) {
+                .Some(deps) => {
+                    for d in deps {
+                        let done = false
+                        for e in emitted.clone() { if e == d { done = true } }
+                        if !done { ready = false; break }
+                    }
+                }
+                .None => ()
+            }
+            if ready {
+                found = true
+                chosen = id
+                break
+            }
+        }
+        if !found { return Option.None }
+        emitted.push(chosen)
+        let next = Vec.with_capacity<u32>(remaining.len() - 1u64)
+        for id in remaining {
+            if id != chosen { next.push(id) }
+        }
+        remaining = next
+    }
+    Option.Some(emitted)
+}
+
+/// Deterministic wavefront levels: each level contains all nodes whose deps are in
+/// earlier levels, sorted by item id. Returns None on cycles/missing deps.
+pub fn DependencyGraph.schedule_levels(g: DependencyGraph) -> Option<Vec<Vec<u32>>> {
+    if g.missing_dependency().is_some() { return Option.None }
+    let remaining = g.node_ids()
+    let completed = Vec.new<u32>()
+    let levels = Vec.new<Vec<u32>>()
+    while remaining.len() > 0u64 {
+        let level = Vec.new<u32>()
+        for id in remaining.clone() {
+            let ready = true
+            match g.deps_of(id) {
+                .Some(deps) => {
+                    for d in deps {
+                        let done = false
+                        for c in completed.clone() { if c == d { done = true } }
+                        if !done { ready = false; break }
+                    }
+                }
+                .None => ()
+            }
+            if ready { level.push(id) }
+        }
+        if level.len() == 0u64 { return Option.None }
+        levels.push(level.clone())
+        for id in level.clone() { completed.push(id) }
+        let next = Vec.new<u32>()
+        for id in remaining {
+            let done = false
+            for l in level.clone() { if l == id { done = true } }
+            if !done { next.push(id) }
+        }
+        remaining = next
+    }
+    Option.Some(levels)
+}
+
+/// Number of wavefront rounds (longest dependency path) or None on cycles.
+pub fn DependencyGraph.critical_path_length(g: DependencyGraph) -> Option<u64> {
+    match g.schedule_levels() {
+        .Some(levels) => Option.Some(levels.len())
+        .None => Option.None
+    }
+}
+
+/// Deterministic processing schedule for a worker-pool width: returns ordered
+/// pairs (item, completion_round). Results are independent of width; scheduling
+/// order at a fixed width is deterministic.
+pub fn DependencyGraph.processing_rounds(g: DependencyGraph, width: u64) -> Option<Vec<(u32, u64)>> {
+    if width == 0u64 { return Option.None }
+    match g.schedule_levels() {
+        .None => Option.None
+        .Some(_levels) => {
+            // Simulate deterministic workers respecting dependencies and item-order.
+            let ids = g.node_ids()
+            let done = Vec.new<u32>()
+            let started = Vec.new<u32>()
+            let cur_round = 0u64
+            let out = Vec.with_capacity<(u32, u64)>(ids.len())
+            while done.len() < ids.len() {
+                cur_round += 1u64
+                let active_capacity = if width >= ids.len() { ids.len() } else { width }
+                let active = Vec.new<u32>()
+                // Retain already-started unfinished work first.
+                for id in started.clone() {
+                    if active.len() < active_capacity {
+                        let is_done = false
+                        for d in done.clone() { if d == id { is_done = true } }
+                        if !is_done { active.push(id) }
+                    }
+                }
+                // Fill free slots with ready unstarted items in ascending id order.
+                for id in ids.clone() {
+                    if active.len() >= active_capacity { break }
+                    let was = false
+                    for s in started.clone() { if s == id { was = true } }
+                    if was { continue }
+                    let ready = true
+                    match g.deps_of(id) {
+                        .Some(deps) => {
+                            for d in deps {
+                                let ok = false
+                                for dn in done.clone() { if dn == d { ok = true } }
+                                if !ok { ready = false; break }
+                            }
+                        }
+                        .None => ()
+                    }
+                    if ready {
+                        active.push(id)
+                        started.push(id)
+                    }
+                }
+                if active.len() == 0u64 { return Option.None }
+                // All active items finish this round (deterministic barrier rounds).
+                for id in active {
+                    done.push(id)
+                    out.push((id, cur_round))
+                }
+            }
+            out.sort_by { a, b => a.0.cmp(b.0) }
+            Option.Some(out)
+        }
+    }
+}

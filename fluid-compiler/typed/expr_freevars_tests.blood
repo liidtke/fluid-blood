@@ -1,0 +1,919 @@
+/// Tests for expression-level free-variable collection.
+namespace typed.tt
+
+fn efv_test_vec1<T>(move x: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(x)
+    v
+}
+
+fn efv_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn efv_test_vec3<T>(move a: T, move b: T, move c: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(3u64)
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v
+}
+
+fn efv_test_add_typar(
+    mut w: ImportWorld,
+    name: str,
+    constraints: Vec<TyparConstraint>,
+) -> u32 {
+    let id = w.model.typars.len().to_u32()
+    let tp = default_typar()
+    tp.id = PIdent { text: name.clone(), range: PRange.dummy() }
+    tp.flags = 1028u32
+    tp.constraints = constraints.clone()
+    tp.stamp = w.model.new_stamp()
+    w.model.set_typar(id, tp)
+    id
+}
+
+fn efv_test_add_entity(mut w: ImportWorld, name: str) -> EntityRef {
+    let e = default_entity()
+    e.logical_name = name.clone()
+    e.stamp = w.model.new_stamp()
+    let id = add_entity_raw(mut w, e)
+    EntityRef.Local { id }
+}
+
+fn efv_test_add_val(mut w: ImportWorld, ty: TType) -> u32 {
+    let id = w.model.vals.len().to_u32()
+    let vd = default_val()
+    vd.ty = ty.clone()
+    vd.stamp = w.model.new_stamp()
+    w.model.set_val(id, vd)
+    id
+}
+
+fn efv_test_var(tp: u32) -> TType {
+    TType.Var { typar: tp, nullness: .WithoutNull }
+}
+
+fn efv_test_app(tcref: EntityRef, tinst: Vec<TType>) -> TType {
+    TType.App {
+        tcref: tcref.clone()
+        tinst: tinst.clone()
+        nullness: .WithoutNull
+    }
+}
+
+fn efv_test_val_expr(id: u32) -> Expr {
+    Expr.Val { val_ref: ValRef.Local { id }, flags: ValUseFlag.NormalValUse }
+}
+
+fn efv_test_binding(var: u32, expr: Expr) -> Binding {
+    Binding { var, expr: expr.clone(), debug_point: .NoneAtSticky }
+}
+
+fn efv_test_same_u32_set(actual: Vec<u32>, expected: Vec<u32>) -> bool {
+    if actual.len() != expected.len() { return false }
+    for x in expected {
+        if !actual.contains(x) { return false }
+    }
+    true
+}
+
+fn efv_test_same_typar_set(fvs: ExprFreeVars, expected: Vec<u32>) -> bool {
+    efv_test_same_u32_set(fvs.free_tyvars.free_typars, expected)
+}
+
+fn efv_test_has_tycon(w: ImportWorld, fvs: ExprFreeVars, target: EntityRef) -> bool {
+    for e in fvs.free_tyvars.free_tycons.clone() {
+        if tycon_ref_eq(w, e.clone(), target.clone()) {
+            return true
+        }
+    }
+    false
+}
+
+fn efv_test_member_flags() -> SynMemberFlags {
+    SynMemberFlags {
+        is_instance: true
+        is_dispatch_slot: false
+        is_override_or_explicit_impl: false
+        is_final: false
+        member_kind: MemberKind.Member
+    }
+}
+
+fn efv_test_trait_info(
+    support_tys: Vec<TType>,
+    obj_and_arg_tys: Vec<TType>,
+    return_ty: Option<TType>,
+    solution: Option<TraitConstraintSln>,
+) -> TraitConstraintInfo {
+    TraitConstraintInfo {
+        support_tys: support_tys.clone()
+        member_name: "M".clone()
+        member_flags: efv_test_member_flags()
+        obj_and_arg_tys: obj_and_arg_tys.clone()
+        return_ty: return_ty.clone()
+        solution: solution.clone()
+    }
+}
+
+fn efv_test_dummy_il_method_ref() -> il.ILMethodRef {
+    il.ILMethodRef {
+        declaring_type_ref: il.ILTypeRef {
+            scope: il.ILScopeRef.PrimaryAssembly
+            enclosing: Vec.new<str>()
+            name: "X".clone()
+        }
+        calling_conv: il.ILCallingConv.instance()
+        name: "M".clone()
+        generic_arity: 0
+        arg_types: Vec.new<il.ILType>()
+        return_type: il.ILType.Void
+    }
+}
+
+fn efv_test_slot_param(ty: TType) -> SlotParam {
+    SlotParam {
+        param_name: Option.None
+        param_type: ty.clone()
+        is_in: false
+        is_out: false
+        is_optional: false
+        attributes: Vec.new<Attrib>()
+    }
+}
+
+fn efv_test_slot_sig(
+    declaring_type: TType,
+    class_typars: Vec<u32>,
+    method_typars: Vec<u32>,
+    params: Vec<SlotParam>,
+    return_ty: Option<TType>,
+) -> SlotSig {
+    SlotSig {
+        method_name: "M".clone()
+        declaring_type: declaring_type.clone()
+        class_typars: class_typars.clone()
+        method_typars: method_typars.clone()
+        formal_params: efv_test_vec1(params.clone())
+        formal_return: return_ty.clone()
+    }
+}
+
+fn efv_test_obj_method(
+    slot_sig: SlotSig,
+    meth_typars: Vec<u32>,
+    method_params: Vec<Vec<u32>>,
+    body: Expr,
+) -> ObjExprMethod {
+    ObjExprMethod {
+        slot_sig: slot_sig.clone()
+        attribs: Vec.new<Attrib>()
+        meth_typars: meth_typars.clone()
+        method_params: method_params.clone()
+        method_body: body.clone()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Basic set operations and options
+// ---------------------------------------------------------------------------
+
+test "expression freevars: set operations and dedup order" {
+    let w = ImportWorld.new_empty()
+    let empty = ExprFreeVars.empty()
+    assert empty.is_empty()
+    assert ExprFreeVars.is_empty(empty)
+
+    let a = ExprFreeVars.empty()
+    a.add_local(3u32)
+    a.add_local(1u32)
+    a.add_local(3u32)
+    a.add_trait_solution(9u32)
+    a.add_trait_solution(9u32)
+    a.uses_method_local_constructs = true
+    assert !a.is_empty()
+
+    let b = ExprFreeVars.empty()
+    b.add_local(1u32)
+    b.add_local(2u32)
+    b.add_trait_solution(9u32)
+    b.add_trait_solution(8u32)
+    b.uses_unbound_rethrow = true
+
+    let u = ExprFreeVars.union(a.clone(), b.clone())
+    assert u.free_locals.len() == 3u64
+    assert u.free_locals[0u64] == 3u32
+    assert u.free_locals[1u64] == 1u32
+    assert u.free_locals[2u64] == 2u32
+    assert efv_test_same_u32_set(u.free_trait_solutions, efv_test_vec2(9u32, 8u32))
+    assert u.uses_method_local_constructs
+    assert u.uses_unbound_rethrow
+
+    let u2 = union_free_vars(a.clone(), b.clone())
+    assert efv_test_same_u32_set(u2.free_locals, efv_test_vec3(3u32, 1u32, 2u32))
+    let u3 = expr_freevars_union(a.clone(), b.clone())
+    assert efv_test_same_u32_set(u3.free_locals, efv_test_vec3(3u32, 1u32, 2u32))
+}
+
+test "expression freevars: option presets" {
+    let all = ExprFreeVarOptions.collect_all()
+    assert all.collect_in_types
+    assert all.include_typars
+    assert all.include_local_tycons
+    assert all.include_local_tycon_reprs
+    assert all.include_recd_fields
+    assert all.include_union_cases
+    assert all.include_locals
+
+    let tps = ExprFreeVarOptions.collect_typars_only()
+    assert tps.collect_in_types
+    assert tps.include_typars
+    assert !tps.include_local_tycons
+    assert !tps.include_locals
+    assert !tps.can_cache
+
+    let locs = ExprFreeVarOptions.collect_locals_only()
+    assert !locs.collect_in_types
+    assert !locs.include_typars
+    assert locs.include_locals
+
+    let both = ExprFreeVarOptions.collect_typars_and_locals()
+    assert both.collect_in_types
+    assert both.include_typars
+    assert both.include_locals
+    assert !both.include_local_tycons
+    assert both.can_cache
+}
+
+// ---------------------------------------------------------------------------
+// Core expression forms
+// ---------------------------------------------------------------------------
+
+test "expression freevars: const, val local and nonlocal, flags, options" {
+    let w = ImportWorld.new_empty()
+    let tp = efv_test_add_typar(mut w, "a", Vec.new<TyparConstraint>())
+    let ent = efv_test_add_entity(mut w, "A")
+    let const_ty = efv_test_app(ent.clone(), efv_test_vec1(efv_test_var(tp)))
+    let c = Expr.Const { value: Const.Int32 { value: 1i32 }, ty: const_ty.clone() }
+
+    let fvs = free_in_expr_default(w, c.clone())
+    assert efv_test_same_typar_set(fvs, efv_test_vec1(tp))
+    assert efv_test_has_tycon(w, fvs.clone(), ent.clone())
+    assert fvs.free_locals.len() == 0u64
+
+    // Typars-only preset drops local tycons and local values.
+    let ftps = free_in_expr(w, ExprFreeVarOptions.collect_typars_only(), c.clone())
+    assert efv_test_same_typar_set(ftps, efv_test_vec1(tp))
+    assert ftps.free_tyvars.free_tycons.len() == 0u64
+
+    // Locals-only preset drops all type variables.
+    let val_with_type = efv_test_add_val(mut w, efv_test_app(ent.clone(), efv_test_vec1(efv_test_var(tp))))
+    let vexpr = efv_test_val_expr(val_with_type)
+    let vall = free_in_expr_default(w, vexpr.clone())
+    assert efv_test_same_u32_set(vall.free_locals, efv_test_vec1(val_with_type))
+    assert efv_test_same_typar_set(vall, efv_test_vec1(tp))
+    assert efv_test_has_tycon(w, vall, ent.clone())
+
+    let flocs = free_in_expr(w, ExprFreeVarOptions.collect_locals_only(), vexpr.clone())
+    assert efv_test_same_u32_set(flocs.free_locals, efv_test_vec1(val_with_type))
+    assert flocs.free_tyvars.is_empty()
+
+    // Custom option: collect types but suppress typars.
+    let opts = ExprFreeVarOptions.collect_all()
+    opts.include_typars = false
+    let no_tps = free_in_expr(w, opts, c)
+    assert no_tps.free_tyvars.free_typars.len() == 0u64
+    assert efv_test_has_tycon(w, no_tps, ent.clone())
+
+    // Non-local val refs contribute nothing.
+    let nonlocal = ValRef.NonLocal {
+        nlr: NonLocalValRef {
+            enclosing_entity: EntityRef.Local { id: 0u32 }
+            item_key: ValLinkageFullKey {
+                member_parent_mangled_name: Option.None
+                member_is_override: false
+                logical_name: "N".clone()
+                total_arg_count: 0
+                type_for_linkage: Option.None
+            }
+        }
+    }
+    let nfvs = free_in_expr_default(w, Expr.Val { val_ref: nonlocal, flags: .NormalValUse })
+    assert nfvs.is_empty()
+
+    // ValUseFlag semantics.
+    let flag_ty = efv_test_var(tp)
+    let m1 = free_in_expr_default(
+        w,
+        Expr.Val { val_ref: ValRef.Local { id: val_with_type }, flags: ValUseFlag.VSlotDirectCall }
+    )
+    assert m1.uses_method_local_constructs
+    let m2 = free_in_expr_default(
+        w,
+        Expr.Val { val_ref: ValRef.Local { id: val_with_type }, flags: ValUseFlag.CtorValUsedAsSelfInit }
+    )
+    assert m2.uses_method_local_constructs
+    let m3 = free_in_expr_default(
+        w,
+        Expr.Val { val_ref: ValRef.Local { id: val_with_type }, flags: ValUseFlag.CtorValUsedAsSuperInit }
+    )
+    assert m3.uses_method_local_constructs
+    let cc = free_in_expr_default(
+        w,
+        Expr.Val {
+            val_ref: ValRef.Local { id: val_with_type }
+            flags: ValUseFlag.PossibleConstrainedCall { ty: flag_ty }
+        }
+    )
+    assert !cc.uses_method_local_constructs
+    assert efv_test_same_typar_set(cc, efv_test_vec1(tp))
+}
+
+test "expression freevars: sequential, app, op types and flags" {
+    let w = ImportWorld.new_empty()
+    let tp1 = efv_test_add_typar(mut w, "a", Vec.new<TyparConstraint>())
+    let tp2 = efv_test_add_typar(mut w, "b", Vec.new<TyparConstraint>())
+    let tp3 = efv_test_add_typar(mut w, "c", Vec.new<TyparConstraint>())
+    let ent = efv_test_add_entity(mut w, "Ent")
+
+    // Sequential preserves traversal order.
+    let seq = Expr.Sequential {
+        e1: efv_test_val_expr(1u32)
+        e2: efv_test_val_expr(2u32)
+        kind: .NormalSeq
+    }
+    let sf = free_in_expr_default(w, seq)
+    assert sf.free_locals.len() == 2u64
+    assert sf.free_locals[0u64] == 1u32
+    assert sf.free_locals[1u64] == 2u32
+
+    // App traverses func, formal type, type args, then args.
+    let app = Expr.App {
+        func: efv_test_val_expr(3u32)
+        formal_type: efv_test_vec_app(ent.clone(), tp1)
+        type_args: efv_test_vec1(efv_test_var(tp2))
+        args: efv_test_vec1(efv_test_val_expr(4u32))
+    }
+    let af = free_in_expr_default(w, app)
+    assert efv_test_same_u32_set(af.free_locals, efv_test_vec2(3u32, 4u32))
+    assert efv_test_same_typar_set(af, efv_test_vec2(tp1, tp2))
+    assert efv_test_has_tycon(w, af, ent.clone())
+
+    // Op: type_args, ILAsm return types, args.
+    let ilasm = Expr.Op {
+        op: TOp.ILAsm {
+            instrs: Vec.new<PickleILInstr>()
+            ret_types: efv_test_vec1(efv_test_var(tp3))
+        }
+        type_args: efv_test_vec1(efv_test_var(tp1))
+        args: efv_test_vec1(efv_test_val_expr(5u32))
+    }
+    let ilf = free_in_expr_default(w, ilasm)
+    assert efv_test_same_u32_set(ilf.free_locals, efv_test_vec1(5u32))
+    assert efv_test_same_typar_set(ilf, efv_test_vec2(tp1, tp3))
+
+    // Op: union case reference contributes its tycon.
+    let ucref = UnionCaseRef { tycon: ent.clone(), case_name: "C".clone() }
+    let uf = free_in_expr_default(
+        w,
+        Expr.Op {
+            op: TOp.UnionCase { ucref: ucref.clone() }
+            type_args: efv_test_vec1(efv_test_var(tp1))
+            args: Vec.new<Expr>()
+        }
+    )
+    assert efv_test_same_typar_set(uf, efv_test_vec1(tp1))
+    assert efv_test_has_tycon(w, uf, ent.clone())
+
+    // Op: record construction ob-init flag and tycon.
+    let recd = free_in_expr_default(
+        w,
+        Expr.Op {
+            op: TOp.Recd { is_obj_init: true, tcref: ent.clone() }
+            type_args: Vec.new<TType>()
+            args: Vec.new<Expr>()
+        }
+    )
+    assert recd.uses_method_local_constructs
+    assert efv_test_has_tycon(w, recd, ent.clone())
+
+    // Op: LValueOp vref local, ILAsm, ILCall flags/types.
+    let lv = free_in_expr_default(
+        w,
+        Expr.Op {
+            op: TOp.LValueOp { op: LValueOperation.LByrefGet, vref: ValRef.Local { id: 6u32 } }
+            type_args: Vec.new<TType>()
+            args: Vec.new<Expr>()
+        }
+    )
+    assert efv_test_same_u32_set(lv.free_locals, efv_test_vec1(6u32))
+
+    let ilcall = free_in_expr_default(
+        w,
+        Expr.Op {
+            op: TOp.ILCall {
+                is_virtual: false
+                is_protected: true
+                is_struct: false
+                is_ctor: false
+                val_use_flag: ValUseFlag.CtorValUsedAsSuperInit
+                is_property: false
+                no_tail_call: false
+                il_meth_ref: efv_test_dummy_il_method_ref()
+                encl_type_inst: efv_test_vec1(efv_test_var(tp1))
+                meth_inst: efv_test_vec1(efv_test_var(tp2))
+                ret_types: efv_test_vec1(efv_test_var(tp3))
+            }
+            type_args: Vec.new<TType>()
+            args: Vec.new<Expr>()
+        }
+    )
+    assert ilcall.uses_method_local_constructs
+    assert efv_test_same_typar_set(ilcall, efv_test_vec3(tp1, tp2, tp3))
+
+    // Op: TraitCall collects types and trait-solution local ids.
+    let sln_tp = efv_test_add_typar(mut w, "s", Vec.new<TyparConstraint>())
+    let trait = efv_test_trait_info(
+        efv_test_vec1(efv_test_var(tp1)),
+        efv_test_vec1(efv_test_var(tp2)),
+        Option.Some(efv_test_var(tp3)),
+        Option.Some(TraitConstraintSln.FsMethSln {
+            ty: efv_test_var(sln_tp)
+            vref: ValRef.Local { id: 90u32 }
+            minst: efv_test_vec1(efv_test_var(tp1))
+            static_ty_opt: Option.None
+        })
+    )
+    let tf = free_in_expr_default(
+        w,
+        Expr.Op {
+            op: TOp.TraitCall { info: trait.clone() }
+            type_args: Vec.new<TType>()
+            args: Vec.new<Expr>()
+        }
+    )
+    assert tf.free_tyvars.free_typars.contains(tp1)
+    assert tf.free_tyvars.free_typars.contains(tp2)
+    assert tf.free_tyvars.free_typars.contains(tp3)
+    assert tf.free_tyvars.free_typars.contains(sln_tp)
+    assert efv_test_same_u32_set(tf.free_trait_solutions, efv_test_vec1(90u32))
+
+    // ClosedExprSln is intentionally not traversed.
+    let closed = efv_test_trait_info(
+        Vec.new<TType>(),
+        Vec.new<TType>(),
+        Option.None,
+        Option.Some(TraitConstraintSln.ClosedExprSln { expr: Box.new(efv_test_val_expr(77u32)) })
+    )
+    let cf = free_in_expr_default(w, Expr.WitnessArg { trait_info: closed })
+    assert cf.is_empty()
+
+    // Op: Reraise and TryWith (bound rethrow).
+    let rr = free_in_expr_default(
+        w,
+        Expr.Op { op: TOp.Reraise, type_args: Vec.new<TType>(), args: Vec.new<Expr>() }
+    )
+    assert rr.uses_unbound_rethrow
+    let try_with = Expr.Op {
+        op: TOp.TryWith
+        type_args: efv_test_vec1(efv_test_var(tp1))
+        args: efv_test_vec3(
+            efv_test_val_expr(1u32),
+            efv_test_val_expr(2u32),
+            Expr.Op { op: TOp.Reraise, type_args: Vec.new<TType>(), args: Vec.new<Expr>() }
+        )
+    }
+    let tw = free_in_expr_default(w, try_with)
+    assert efv_test_same_u32_set(tw.free_locals, efv_test_vec2(1u32, 2u32))
+    assert efv_test_same_typar_set(tw, efv_test_vec1(tp1))
+    assert !tw.uses_unbound_rethrow
+
+    let try_with_outer = Expr.Op {
+        op: TOp.TryWith
+        type_args: Vec.new<TType>()
+        args: efv_test_vec3(
+            Expr.Op { op: TOp.Reraise, type_args: Vec.new<TType>(), args: Vec.new<Expr>() },
+            efv_test_val_expr(3u32),
+            efv_test_val_expr(4u32)
+        )
+    }
+    let two = free_in_expr_default(w, try_with_outer)
+    assert two.uses_unbound_rethrow
+    assert efv_test_same_u32_set(two.free_locals, efv_test_vec2(3u32, 4u32))
+}
+
+fn efv_test_vec_app(tcref: EntityRef, tp: u32) -> TType {
+    efv_test_app(tcref, efv_test_vec1(efv_test_var(tp)))
+}
+
+// ---------------------------------------------------------------------------
+// Binders
+// ---------------------------------------------------------------------------
+
+test "expression freevars: lambda and tylambda binders" {
+    let w = ImportWorld.new_empty()
+    let tp = efv_test_add_typar(mut w, "out", Vec.new<TyparConstraint>())
+    let body = Expr.Sequential {
+        e1: efv_test_val_expr(1u32)
+        e2: Expr.Sequential {
+            e1: efv_test_val_expr(2u32)
+            e2: efv_test_val_expr(5u32)
+            kind: .NormalSeq
+        }
+        kind: .NormalSeq
+    }
+    let lam = Expr.Lambda {
+        ctor_this: Option.Some(1u32)
+        base_val: Option.Some(2u32)
+        val_params: efv_test_vec2(3u32, 4u32)
+        body: body.clone()
+        ty: efv_test_var(tp)
+    }
+    let lf = free_in_expr_default(w, lam)
+    assert efv_test_same_u32_set(lf.free_locals, efv_test_vec1(5u32))
+    assert efv_test_same_typar_set(lf, efv_test_vec1(tp))
+
+    // Body also references one of val_params; it must be removed too.
+    let lam2 = Expr.Lambda {
+        ctor_this: Option.None
+        base_val: Option.None
+        val_params: efv_test_vec1(3u32)
+        body: Expr.Sequential {
+            e1: efv_test_val_expr(3u32)
+            e2: efv_test_val_expr(7u32)
+            kind: .ThenDoSeq
+        }
+        ty: efv_test_var(tp)
+    }
+    let lf2 = free_in_expr_default(w, lam2)
+    assert efv_test_same_u32_set(lf2.free_locals, efv_test_vec1(7u32))
+
+    // TyLambda: bound typars removed, their outer constraints retained.
+    let outer = efv_test_add_typar(mut w, "o", Vec.new<TyparConstraint>())
+    let bound_a = efv_test_add_typar(
+        mut w,
+        "a",
+        efv_test_vec1(TyparConstraint.CoercesTo { ty: efv_test_var(outer) })
+    )
+    let bound_b = efv_test_add_typar(
+        mut w,
+        "b",
+        efv_test_vec1(TyparConstraint.CoercesTo { ty: efv_test_var(bound_a) })
+    )
+    let ent = efv_test_add_entity(mut w, "E")
+    let typed_local = efv_test_add_val(mut w, efv_test_app(ent.clone(), efv_test_vec1(efv_test_var(bound_a))))
+    let tl = Expr.TyLambda {
+        type_params: efv_test_vec2(bound_a, bound_b)
+        body: efv_test_val_expr(typed_local)
+        ty: efv_test_var(outer)
+    }
+    let tlf = free_in_expr_default(w, tl)
+    assert efv_test_same_typar_set(tlf.clone(), efv_test_vec1(outer))
+    assert efv_test_has_tycon(w, tlf.clone(), ent.clone())
+    assert efv_test_same_u32_set(tlf.free_locals, efv_test_vec1(typed_local))
+
+    // TyChoose binds type params like TyLambda (without a type field).
+    let chosen = Expr.TyChoose {
+        type_params: efv_test_vec1(bound_a)
+        body: Expr.Val { val_ref: ValRef.Local { id: typed_local }, flags: ValUseFlag.NormalValUse }
+    }
+    let chf = free_in_expr_default(w, chosen)
+    assert efv_test_same_typar_set(chf.clone(), efv_test_vec1(outer))
+    assert efv_test_has_tycon(w, chf, ent.clone())
+}
+
+test "expression freevars: let and letrec bindings" {
+    let w = ImportWorld.new_empty()
+    let tp = efv_test_add_typar(mut w, "t", Vec.new<TyparConstraint>())
+    let bound_val = efv_test_add_val(mut w, efv_test_var(tp))
+
+    // Let: binding var is removed from the union of rhs and body.
+    let let_expr = Expr.Let {
+        binding: efv_test_binding(
+            bound_val,
+            Expr.Sequential {
+                e1: efv_test_val_expr(bound_val)
+                e2: efv_test_val_expr(2u32)
+                kind: .NormalSeq
+            }
+        )
+        body: Expr.Sequential {
+            e1: efv_test_val_expr(bound_val)
+            e2: efv_test_val_expr(3u32)
+            kind: .NormalSeq
+        }
+    }
+    let lf = free_in_expr_default(w, let_expr)
+    assert efv_test_same_u32_set(lf.free_locals, efv_test_vec2(2u32, 3u32))
+    // boundLocalVal also contributes the bound val's type free vars.
+    assert efv_test_same_typar_set(lf, efv_test_vec1(tp))
+
+    // LetRec: all binding vars are mutually bound in rhs and body.
+    let b1 = efv_test_binding(
+        10u32,
+        Expr.Sequential { e1: efv_test_val_expr(11u32), e2: efv_test_val_expr(40u32), kind: .NormalSeq }
+    )
+    let b2 = efv_test_binding(11u32, efv_test_val_expr(10u32))
+    let rec_expr = Expr.LetRec {
+        bindings: efv_test_vec2(b1, b2)
+        body: Expr.Sequential {
+            e1: efv_test_val_expr(10u32)
+            e2: efv_test_val_expr(12u32)
+            kind: .NormalSeq
+        }
+    }
+    let rf = free_in_expr_default(w, rec_expr)
+    assert efv_test_same_u32_set(rf.free_locals, efv_test_vec2(40u32, 12u32))
+
+    // Helper entry points.
+    let brake = free_in_binding_rhs(w, ExprFreeVarOptions.collect_all(), efv_test_binding(1u32, efv_test_val_expr(5u32)))
+    assert efv_test_same_u32_set(brake.free_locals, efv_test_vec1(5u32))
+    let bs = free_in_bindings(
+        w,
+        ExprFreeVarOptions.collect_all(),
+        efv_test_vec2(efv_test_binding(1u32, efv_test_val_expr(2u32)), efv_test_binding(2u32, efv_test_val_expr(3u32)))
+    )
+    assert efv_test_same_u32_set(bs.free_locals, efv_test_vec2(2u32, 3u32))
+}
+
+// ---------------------------------------------------------------------------
+// Match, decision trees, targets
+// ---------------------------------------------------------------------------
+
+test "expression freevars: match decision tree and targets" {
+    let w = ImportWorld.new_empty()
+    let tp1 = efv_test_add_typar(mut w, "a", Vec.new<TyparConstraint>())
+    let tp2 = efv_test_add_typar(mut w, "b", Vec.new<TyparConstraint>())
+    let tp3 = efv_test_add_typar(mut w, "c", Vec.new<TyparConstraint>())
+    let ent = efv_test_add_entity(mut w, "U")
+
+    let ucref = UnionCaseRef { tycon: ent.clone(), case_name: "Case".clone() }
+    let uc_test = DecisionTreeTest.UnionCase {
+        ucref: ucref.clone()
+        tinst: efv_test_vec1(efv_test_var(tp1))
+    }
+    let tf = free_in_decision_tree_test(w, ExprFreeVarOptions.collect_all(), uc_test.clone())
+    assert efv_test_same_typar_set(tf.clone(), efv_test_vec1(tp1))
+    assert efv_test_has_tycon(w, tf, ent.clone())
+
+    let len_test = DecisionTreeTest.ArrayLength { length: 3i32, ty: efv_test_var(tp1) }
+    let ltf = free_in_decision_tree_test(w, ExprFreeVarOptions.collect_all(), len_test)
+    assert efv_test_same_typar_set(ltf, efv_test_vec1(tp1))
+    let inst_test = DecisionTreeTest.IsInst { source: efv_test_var(tp1), target: efv_test_var(tp2) }
+    let itf = free_in_decision_tree_test(w, ExprFreeVarOptions.collect_all(), inst_test)
+    assert efv_test_same_typar_set(itf, efv_test_vec2(tp1, tp2))
+    let ctest = free_in_decision_tree_test(
+        w,
+        ExprFreeVarOptions.collect_all(),
+        DecisionTreeTest.Const { value: Const.Unit }
+    )
+    assert ctest.is_empty()
+    let ntest = free_in_decision_tree_test(w, ExprFreeVarOptions.collect_all(), DecisionTreeTest.IsNull)
+    assert ntest.is_empty()
+
+    let case1 = DecisionTreeCase {
+        discriminator: uc_test
+        case_tree: DecisionTree.Success {
+            results: efv_test_vec2(efv_test_val_expr(2u32), efv_test_val_expr(3u32))
+            target_num: 0
+        }
+    }
+    let default_tree = DecisionTree.Bind {
+        binding: efv_test_binding(4u32, efv_test_val_expr(5u32))
+        body: Box.new(DecisionTree.Success {
+            results: efv_test_vec2(efv_test_val_expr(4u32), efv_test_val_expr(6u32))
+            target_num: 1
+        })
+    }
+    let dtree = DecisionTree.Switch {
+        input: efv_test_val_expr(1u32)
+        cases: efv_test_vec1(case1)
+        default_opt: Option.Some(Box.new(default_tree))
+        range: PRange.dummy()
+    }
+    let df = free_in_decision_tree(w, ExprFreeVarOptions.collect_all(), dtree.clone())
+    assert df.free_locals.len() == 5u64
+    assert df.free_locals.contains(1u32)
+    assert df.free_locals.contains(2u32)
+    assert df.free_locals.contains(3u32)
+    assert df.free_locals.contains(5u32)
+    assert df.free_locals.contains(6u32)
+    assert !df.free_locals.contains(4u32)
+    assert efv_test_same_typar_set(df.clone(), efv_test_vec1(tp1))
+    assert efv_test_has_tycon(w, df, ent.clone())
+
+    let target = DecisionTreeTarget {
+        bound_vals: efv_test_vec1(7u32)
+        target_expr: Expr.Sequential {
+            e1: efv_test_val_expr(7u32)
+            e2: efv_test_val_expr(8u32)
+            kind: .NormalSeq
+        }
+    }
+    let tgt = free_in_decision_tree_target(w, ExprFreeVarOptions.collect_all(), target.clone())
+    assert efv_test_same_u32_set(tgt.free_locals, efv_test_vec1(8u32))
+
+    let match_expr = Expr.Match {
+        decision: dtree
+        targets: efv_test_vec2(
+            target,
+            DecisionTreeTarget { bound_vals: Vec.new<u32>(), target_expr: efv_test_val_expr(9u32) }
+        )
+        ty: efv_test_var(tp2)
+    }
+    let mf = free_in_expr_default(w, match_expr)
+    assert mf.free_locals.contains(1u32)
+    assert mf.free_locals.contains(2u32)
+    assert mf.free_locals.contains(3u32)
+    assert mf.free_locals.contains(5u32)
+    assert mf.free_locals.contains(6u32)
+    assert saved_has_u32(mf.free_locals, 8u32)
+    assert saved_has_u32(mf.free_locals, 9u32)
+    assert !mf.free_locals.contains(4u32)
+    assert !mf.free_locals.contains(7u32)
+    assert mf.free_tyvars.free_typars.contains(tp1)
+    assert mf.free_tyvars.free_typars.contains(tp2)
+    assert !mf.free_tyvars.free_typars.contains(tp3)
+}
+
+fn saved_has_u32(xs: Vec<u32>, id: u32) -> bool {
+    xs.contains(id)
+}
+
+// ---------------------------------------------------------------------------
+// Objects, static optimization, quote, witness
+// ---------------------------------------------------------------------------
+
+test "expression freevars: object expression and methods" {
+    let w = ImportWorld.new_empty()
+    let tp_slot = efv_test_add_typar(mut w, "slot", Vec.new<TyparConstraint>())
+    let tp_param = efv_test_add_typar(mut w, "param", Vec.new<TyparConstraint>())
+    let tp_bound = efv_test_add_typar(mut w, "bound", Vec.new<TyparConstraint>())
+    let tp_con = efv_test_add_typar(mut w, "con", Vec.new<TyparConstraint>())
+    let tp_obj = efv_test_add_typar(mut w, "obj", Vec.new<TyparConstraint>())
+    let tp_iface = efv_test_add_typar(mut w, "iface", Vec.new<TyparConstraint>())
+    let ent = efv_test_add_entity(mut w, "ObjEnt")
+
+    // Give the bound typar an outer constraint to ensure it is collected then bound.
+    let tp_bound2 = efv_test_add_typar(
+        mut w,
+        "bound2",
+        efv_test_vec1(TyparConstraint.CoercesTo { ty: efv_test_var(tp_con) })
+    )
+
+    let slot_sig = efv_test_slot_sig(
+        efv_test_vec_app(ent.clone(), tp_slot),
+        Vec.new<u32>(),
+        efv_test_vec1(tp_bound2),
+        efv_test_vec1(efv_test_slot_param(efv_test_var(tp_param))),
+        Option.Some(efv_test_var(tp_con))
+    )
+    let method = efv_test_obj_method(
+        slot_sig.clone(),
+        efv_test_vec1(tp_bound2),
+        efv_test_vec1(efv_test_vec1(20u32)),
+        Expr.Sequential {
+            e1: efv_test_val_expr(20u32)
+            e2: efv_test_val_expr(21u32)
+            kind: .NormalSeq
+        }
+    )
+    let mf = free_in_obj_expr_method(w, ExprFreeVarOptions.collect_all(), method.clone())
+    assert efv_test_same_u32_set(mf.free_locals, efv_test_vec1(21u32))
+    assert mf.free_tyvars.free_typars.contains(tp_slot)
+    assert mf.free_tyvars.free_typars.contains(tp_param)
+    assert mf.free_tyvars.free_typars.contains(tp_con)
+    assert !mf.free_tyvars.free_typars.contains(tp_bound2)
+    assert efv_test_has_tycon(w, mf, ent.clone())
+
+    // Obj: base_val bound, base-call/overrides/interfaces traversed, and
+    // method-local flags are protected (cleared) at the object boundary.
+    let protected_method = efv_test_obj_method(
+        efv_test_slot_sig(
+            efv_test_var(tp_slot),
+            Vec.new<u32>(),
+            Vec.new<u32>(),
+            Vec.new<SlotParam>(),
+            Option.None
+        ),
+        Vec.new<u32>(),
+        Vec.new<Vec<u32>>(),
+        Expr.Val {
+            val_ref: ValRef.Local { id: 30u32 }
+            flags: ValUseFlag.VSlotDirectCall
+        }
+    )
+    let obj = Expr.Obj {
+        ty: efv_test_var(tp_obj)
+        base_val: Option.Some(10u32)
+        ctor_call: Expr.Sequential {
+            e1: efv_test_val_expr(10u32)
+            e2: efv_test_val_expr(11u32)
+            kind: .NormalSeq
+        }
+        overrides: efv_test_vec1(protected_method)
+        interfaces: efv_test_vec1((
+            efv_test_var(tp_iface),
+            efv_test_vec1(efv_test_obj_method(
+                efv_test_slot_sig(
+                    efv_test_var(tp_param),
+                    Vec.new<u32>(),
+                    Vec.new<u32>(),
+                    Vec.new<SlotParam>(),
+                    Option.None
+                ),
+                Vec.new<u32>(),
+                Vec.new<Vec<u32>>(),
+                efv_test_val_expr(31u32)
+            ))
+        ))
+    }
+    let ofvs = free_in_expr_default(w, obj)
+    assert !ofvs.uses_method_local_constructs
+    assert efv_test_same_u32_set(ofvs.free_locals, efv_test_vec3(11u32, 30u32, 31u32))
+    assert ofvs.free_tyvars.free_typars.contains(tp_obj)
+    assert ofvs.free_tyvars.free_typars.contains(tp_slot)
+    assert ofvs.free_tyvars.free_typars.contains(tp_iface)
+    assert ofvs.free_tyvars.free_typars.contains(tp_param)
+    assert !ofvs.free_locals.contains(10u32)
+    assert !ofvs.free_tyvars.free_typars.contains(tp_bound)
+}
+
+test "expression freevars: static optimization, quote, witness arg" {
+    let w = ImportWorld.new_empty()
+    let tp1 = efv_test_add_typar(mut w, "a", Vec.new<TyparConstraint>())
+    let tp2 = efv_test_add_typar(mut w, "b", Vec.new<TyparConstraint>())
+    let tp3 = efv_test_add_typar(mut w, "c", Vec.new<TyparConstraint>())
+    let tp4 = efv_test_add_typar(mut w, "d", Vec.new<TyparConstraint>())
+    let tp5 = efv_test_add_typar(mut w, "e", Vec.new<TyparConstraint>())
+    let tp6 = efv_test_add_typar(mut w, "f", Vec.new<TyparConstraint>())
+
+    let stat = Expr.StaticOptimization {
+        constraints: efv_test_vec2(
+            StaticOptimization.TTyconEqualsTycon { ty1: efv_test_var(tp1), ty2: efv_test_var(tp2) },
+            StaticOptimization.TTyconIsStruct { ty: efv_test_var(tp3) }
+        )
+        expr: efv_test_val_expr(1u32)
+        alt_expr: efv_test_val_expr(2u32)
+    }
+    let sf = free_in_expr_default(w, stat)
+    assert efv_test_same_typar_set(sf, efv_test_vec3(tp1, tp2, tp3))
+    assert efv_test_same_u32_set(sf.free_locals, efv_test_vec2(1u32, 2u32))
+
+    let quote = Expr.Quote { expr: efv_test_val_expr(3u32), ty: efv_test_var(tp4) }
+    let qf = free_in_expr_default(w, quote)
+    assert efv_test_same_typar_set(qf, efv_test_vec1(tp4))
+    assert efv_test_same_u32_set(qf.free_locals, efv_test_vec1(3u32))
+
+    let info = efv_test_trait_info(
+        efv_test_vec1(efv_test_var(tp1)),
+        efv_test_vec1(efv_test_var(tp2)),
+        Option.Some(efv_test_var(tp3)),
+        Option.Some(TraitConstraintSln.FsMethSln {
+            ty: efv_test_var(tp4)
+            vref: ValRef.Local { id: 99u32 }
+            minst: efv_test_vec1(efv_test_var(tp5))
+            static_ty_opt: Option.Some(efv_test_var(tp6))
+        })
+    )
+    let wf = free_in_expr_default(w, Expr.WitnessArg { trait_info: info })
+    assert wf.free_tyvars.free_typars.contains(tp1)
+    assert wf.free_tyvars.free_typars.contains(tp2)
+    assert wf.free_tyvars.free_typars.contains(tp3)
+    assert wf.free_tyvars.free_typars.contains(tp4)
+    assert wf.free_tyvars.free_typars.contains(tp5)
+    assert wf.free_tyvars.free_typars.contains(tp6)
+    assert efv_test_same_u32_set(wf.free_trait_solutions, efv_test_vec1(99u32))
+    assert wf.free_locals.len() == 0u64
+
+    // Trait solution nested in a bound typar's constraint is still reported.
+    let nested_tp = efv_test_add_typar(
+        mut w,
+        "nested",
+        efv_test_vec1(TyparConstraint.MayResolveMember {
+            info: efv_test_trait_info(
+                Vec.new<TType>(),
+                Vec.new<TType>(),
+                Option.None,
+                Option.Some(TraitConstraintSln.FsMethSln {
+                    ty: efv_test_var(tp1)
+                    vref: ValRef.Local { id: 55u32 }
+                    minst: Vec.new<TType>()
+                    static_ty_opt: Option.None
+                })
+            )
+        })
+    )
+    let nested = Expr.TyChoose {
+        type_params: efv_test_vec1(nested_tp)
+        body: efv_test_val_expr(7u32)
+    }
+    let nf = free_in_expr_default(w, nested)
+    assert efv_test_same_u32_set(nf.free_trait_solutions, efv_test_vec1(55u32))
+    assert efv_test_same_u32_set(nf.free_locals, efv_test_vec1(7u32))
+}

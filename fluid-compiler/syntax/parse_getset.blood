@@ -1,0 +1,803 @@
+/// Port of `ParseHelpers.mkSynMemberDefnGetSet` and helpers for property
+/// get/set member definitions.
+namespace syntax
+
+pub struct GetSetElement {
+    pub m_opt_inline: Option<util.Range>
+    pub opt_attrs: Vec<SynAttributeList>
+    pub binding_pat: SynPat
+    pub m_bind_lhs: util.Range
+    pub opt_return_type: Option<(Option<util.Range>, SynReturnInfo)>
+    pub m_equals: Option<util.Range>
+    pub expr: SynExpr
+    pub m_expr: util.Range
+}
+
+pub struct GetSetState {
+    pub has_get: bool
+    pub has_set: bool
+}
+
+pub fn pv_get_set_element(
+    m_opt_inline: Option<util.Range>,
+    move opt_attrs: Vec<SynAttributeList>,
+    move binding_pat: SynPat,
+    m_bind_lhs: util.Range,
+    move opt_return_type: Option<(Option<util.Range>, SynReturnInfo)>,
+    m_equals: Option<util.Range>,
+    move expr: SynExpr,
+    m_expr: util.Range,
+) -> ParseValue {
+    let ret_pv = match opt_return_type {
+        .None => pv_none(),
+        .Some(ri) => {
+            let (mc, syn_ret) = ri
+            pv_some(pv_tuple2(pv_opt_range(mc), pv_return_info(syn_ret)))
+        }
+    }
+    pv_tuple7(
+        pv_opt_range(m_opt_inline),
+        pv_attr_list_vec(move opt_attrs),
+        pv_tuple2(pv_pat(move binding_pat), pv_range(m_bind_lhs)),
+        ret_pv,
+        pv_opt_range(m_equals),
+        pv_expr(move expr),
+        pv_range(m_expr),
+    )
+}
+
+fn as_opt_range_pv(move v: ParseValue) -> Option<util.Range> {
+    match as_opt(move v) {
+        POpt.None => .None,
+        POpt.Some(x) => .Some(as_range(x))
+    }
+}
+
+pub fn as_get_set_element(move v: ParseValue) -> GetSetElement {
+    let parts: Vec<ParseValue> = as_tuple_vec(v)
+    let p0 = pv_take_tuple(mut parts, 0u64)
+    let p1 = pv_take_tuple(mut parts, 1u64)
+    let p2 = pv_take_tuple(mut parts, 2u64)
+    let p3 = pv_take_tuple(mut parts, 3u64)
+    let p4 = pv_take_tuple(mut parts, 4u64)
+    let p5 = pv_take_tuple(mut parts, 5u64)
+    let p6 = pv_take_tuple(mut parts, 6u64)
+    let m_opt_inline = as_opt_range_pv(p0)
+    let opt_attrs = as_attr_list_vec(p1)
+    let pat_parts = as_tuple_vec(p2)
+    let binding_pat = as_pat(pv_take_tuple(mut pat_parts, 0u64))
+    let m_bind_lhs = as_range(pv_take_tuple(mut pat_parts, 1u64))
+    let opt_return_type: Option<(Option<util.Range>, SynReturnInfo)> = match as_opt(p3) {
+        POpt.None => .None,
+        POpt.Some(x) => {
+            let rp = as_tuple_vec(x)
+            let m = as_opt_range_pv(pv_take_tuple(mut rp, 0u64))
+            let ri = as_return_info(pv_take_tuple(mut rp, 1u64))
+            .Some((m, ri))
+        }
+    }
+    let m_equals = as_opt_range_pv(p4)
+    let expr = as_expr(p5)
+    let m_expr = as_range(p6)
+    GetSetElement { m_opt_inline, opt_attrs, binding_pat, m_bind_lhs, opt_return_type, m_equals, expr, m_expr }
+}
+
+fn mark_applies_to_getter_setter(move lists: Vec<SynAttributeList>) -> Vec<SynAttributeList> {
+    let out = Vec.with_capacity<SynAttributeList>(lists.len())
+    for lst in move lists {
+        match lst {
+            SynAttributeList { attributes, range } => {
+                let attrs = Vec.with_capacity<SynAttribute>(attributes.len())
+                for a in move attributes {
+                    match a {
+                        SynAttribute { type_name, arg_expr, target, applies_to_getter_and_setter: _old, range } => {
+                            attrs.push(SynAttribute {
+                                type_name
+                                arg_expr
+                                target
+                                applies_to_getter_and_setter: true
+                                range
+                            })
+                        }
+                    }
+                }
+                out.push(SynAttributeList { attributes: attrs, range })
+            }
+        }
+    }
+    out
+}
+
+pub fn erase_get_set_ident(opt: Option<Ident>) -> Option<util.Range> {
+    match opt {
+        .Some(ident) => {
+            if ident.id_text == "get" { .Some(ident.id_range) }
+            else if ident.id_text == "set" { .Some(ident.id_range) }
+            else { .None }
+        }
+        .None => .None
+    }
+}
+
+enum GetSetIdentKind {
+    Get(util.Range)
+    Set(util.Range)
+    Other
+}
+
+fn get_set_ident_kind(opt: Option<Ident>) -> GetSetIdentKind {
+    match opt {
+        .Some(ident) => {
+            if ident.id_text == "get" { GetSetIdentKind.Get(ident.id_range) }
+            else if ident.id_text == "set" { GetSetIdentKind.Set(ident.id_range) }
+            else { GetSetIdentKind.Other }
+        }
+        .None => GetSetIdentKind.Other
+    }
+}
+
+fn getset_name_of_pat(p: SynPat) -> Option<str> {
+    match p {
+        SynPat.LongIdent { long_dot_id, .. } => {
+            match long_dot_id {
+                SynLongIdent.SynLongIdent { id, .. } => if id.len() == 1u64 { .Some(id[0u64].id_text.clone()) } else { .None }
+            }
+        }
+        SynPat.Named { ident, .. } => match ident {
+            SynIdent.SynIdent { ident: id, .. } => .Some(id.id_text.clone())
+        }
+        SynPat.As { rhs_pat, .. } => match rhs_pat {
+            SynPat.Named { ident, .. } => match ident {
+                SynIdent.SynIdent { ident: id, .. } => .Some(id.id_text.clone())
+            }
+            _ => .None
+        }
+        SynPat.Typed { pat, .. } => getset_name_of_pat(pat.clone()),
+        SynPat.Attrib { pat, .. } => getset_name_of_pat(pat.clone()),
+        _ => .None
+    }
+}
+
+fn adjust_value_arg(value_arg: Vec<SynArgInfo>) -> Vec<SynArgInfo> {
+    if value_arg.len() == 1u64 {
+        value_arg
+    } else {
+        syn_info_unnamed_top_arg()
+    }
+}
+
+fn append_arg_infos(move a: Vec<SynArgInfo>, move b: Vec<SynArgInfo>) -> Vec<SynArgInfo> {
+    let out = Vec.with_capacity<SynArgInfo>(a.len() + b.len())
+    for x in move a { out.push(x) }
+    for x in move b { out.push(x) }
+    out
+}
+
+fn adjust_getset_val_info(
+    mut env: ParseEnv,
+    member_kind: SynMemberKind,
+    move val_syn_info: SynValInfo,
+    is_instance: bool,
+    m_whole_bind_lhs: util.Range,
+) -> SynValInfo fails { ParseAbort } {
+    match move val_syn_info {
+        SynValInfo.SynValInfo { curried_arg_infos, return_info } => {
+            let is_get = match member_kind { .PropertyGet => true, _ => false }
+            let is_set = match member_kind { .PropertySet => true, _ => false }
+            if is_get {
+                if !is_instance {
+                    if curried_arg_infos.len() == 0u64 {
+                        let _: () = raise_parse_error_at(mut env, m_whole_bind_lhs, util.fscomp.pars_getter_must_have_at_least_one_argument())?
+                    }
+                    let index = match curried_arg_infos.try_remove(0u64) { .Some(x) => x, .None => Vec.new<SynArgInfo>() }
+                    if curried_arg_infos.len() > 0u64 {
+                        report_parse_error_at(mut env, m_whole_bind_lhs, util.fscomp.pars_getter_at_most_one_argument())
+                    }
+                    let args = Vec.with_capacity<Vec<SynArgInfo>>(1u64)
+                    args.push(index)
+                    SynValInfo.SynValInfo { curried_arg_infos: args, return_info }
+                } else {
+                    if curried_arg_infos.len() == 1u64 {
+                        let _: () = raise_parse_error_at(mut env, m_whole_bind_lhs, util.fscomp.pars_getter_must_have_at_least_one_argument())?
+                    }
+                    if curried_arg_infos.len() == 0u64 {
+                        let _: () = raise_parse_error_at(mut env, m_whole_bind_lhs, util.fscomp.pars_getter_must_have_at_least_one_argument())?
+                    }
+                    let this_arg = match curried_arg_infos.try_remove(0u64) { .Some(x) => x, .None => Vec.new<SynArgInfo>() }
+                    let index = match curried_arg_infos.try_remove(0u64) { .Some(x) => x, .None => Vec.new<SynArgInfo>() }
+                    if curried_arg_infos.len() > 0u64 {
+                        report_parse_error_at(mut env, m_whole_bind_lhs, util.fscomp.pars_getter_at_most_one_argument())
+                    }
+                    let args = Vec.with_capacity<Vec<SynArgInfo>>(2u64)
+                    args.push(this_arg)
+                    args.push(index)
+                    SynValInfo.SynValInfo { curried_arg_infos: args, return_info }
+                }
+            } else if is_set {
+                let n = curried_arg_infos.len()
+                if is_instance {
+                    if n == 2u64 {
+                        let this_arg = match curried_arg_infos.try_remove(0u64) { .Some(x) => x, .None => Vec.new<SynArgInfo>() }
+                        let value_arg = match curried_arg_infos.try_remove(0u64) { .Some(x) => x, .None => Vec.new<SynArgInfo>() }
+                        let args = Vec.with_capacity<Vec<SynArgInfo>>(2u64)
+                        args.push(this_arg)
+                        args.push(adjust_value_arg(value_arg))
+                        SynValInfo.SynValInfo { curried_arg_infos: args, return_info }
+                    } else if n >= 3u64 {
+                        let this_arg = match curried_arg_infos.try_remove(0u64) { .Some(x) => x, .None => Vec.new<SynArgInfo>() }
+                        let index_args = match curried_arg_infos.try_remove(0u64) { .Some(x) => x, .None => Vec.new<SynArgInfo>() }
+                        let value_arg = match curried_arg_infos.try_remove(0u64) { .Some(x) => x, .None => Vec.new<SynArgInfo>() }
+                        if curried_arg_infos.len() > 0u64 {
+                            report_parse_error_at(mut env, m_whole_bind_lhs, util.fscomp.pars_setter_at_most_two_arguments())
+                        }
+                        let args = Vec.with_capacity<Vec<SynArgInfo>>(2u64)
+                        args.push(this_arg)
+                        args.push(append_arg_infos(index_args, adjust_value_arg(value_arg)))
+                        SynValInfo.SynValInfo { curried_arg_infos: args, return_info }
+                    } else {
+                        let _: () = raise_parse_error_at(mut env, m_whole_bind_lhs, util.fscomp.pars_invalid_property())?
+                        SynValInfo.SynValInfo { curried_arg_infos, return_info }
+                    }
+                } else {
+                    if n == 1u64 {
+                        let value_arg = match curried_arg_infos.try_remove(0u64) { .Some(x) => x, .None => Vec.new<SynArgInfo>() }
+                        let args = Vec.with_capacity<Vec<SynArgInfo>>(1u64)
+                        args.push(adjust_value_arg(value_arg))
+                        SynValInfo.SynValInfo { curried_arg_infos: args, return_info }
+                    } else if n >= 2u64 {
+                        let index_args = match curried_arg_infos.try_remove(0u64) { .Some(x) => x, .None => Vec.new<SynArgInfo>() }
+                        let value_arg = match curried_arg_infos.try_remove(0u64) { .Some(x) => x, .None => Vec.new<SynArgInfo>() }
+                        if curried_arg_infos.len() > 0u64 {
+                            report_parse_error_at(mut env, m_whole_bind_lhs, util.fscomp.pars_setter_at_most_two_arguments())
+                        }
+                        let args = Vec.with_capacity<Vec<SynArgInfo>>(1u64)
+                        args.push(append_arg_infos(index_args, adjust_value_arg(value_arg)))
+                        SynValInfo.SynValInfo { curried_arg_infos: args, return_info }
+                    } else {
+                        let _: () = raise_parse_error_at(mut env, m_whole_bind_lhs, util.fscomp.pars_invalid_property())?
+                        SynValInfo.SynValInfo { curried_arg_infos, return_info }
+                    }
+                }
+            } else {
+                let _: () = raise_parse_error_at(mut env, m_whole_bind_lhs, util.fscomp.pars_invalid_property())?
+                SynValInfo.SynValInfo { curried_arg_infos, return_info }
+            }
+        }
+    }
+}
+
+fn merge_getset_vis(mut env: ParseEnv, m_whole_bind_lhs: util.Range, lid_vis_inner: Option<SynAccess>, lid_vis_outer: Option<SynAccess>) -> Option<SynAccess> {
+    match lid_vis_inner {
+        .None => match lid_vis_outer {
+            .None => .None,
+            .Some(v) => .Some(v)
+        }
+        .Some(inner) => match lid_vis_outer {
+            .None => .Some(inner),
+            .Some(_) => {
+                report_error_r(mut env, m_whole_bind_lhs, util.fscomp.pars_multiple_accessibilities_for_get_set())
+                .Some(inner)
+            }
+        }
+    }
+}
+
+fn go_getset_pat(
+    mut env: ParseEnv,
+    m_whole_bind_lhs: util.Range,
+    move lid_out: SynLongIdent,
+    lid_vis_out: Option<SynAccess>,
+    move p: SynPat,
+) -> (SynPat, Option<Ident>) fails { ParseAbort } {
+    match move p {
+        SynPat.LongIdent { long_dot_id, extra_id: _e, typar_decls, arg_pats, accessibility, range: m } => {
+            let id_opt: Option<Ident> = match long_dot_id {
+                SynLongIdent.SynLongIdent { id, .. } => if id.len() == 1u64 { .Some(id[0u64].clone()) } else { .None }
+            }
+            let is_single = id_opt.is_some()
+            let id0 = match id_opt { .Some(x) => x, .None => { assert false } }
+            let args = match arg_pats {
+                SynArgPats.Pats { pats } => pats,
+                _ => { let _: () = raise_parse_error_at(mut env, m_whole_bind_lhs, util.fscomp.pars_invalid_declaration_syntax())?; Vec.new<SynPat>() }
+            }
+            let args2: Vec<SynPat> = if is_single && id0.id_text == "set" {
+                if args.len() == 2u64 {
+                    let p0 = args[0u64].clone()
+                    let p1 = args[1u64].clone()
+                    let r0 = SynPat.range(p0.clone())
+                    let r1 = SynPat.range(p1.clone())
+                    let paren_tuple: Option<(Vec<SynPat>, Vec<util.Range>, util.Range)> = match move p0 {
+                        SynPat.Paren { pat: inner, range: pr } => match move inner {
+                            SynPat.Tuple { is_struct, element_pats: index_pats, comma_ranges: commas, .. } => {
+                                if !is_struct { Option.Some((index_pats, commas, pr)) } else { Option.None }
+                            }
+                            _ => Option.None
+                        }
+                        _ => Option.None
+                    }
+                    match paren_tuple {
+                        .Some(t) => {
+                            let (index_pats, commas, index_pat_range) = t
+                            let merged = Vec.with_capacity<SynPat>(index_pats.len() + 1u64)
+                            for x in move index_pats { merged.push(x) }
+                            merged.push(p1)
+                            let tup = SynPat.Tuple {
+                                is_struct: false
+                                element_pats: merged
+                                comma_ranges: commas
+                                range: util.union_ranges(index_pat_range, r1)
+                            }
+                            let out = Vec.with_capacity<SynPat>(1u64)
+                            out.push(tup)
+                            out
+                        }
+                        .None => {
+                            let tup = SynPat.Tuple {
+                                is_struct: false
+                                element_pats: args
+                                comma_ranges: Vec.new<util.Range>()
+                                range: util.union_ranges(r0, r1)
+                            }
+                            let out = Vec.with_capacity<SynPat>(1u64)
+                            out.push(tup)
+                            out
+                        }
+                    }
+                } else if args.len() == 1u64 {
+                    args
+                } else {
+                    let _: () = raise_parse_error_at(mut env, m, util.fscomp.pars_set_syntax())?
+                    args
+                }
+            } else {
+                args
+            }
+            let vis_merged = merge_getset_vis(mut env, m_whole_bind_lhs, accessibility, lid_vis_out)
+            let pat = SynPat.LongIdent {
+                long_dot_id: lid_out
+                extra_id: .Some(id0.clone())
+                typar_decls
+                arg_pats: SynArgPats.Pats { pats: args2 }
+                accessibility: vis_merged
+                range: m
+            }
+            (pat, .Some(id0))
+        }
+        SynPat.Named { ident: _i, is_this_val: _t, accessibility, range: m } => {
+            let vis_merged = merge_getset_vis(mut env, m_whole_bind_lhs, accessibility, lid_vis_out)
+            let pats_empty = Vec.new<SynPat>()
+            let pat = SynPat.LongIdent {
+                long_dot_id: lid_out
+                extra_id: .None
+                typar_decls: .None
+                arg_pats: SynArgPats.Pats { pats: pats_empty }
+                accessibility: vis_merged
+                range: m
+            }
+            (pat, .None)
+        }
+        SynPat.As { lhs_pat: _lhs, rhs_pat, range: _r } => {
+            match move rhs_pat {
+                SynPat.Named { ident: _i, is_this_val: _t, accessibility, range: m } => {
+                    let vis_merged = merge_getset_vis(mut env, m_whole_bind_lhs, accessibility, lid_vis_out)
+                    let pats_empty = Vec.new<SynPat>()
+                    let pat = SynPat.LongIdent {
+                        long_dot_id: lid_out
+                        extra_id: .None
+                        typar_decls: .None
+                        arg_pats: SynArgPats.Pats { pats: pats_empty }
+                        accessibility: vis_merged
+                        range: m
+                    }
+                    (pat, .None)
+                }
+                _ => {
+                    let _: () = raise_parse_error_at(mut env, m_whole_bind_lhs, util.fscomp.pars_invalid_declaration_syntax())?
+                    (SynPat.Wild { range: m_whole_bind_lhs }, .None)
+                }
+            }
+        }
+        SynPat.Typed { pat: inner, target_type, range } => {
+            let (p2, id) = go_getset_pat(mut env, m_whole_bind_lhs, move lid_out, lid_vis_out, inner)?
+            (SynPat.Typed { pat: p2, target_type, range }, id)
+        }
+        SynPat.Attrib { pat: inner, attributes, range } => {
+            let (p2, id) = go_getset_pat(mut env, m_whole_bind_lhs, lid_out, lid_vis_out, inner)?
+            (SynPat.Attrib { pat: p2, attributes, range }, id)
+        }
+        SynPat.Wild { range: m } => (SynPat.Wild { range: m }, .None),
+        _ => {
+            let _: () = raise_parse_error_at(mut env, m_whole_bind_lhs, util.fscomp.pars_invalid_declaration_syntax())?
+            (SynPat.Wild { range: m_whole_bind_lhs }, .None)
+        }
+    }
+}
+
+fn try_mk_getset_member(
+    mut env: ParseEnv,
+    opt_inline: Option<util.Range>,
+    entry: GetSetElement,
+    mut state: GetSetState,
+    xml_doc: PreXmlDoc,
+    attrs_top: Vec<SynAttributeList>,
+    vis_no_longer_used: Option<SynAccess>,
+    flags: MemberFlagsBuilderAndLeading,
+    property_name_binding_pat: SynPat,
+    opt_property_type: Option<(Option<util.Range>, SynReturnInfo)>,
+    m_whole: util.Range,
+    range_start: util.Range,
+) -> Option<(SynMemberDefn, Option<Ident>)> fails { ParseAbort } {
+    let opt_inline_any = opt_inline.is_some() || entry.m_opt_inline.is_some()
+    let opt_attrs_marked = mark_applies_to_getter_setter(entry.opt_attrs.clone())
+    let combined_attrs = append_attr_lists(attrs_top.clone(), opt_attrs_marked)
+    let trivia = SynBindingTrivia {
+        leading_keyword: flags.leading_keyword
+        inline_keyword: entry.m_opt_inline
+        equals_range: entry.m_equals
+    }
+    let binding1 = mk_syn_binding(
+        xml_doc.clone(),
+        entry.binding_pat.clone(),
+        vis_no_longer_used,
+        opt_inline_any,
+        false,
+        entry.m_bind_lhs,
+        DebugPointAtBinding.NoneAtInvisible,
+        entry.opt_return_type.clone(),
+        entry.expr.clone(),
+        entry.m_expr,
+        Vec.new<(Vec<SynStaticOptimizationConstraint>, SynExpr)>(),
+        combined_attrs.clone(),
+        .Some(member_flags_of_builder(flags.builder, .Member)),
+        trivia,
+    )
+    let (vis1, is_inline1, attrs1, head_pat, m_bind_lhs_eff) = match binding1 {
+        SynBinding.SynBinding { accessibility, is_inline, attributes, head_pat, range, .. } => (accessibility, is_inline, attributes, head_pat, range)
+    }
+    let name_opt = getset_name_of_pat(head_pat.clone())
+    let name = match name_opt {
+        .Some(s) => s,
+        .None => {
+            let _: () = raise_parse_error_at(mut env, m_bind_lhs_eff, util.fscomp.pars_invalid_declaration_syntax())?
+            "".clone()
+        }
+    }
+    let member_kind_opt: Option<SynMemberKind> = if name == "get" {
+        if state.has_get {
+            report_parse_error_at(mut env, m_bind_lhs_eff, util.fscomp.pars_get_and_or_set_required())
+            Option.None
+        } else {
+            state.has_get = true
+            Option.Some(SynMemberKind.PropertyGet)
+        }
+    } else if name == "set" {
+        if state.has_set {
+            report_parse_error_at(mut env, m_bind_lhs_eff, util.fscomp.pars_get_and_or_set_required())
+            Option.None
+        } else {
+            state.has_set = true
+            Option.Some(SynMemberKind.PropertySet)
+        }
+    } else {
+        let _: () = raise_parse_error_at(mut env, m_bind_lhs_eff, util.fscomp.pars_get_and_or_set_required())?
+        Option.None
+    }
+    let member_kind = match member_kind_opt {
+        .Some(k) => k,
+        .None => return .None
+    }
+    match opt_property_type {
+        .Some(_) => report_error_r(mut env, m_bind_lhs_eff, util.fscomp.pars_type_annotations_on_get_set()),
+        .None => ()
+    }
+    let chosen_ret = match member_kind {
+        .PropertySet => entry.opt_return_type.clone(),
+        _ => match entry.opt_return_type {
+            .None => opt_property_type.clone(),
+            .Some(_) => entry.opt_return_type.clone()
+        }
+    }
+    let binding2 = mk_syn_binding(
+        PreXmlDoc.empty(),
+        entry.binding_pat.clone(),
+        vis1,
+        is_inline1,
+        false,
+        m_bind_lhs_eff,
+        DebugPointAtBinding.NoneAtInvisible,
+        chosen_ret.clone(),
+        entry.expr.clone(),
+        entry.m_expr,
+        Vec.new<(Vec<SynStaticOptimizationConstraint>, SynExpr)>(),
+        attrs1.clone(),
+        .Some(member_flags_of_builder(flags.builder, member_kind)),
+        trivia,
+    )
+    let (vis2, is_inline2, attrs2, doc2, val_syn_data2, pv, rhs_ret_info, rhs_expr, m_bind_lhs2, sp_bind, trivia2) = match binding2 {
+        SynBinding.SynBinding {
+            accessibility
+            is_inline
+            attributes
+            xml_doc
+            val_data
+            head_pat
+            return_info
+            expr
+            range
+            debug_point
+            trivia
+            ..
+        } => (accessibility, is_inline, attributes, xml_doc, val_data, head_pat, return_info, expr, range, debug_point, trivia)
+    }
+    let m_whole_bind_lhs = union_range_with_list_by(m_bind_lhs2, attrs2, { a => a.range })
+    let val_syn_info_raw = match val_syn_data2 {
+        SynValData.SynValData { val_info, .. } => val_info
+    }
+    let mem_flags = member_flags_of_builder(flags.builder, member_kind)
+    let val_syn_info = adjust_getset_val_info(mut env, member_kind, val_syn_info_raw, mem_flags.is_instance, m_whole_bind_lhs)?
+    let val_syn_data = SynValData.SynValData {
+        member_flags: .Some(mem_flags)
+        val_info: val_syn_info
+        this_id_opt: .None
+    }
+    let binding_outer = mk_syn_binding(
+        xml_doc.clone(),
+        property_name_binding_pat.clone(),
+        vis2,
+        opt_inline_any,
+        false,
+        m_whole_bind_lhs,
+        sp_bind,
+        chosen_ret,
+        entry.expr.clone(),
+        entry.m_expr,
+        Vec.new<(Vec<SynStaticOptimizationConstraint>, SynExpr)>(),
+        attrs2.clone(),
+        .Some(member_flags_of_builder(flags.builder, .Member)),
+        trivia2,
+    )
+    let (doc2_outer, binding_pat_outer) = match binding_outer {
+        SynBinding.SynBinding { xml_doc, head_pat, .. } => (xml_doc, head_pat)
+    }
+    let lid_out_opt: Option<(SynLongIdent, Option<SynAccess>)> = match binding_pat_outer {
+        SynPat.LongIdent { long_dot_id, typar_decls, arg_pats, accessibility, .. } => {
+            let typars_none = typar_decls.is_none()
+            let args_empty = match arg_pats { SynArgPats.Pats { pats } => pats.len() == 0u64, _ => false }
+            if typars_none && args_empty { .Some((long_dot_id, accessibility)) } else { .None }
+        }
+        SynPat.Named { ident, accessibility, .. } => {
+            let SynIdent.SynIdent { ident: id, .. } = ident
+            let ids = Vec.with_capacity<Ident>(1u64)
+            ids.push(id)
+            let tr = Vec.with_capacity<Option<IdentTrivia>>(1u64)
+            tr.push(.None)
+            Option.Some((SynLongIdent.SynLongIdent { id: ids, dot_ranges: Vec.new<util.Range>(), trivia: tr }, accessibility))
+        }
+        SynPat.As { rhs_pat, .. } => match rhs_pat {
+            SynPat.Named { ident, accessibility, .. } => {
+                let SynIdent.SynIdent { ident: id, .. } = ident
+                let ids = Vec.with_capacity<Ident>(1u64)
+                ids.push(id)
+                let tr = Vec.with_capacity<Option<IdentTrivia>>(1u64)
+                tr.push(.None)
+                Option.Some((SynLongIdent.SynLongIdent { id: ids, dot_ranges: Vec.new<util.Range>(), trivia: tr }, accessibility))
+            }
+            _ => Option.None
+        }
+        _ => .None
+    }
+    let (lid_out, lid_vis_out) = match lid_out_opt {
+        .Some(x) => x,
+        .None => {
+            let _: () = raise_parse_error_at(mut env, m_whole_bind_lhs, util.fscomp.pars_invalid_declaration_syntax())?
+            let empty: (SynLongIdent, Option<SynAccess>) = (SynLongIdent.SynLongIdent { id: Vec.new<Ident>(), dot_ranges: Vec.new<util.Range>(), trivia: Vec.new<Option<IdentTrivia>>() }, Option.None)
+            empty
+        }
+    }
+    let (binding_pat_adjusted, get_or_set_ident_opt) = go_getset_pat(mut env, m_whole_bind_lhs, move lid_out, lid_vis_out, pv)?
+    let xml_doc_adjusted = PreXmlDoc.merge(doc2_outer, doc2)
+    let final_binding = SynBinding.SynBinding {
+        accessibility: vis2
+        kind: .Normal
+        is_inline: is_inline2
+        is_mutable: false
+        attributes: attrs2
+        xml_doc: xml_doc_adjusted.clone()
+        val_data: val_syn_data
+        head_pat: binding_pat_adjusted
+        return_info: rhs_ret_info
+        expr: rhs_expr
+        range: m_whole_bind_lhs
+        debug_point: sp_bind
+        trivia: trivia2
+    }
+    let member_range = union_range_with_xml_doc(xml_doc_adjusted, util.union_ranges(range_start, m_whole))
+    let _ = m_whole
+    .Some((SynMemberDefn.Member { member_defn: AstRef.new(final_binding), range: member_range }, get_or_set_ident_opt))
+}
+
+pub fn mk_syn_member_defn_get_set(
+    mut env: ParseEnv,
+    opt_inline: Option<util.Range>,
+    m_with: util.Range,
+    move elements: Vec<GetSetElement>,
+    m_and: Option<util.Range>,
+    m_whole: util.Range,
+    move property_name_binding_pat: SynPat,
+    move opt_property_type: Option<(Option<util.Range>, SynReturnInfo)>,
+    vis_no_longer_used: Option<SynAccess>,
+    flags: MemberFlagsBuilderAndLeading,
+    move attrs: Vec<SynAttributeList>,
+    range_start: util.Range,
+) -> Vec<SynMemberDefn> fails { ParseAbort } {
+    let xml_doc = grab_xml_doc_at_range_start(mut env, attrs, range_start)
+    let n = elements.len()
+    let mut_state = GetSetState { has_get: false, has_set: false }
+    if n == 1u64 {
+        let e = match elements.try_remove(0u64) { .Some(x) => x, .None => { assert false } }
+        let result = try_mk_getset_member(mut env, opt_inline, e, mut mut_state, xml_doc.clone(), attrs.clone(), vis_no_longer_used, flags, property_name_binding_pat.clone(), opt_property_type.clone(), m_whole, range_start)?
+        match result {
+            .None => Vec.new<SynMemberDefn>()
+            .Some(pair) => {
+                let (member_defn, ident_opt) = pair
+                match ident_opt {
+                    .None => {
+                        let out = Vec.with_capacity<SynMemberDefn>(1u64)
+                        out.push(member_defn)
+                        out
+                    }
+                    .Some(ident) => {
+                        if ident.id_text == "get" {
+                            let trivia = SynMemberGetSetTrivia {
+                                inline_keyword: opt_inline
+                                with_keyword: m_with
+                                get_keyword: .Some(ident.id_range)
+                                and_keyword: .None
+                                set_keyword: .None
+                            }
+                            match member_defn {
+                                SynMemberDefn.Member { member_defn: r, range: m } => {
+                                    let out = Vec.with_capacity<SynMemberDefn>(1u64)
+                                    out.push(SynMemberDefn.GetSetMember { member_defn_for_get: .Some(r), member_defn_for_set: .None, range: m, trivia })
+                                    out
+                                }
+                                _ => Vec.new<SynMemberDefn>()
+                            }
+                        } else {
+                            let trivia = SynMemberGetSetTrivia {
+                                inline_keyword: opt_inline
+                                with_keyword: m_with
+                                get_keyword: .None
+                                and_keyword: .None
+                                set_keyword: .Some(ident.id_range)
+                            }
+                            match member_defn {
+                                SynMemberDefn.Member { member_defn: r, range: m } => {
+                                    let out = Vec.with_capacity<SynMemberDefn>(1u64)
+                                    out.push(SynMemberDefn.GetSetMember { member_defn_for_get: .None, member_defn_for_set: .Some(r), range: m, trivia })
+                                    out
+                                }
+                                _ => Vec.new<SynMemberDefn>()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else if n == 2u64 {
+        let e1 = match elements.try_remove(0u64) { .Some(x) => x, .None => { assert false } }
+        let e2 = match elements.try_remove(0u64) { .Some(x) => x, .None => { assert false } }
+        let r1 = try_mk_getset_member(mut env, opt_inline, e1, mut mut_state, xml_doc.clone(), attrs.clone(), vis_no_longer_used, flags, property_name_binding_pat.clone(), opt_property_type.clone(), m_whole, range_start)?
+        let r2 = try_mk_getset_member(mut env, opt_inline, e2, mut mut_state, xml_doc.clone(), attrs.clone(), vis_no_longer_used, flags, property_name_binding_pat.clone(), opt_property_type.clone(), m_whole, range_start)?
+        // Both present: identify get and set by identifiers.
+        match r1 {
+            .Some(p1) => match r2 {
+                .Some(p2) => {
+                    let (md1, id1) = p1
+                    let (md2, id2) = p2
+                    let k1 = get_set_ident_kind(id1.clone())
+                    let k2 = get_set_ident_kind(id2.clone())
+                    match md1 {
+                        SynMemberDefn.Member { member_defn: b1, range: m1 } => match md2 {
+                            SynMemberDefn.Member { member_defn: b2, range: m2 } => {
+                                let combo: Option<(AstRef<SynBinding>, util.Range, AstRef<SynBinding>, util.Range, util.Range, util.Range)> = match k1 {
+                                    GetSetIdentKind.Get(m_get) => match k2 {
+                                        GetSetIdentKind.Set(m_set) => Option.Some((b1, m1, b2, m2, m_get, m_set)),
+                                        _ => Option.None
+                                    },
+                                    GetSetIdentKind.Set(m_set) => match k2 {
+                                        GetSetIdentKind.Get(m_get) => Option.Some((b2, m2, b1, m1, m_get, m_set)),
+                                        _ => Option.None
+                                    },
+                                    _ => Option.None
+                                }
+                                match combo {
+                                    .Some(c) => {
+                                        let (get_b, _gm, set_b, _sm, m_get, m_set) = c
+                                        let range = util.union_ranges(m1, m2)
+                                        let trivia = SynMemberGetSetTrivia {
+                                            inline_keyword: opt_inline
+                                            with_keyword: m_with
+                                            get_keyword: .Some(m_get)
+                                            and_keyword: m_and
+                                            set_keyword: .Some(m_set)
+                                        }
+                                        let out = Vec.with_capacity<SynMemberDefn>(1u64)
+                                        out.push(SynMemberDefn.GetSetMember { member_defn_for_get: .Some(get_b), member_defn_for_set: .Some(set_b), range, trivia })
+                                        out
+                                    }
+                                    .None => Vec.new<SynMemberDefn>()
+                                }
+                            }
+                            _ => Vec.new<SynMemberDefn>()
+                        }
+                        _ => Vec.new<SynMemberDefn>()
+                    }
+                }
+                .None => {
+                    let (md, id) = p1
+                    single_getset_member(move md, id, opt_inline, m_with, m_and)
+                }
+            }
+            .None => match r2 {
+                .Some(p2) => {
+                    let (md, id) = p2
+                    single_getset_member(move md, id, opt_inline, m_with, m_and)
+                }
+                .None => Vec.new<SynMemberDefn>()
+            }
+        }
+    } else {
+        Vec.new<SynMemberDefn>()
+    }
+}
+
+fn single_getset_member(
+    move member_defn: SynMemberDefn,
+    ident_opt: Option<Ident>,
+    opt_inline: Option<util.Range>,
+    m_with: util.Range,
+    m_and: Option<util.Range>,
+) -> Vec<SynMemberDefn> {
+    let kind = get_set_ident_kind(ident_opt)
+    match move member_defn {
+        SynMemberDefn.Member { member_defn: b, range: m } => {
+            match kind {
+                GetSetIdentKind.Get(m_get) => {
+                    let trivia = SynMemberGetSetTrivia {
+                        inline_keyword: opt_inline
+                        with_keyword: m_with
+                        get_keyword: .Some(m_get)
+                        and_keyword: m_and
+                        set_keyword: .None
+                    }
+                    let out = Vec.with_capacity<SynMemberDefn>(1u64)
+                    out.push(SynMemberDefn.GetSetMember { member_defn_for_get: .Some(b), member_defn_for_set: .None, range: m, trivia })
+                    out
+                }
+                GetSetIdentKind.Set(m_set) => {
+                    let trivia = SynMemberGetSetTrivia {
+                        inline_keyword: opt_inline
+                        with_keyword: m_with
+                        get_keyword: .None
+                        and_keyword: m_and
+                        set_keyword: .Some(m_set)
+                    }
+                    let out = Vec.with_capacity<SynMemberDefn>(1u64)
+                    out.push(SynMemberDefn.GetSetMember { member_defn_for_get: .None, member_defn_for_set: .Some(b), range: m, trivia })
+                    out
+                }
+                GetSetIdentKind.Other => {
+                    let out = Vec.with_capacity<SynMemberDefn>(1u64)
+                    out.push(SynMemberDefn.Member { member_defn: b, range: m })
+                    out
+                }
+            }
+        }
+        other => {
+            let out = Vec.with_capacity<SynMemberDefn>(1u64)
+            out.push(other)
+            out
+        }
+    }
+}

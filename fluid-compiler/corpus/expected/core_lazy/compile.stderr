@@ -1,0 +1,18 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/lazy/test.fsx(11,14): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/lazy/test.fsx(11,17): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/lazy/test.fsx(43,53): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/lazy/test.fsx(43,56): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/lazy/test.fsx(43,116): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/lazy/test.fsx(44,53): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/lazy/test.fsx(44,56): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/lazy/test.fsx(44,120): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/lazy/test.fsx(78,9): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.

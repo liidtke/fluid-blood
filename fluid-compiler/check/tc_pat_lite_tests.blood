@@ -1,0 +1,601 @@
+/// Tests for minimal pattern checking.
+namespace check.m5
+
+fn tplt_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn tplt_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn tplt_ident(name: str) -> syntax.Ident {
+    syntax.Ident { id_text: name.clone(), id_range: util.Range.zero() }
+}
+
+fn tplt_syn_ident(name: str) -> syntax.SynIdent {
+    syntax.SynIdent.SynIdent { ident: tplt_ident(name), trivia: Option.None }
+}
+
+fn tplt_lid(parts: Vec<str>) -> syntax.SynLongIdent {
+    let id = Vec.with_capacity<syntax.Ident>(parts.len())
+    for p in parts { id.push(tplt_ident(p.clone())) }
+    syntax.SynLongIdent.SynLongIdent { id, dot_ranges: Vec.new<util.Range>(), trivia: Vec.new<Option<syntax.IdentTrivia>>() }
+}
+
+fn tplt_long(parts: Vec<str>) -> syntax.SynType {
+    syntax.SynType.LongIdent { long_dot_id: tplt_lid(parts) }
+}
+
+fn tplt_world() -> typed.tt.ImportWorld needs { std.sys.Host } fails { std.sys.IoError, typed.tt.PickleError, typed.tt.ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = typed.tt.load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = typed.tt.unpack_signature(res)?
+    let w = typed.tt.ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = typed.tt.import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    w
+}
+
+fn tplt_core_ty(w: typed.tt.ImportWorld, name: str) -> typed.tt.TType {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    typed.tt.TType.App {
+        tcref: typed.tt.EntityRef.NonLocal { nlr: typed.tt.NonLocalName { assembly: "FSharp.Core".clone(), path } }
+        tinst: Vec.new<typed.tt.TType>()
+        nullness: typed.tt.known_without_null(w)
+    }
+}
+
+fn tplt_int_ty(w: typed.tt.ImportWorld) -> typed.tt.TType {
+    tplt_core_ty(w, "int".clone())
+}
+
+fn tplt_str_ty(w: typed.tt.ImportWorld) -> typed.tt.TType {
+    tplt_core_ty(w, "string".clone())
+}
+
+fn tplt_paren(inner: syntax.SynPat) -> syntax.SynPat {
+    syntax.SynPat.Paren { pat: inner.clone(), range: util.Range.zero() }
+}
+
+fn tplt_named(name: str) -> syntax.SynPat {
+    syntax.SynPat.Named {
+        ident: tplt_syn_ident(name)
+        is_this_val: false
+        accessibility: Option.None
+        range: util.Range.zero()
+    }
+}
+
+fn tplt_wild() -> syntax.SynPat {
+    syntax.SynPat.Wild { range: util.Range.zero() }
+}
+
+test "pattern lite binds simple patterns and checks constants" {
+    provide { std.sys.Host } {
+        let w = tplt_world()?
+        let env = typed.tt.NameResolutionEnv.from_world(w)
+        let int_ty = tplt_int_ty(w)
+        let str_ty = tplt_str_ty(w)
+
+        // Wildcard succeeds with no binders.
+        let ctx = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx, int_ty.clone(), tplt_wild())? {
+            .Some(r) => {
+                assert r.vars.len() == 0u64
+                assert typed.tt.type_equiv(w, r.ty.clone(), int_ty.clone())
+            }
+            .None => assert false
+        }
+
+        // Named pattern allocates a local ValData with the expected type.
+        let ctx2 = TcTypeContext.empty()
+        let before = w.model.vals.len()
+        match tc_pat_lite(mut w, env.clone(), mut ctx2, int_ty.clone(), tplt_named("x".clone()))? {
+            .Some(r) => {
+                assert r.vars.len() == 1u64
+                assert r.vars[0u64].0 == "x"
+                assert w.model.vals.len() == before + 1u64
+                match r.vars[0u64].1.clone() {
+                    .Local { id } => {
+                        let vd = w.model.val_(id)
+                        assert vd.logical_name == "x"
+                        assert typed.tt.type_equiv(w, vd.ty.clone(), int_ty.clone())
+                    }
+                    _ => assert false
+                }
+                match tc_pat_lite_find_var(w, r.vars.clone(), "x".clone()) {
+                    .Some((_, ty)) => assert typed.tt.type_equiv(w, ty.clone(), int_ty.clone()),
+                    .None => assert false
+                }
+                assert tc_pat_lite_find_var(w, r.vars.clone(), "y".clone()).is_none()
+            }
+            .None => assert false
+        }
+
+        // OptionalVal is also a binder.
+        let ctx_opt = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx_opt, int_ty.clone(),
+            syntax.SynPat.OptionalVal { ident: tplt_ident("opt".clone()), range: util.Range.zero() })? {
+            .Some(r) => assert r.vars.len() == 1u64 && r.vars[0u64].0 == "opt",
+            .None => assert false
+        }
+
+        // Constant patterns match when types are equivalent, and reject mismatches.
+        let ctx3 = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx3, int_ty.clone(),
+            syntax.SynPat.Const { constant: syntax.SynConst.Int32(7i32), range: util.Range.zero() })? {
+            .Some(r) => assert r.vars.len() == 0u64,
+            .None => assert false
+        }
+        let ctx4 = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx4, str_ty.clone(),
+            syntax.SynPat.Const { constant: syntax.SynConst.Int32(7i32), range: util.Range.zero() })? {
+            .Some(_) => assert false,
+            .None => ()
+        }
+
+        // Paren, attrib and from-parse-error are transparent.
+        let ctx5 = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx5, int_ty.clone(),
+            tplt_paren(tplt_named("p".clone())))? {
+            .Some(r) => assert r.vars.len() == 1u64 && r.vars[0u64].0 == "p",
+            .None => assert false
+        }
+        let ctx6 = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx6, int_ty.clone(),
+            syntax.SynPat.Attrib { pat: tplt_named("a".clone()), attributes: Vec.new<syntax.SynAttributeList>(), range: util.Range.zero() })? {
+            .Some(r) => assert r.vars.len() == 1u64 && r.vars[0u64].0 == "a",
+            .None => assert false
+        }
+        let ctx7 = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx7, int_ty.clone(),
+            syntax.SynPat.FromParseError { pat: tplt_named("f".clone()), range: util.Range.zero() })? {
+            .Some(r) => assert r.vars.len() == 1u64 && r.vars[0u64].0 == "f",
+            .None => assert false
+        }
+    }
+}
+
+test "pattern lite checks typed, tuple, struct tuple, or, as and null patterns" {
+    provide { std.sys.Host } {
+        let w = tplt_world()?
+        let env = typed.tt.NameResolutionEnv.from_world(w)
+        let int_ty = tplt_int_ty(w)
+        let str_ty = tplt_str_ty(w)
+
+        // Typed pattern: annotation must match expected; inner uses annotation.
+        let ctx = TcTypeContext.empty()
+        let typed_int = syntax.SynPat.Typed {
+            pat: tplt_named("i".clone())
+            target_type: tplt_long(tplt_vec1("int".clone()))
+            range: util.Range.zero()
+        }
+        match tc_pat_lite(mut w, env.clone(), mut ctx, int_ty.clone(), typed_int.clone())? {
+            .Some(r) => assert r.vars.len() == 1u64 && r.vars[0u64].0 == "i",
+            .None => assert false
+        }
+        let ctx_bad = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx_bad, str_ty.clone(), typed_int.clone())? {
+            .Some(_) => assert false,
+            .None => ()
+        }
+
+        // Reference tuple int * string.
+        let tup_ty = typed.tt.TType.Tuple {
+            is_struct: false
+            tys: {
+                let v = Vec.with_capacity<typed.tt.TType>(2u64)
+                v.push(int_ty.clone())
+                v.push(str_ty.clone())
+                v
+            }
+        }
+        let tup_pat = syntax.SynPat.Tuple {
+            is_struct: false
+            element_pats: {
+                let v = Vec.with_capacity<syntax.SynPat>(2u64)
+                v.push(tplt_named("a".clone()))
+                v.push(tplt_wild())
+                v
+            }
+            comma_ranges: Vec.new<util.Range>()
+            range: util.Range.zero()
+        }
+        let ctx_t = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx_t, tup_ty.clone(), tup_pat.clone())? {
+            .Some(r) => {
+                assert r.vars.len() == 1u64
+                assert r.vars[0u64].0 == "a"
+                match r.vars[0u64].1.clone() {
+                    .Local { id } => assert typed.tt.type_equiv(w, w.model.val_(id).ty.clone(), int_ty.clone()),
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        // Struct tuple pattern against reference tuple fails.
+        let ctx_ts = TcTypeContext.empty()
+        let stup_pat = syntax.SynPat.Tuple {
+            is_struct: true
+            element_pats: {
+                let v = Vec.with_capacity<syntax.SynPat>(2u64)
+                v.push(tplt_wild())
+                v.push(tplt_wild())
+                v
+            }
+            comma_ranges: Vec.new<util.Range>()
+            range: util.Range.zero()
+        }
+        match tc_pat_lite(mut w, env.clone(), mut ctx_ts, tup_ty.clone(), stup_pat)? {
+            .Some(_) => assert false,
+            .None => ()
+        }
+
+        // Or pattern with compatible binders succeeds; different binder names fail.
+        let ctx_or = TcTypeContext.empty()
+        let or_ok = syntax.SynPat.Or {
+            lhs_pat: tplt_named("z".clone())
+            rhs_pat: tplt_named("z".clone())
+            range: util.Range.zero()
+            trivia: syntax.SynPatOrTrivia { bar_range: util.Range.zero() }
+        }
+        match tc_pat_lite(mut w, env.clone(), mut ctx_or, int_ty.clone(), or_ok)? {
+            .Some(r) => assert r.vars.len() == 1u64 && r.vars[0u64].0 == "z",
+            .None => assert false
+        }
+        let ctx_or2 = TcTypeContext.empty()
+        let or_bad = syntax.SynPat.Or {
+            lhs_pat: tplt_named("z".clone())
+            rhs_pat: tplt_named("q".clone())
+            range: util.Range.zero()
+            trivia: syntax.SynPatOrTrivia { bar_range: util.Range.zero() }
+        }
+        match tc_pat_lite(mut w, env.clone(), mut ctx_or2, int_ty.clone(), or_bad)? {
+            .Some(_) => assert false,
+            .None => ()
+        }
+
+        // As pattern combines binders from both sides.
+        let ctx_as = TcTypeContext.empty()
+        let as_pat = syntax.SynPat.As {
+            lhs_pat: tplt_named("whole".clone())
+            rhs_pat: tplt_named("part".clone())
+            range: util.Range.zero()
+        }
+        match tc_pat_lite(mut w, env.clone(), mut ctx_as, int_ty.clone(), as_pat)? {
+            .Some(r) => assert r.vars.len() == 2u64 && r.vars[0u64].0 == "whole" && r.vars[1u64].0 == "part",
+            .None => assert false
+        }
+
+        // Null pattern is accepted for a with-null reference type and rejected for plain string.
+        let ctx_null = TcTypeContext.empty()
+        let str_with_null = typed.tt.add_nullness_to_ty(w, str_ty.clone(), .WithNull)
+        match tc_pat_lite(mut w, env.clone(), mut ctx_null, str_with_null, syntax.SynPat.Null { range: util.Range.zero() })? {
+            .Some(r) => assert r.vars.len() == 0u64,
+            .None => assert false
+        }
+        let ctx_null2 = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx_null2, str_ty.clone(), syntax.SynPat.Null { range: util.Range.zero() })? {
+            .Some(_) => assert false,
+            .None => ()
+        }
+
+        // Unsupported patterns return None.
+        let ctx_u = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx_u, int_ty.clone(),
+            syntax.SynPat.ArrayOrList { is_array: true, element_pats: Vec.new<syntax.SynPat>(), range: util.Range.zero() })? {
+            .Some(_) => assert false,
+            .None => ()
+        }
+    }
+}
+
+test "pattern lite checks conjunctions, collections and type tests" {
+    provide { std.sys.Host } {
+        let w = tplt_world()?
+        let env = typed.tt.NameResolutionEnv.from_world(w)
+        let int_ty = tplt_int_ty(w)
+
+        // Conjunction combines binders from each pattern.
+        let conjs = Vec.with_capacity<syntax.SynPat>(2u64)
+        conjs.push(tplt_named("a".clone()))
+        conjs.push(tplt_named("b".clone()))
+        let ctx_c = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx_c, int_ty.clone(),
+            syntax.SynPat.Ands { pats: conjs, range: util.Range.zero() })? {
+            .Some(r) => {
+                assert r.vars.len() == 2u64
+                assert r.vars[0u64].0 == "a"
+                assert r.vars[1u64].0 == "b"
+            }
+            .None => assert false
+        }
+
+        // Array pattern checks elements against array element type.
+        let arr_ty = typed.tt.mk_array_type(w, int_ty.clone())
+        let elems = Vec.with_capacity<syntax.SynPat>(2u64)
+        elems.push(tplt_named("x".clone()))
+        elems.push(tplt_wild())
+        let arr_pat = syntax.SynPat.ArrayOrList { is_array: true, element_pats: elems, range: util.Range.zero() }
+        let ctx_a = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx_a, arr_ty.clone(), arr_pat.clone())? {
+            .Some(r) => {
+                assert r.vars.len() == 1u64
+                assert r.vars[0u64].0 == "x"
+                match r.vars[0u64].1.clone() {
+                    .Local { id } => assert typed.tt.type_equiv(w, w.model.val_(id).ty.clone(), int_ty.clone()),
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        // Array pattern applied to a non-array type fails.
+        let ctx_ab = TcTypeContext.empty()
+        assert tc_pat_lite(mut w, env.clone(), mut ctx_ab, int_ty.clone(), arr_pat)?.is_none()
+
+        // List pattern checks elements against list element type.
+        let list_ty = typed.tt.mk_list_ty(w, int_ty.clone())
+        let lelems = Vec.with_capacity<syntax.SynPat>(1u64)
+        lelems.push(tplt_named("h".clone()))
+        let list_pat = syntax.SynPat.ArrayOrList { is_array: false, element_pats: lelems, range: util.Range.zero() }
+        let ctx_l = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx_l, list_ty.clone(), list_pat)? {
+            .Some(r) => assert r.vars.len() == 1u64 && r.vars[0u64].0 == "h",
+            .None => assert false
+        }
+
+        // Type-test pattern converts its target type and binds no variables.
+        let obj_ty = tplt_core_ty(w, "obj".clone())
+        let isinst = syntax.SynPat.IsInst {
+            pat: tplt_long(tplt_vec1("int".clone()))
+            range: util.Range.zero()
+        }
+        let ctx_i = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx_i, obj_ty.clone(), isinst)? {
+            .Some(r) => assert r.vars.len() == 0u64 && typed.tt.type_equiv(w, r.ty.clone(), obj_ty.clone()),
+            .None => assert false
+        }
+    }
+}
+
+fn tpltu_lid(parts: Vec<str>) -> syntax.SynLongIdent {
+    let id = Vec.with_capacity<syntax.Ident>(parts.len())
+    for p in parts { id.push(tplt_ident(p.clone())) }
+    syntax.SynLongIdent.SynLongIdent {
+        id
+        dot_ranges: Vec.new<util.Range>()
+        trivia: Vec.new<Option<syntax.IdentTrivia>>()
+    }
+}
+
+fn tpltu_uli(name: str) -> syntax.SynLongIdent {
+    tpltu_lid(tplt_vec1(name.clone()))
+}
+
+fn tpltu_field(name: str, ty: typed.tt.TType) -> typed.tt.RecdField {
+    typed.tt.RecdField {
+        mutable_: false
+        volatile: false
+        ty: ty.clone()
+        static_: false
+        secret: false
+        const_: Option.None
+        id: typed.tt.PIdent { text: name.clone(), range: typed.tt.PRange.dummy() }
+        pattribs: Vec.new<typed.tt.Attrib>()
+        fattribs: Vec.new<typed.tt.Attrib>()
+        xmldocsig: "".clone()
+        access: Vec.new<typed.tt.CompilationPath>()
+        xmldoc: typed.tt.PXmlDoc.empty()
+    }
+}
+
+fn tpltu_union_case(
+    name: str,
+    fields: Vec<typed.tt.RecdField>,
+    ret_ty: typed.tt.TType,
+) -> typed.tt.UnionCase {
+    typed.tt.UnionCase {
+        fields: fields.clone()
+        return_type: ret_ty.clone()
+        id: typed.tt.PIdent { text: name.clone(), range: typed.tt.PRange.dummy() }
+        attribs: Vec.new<typed.tt.Attrib>()
+        own_xmldoc: typed.tt.PXmlDoc.empty()
+        xmldocsig: "".clone()
+        accessibility: Vec.new<typed.tt.CompilationPath>()
+    }
+}
+
+fn tpltu_long_pat(case_name: str, args: Vec<syntax.SynPat>) -> syntax.SynPat {
+    syntax.SynPat.LongIdent {
+        long_dot_id: tpltu_uli(case_name)
+        extra_id: Option.None
+        typar_decls: Option.None
+        arg_pats: syntax.SynArgPats.Pats { pats: args.clone() }
+        accessibility: Option.None
+        range: util.Range.zero()
+    }
+}
+
+test "pattern lite checks union case patterns" {
+    provide { std.sys.Host } {
+        let w = tplt_world()?
+        let env = typed.tt.NameResolutionEnv.from_world(w)
+        let int_ty = tplt_int_ty(w)
+        let str_ty = tplt_str_ty(w)
+
+        let uid = w.model.entities.len().to_u32()
+        let uref = typed.tt.EntityRef.Local { id: uid }
+        let uty = typed.tt.TType.App {
+            tcref: uref.clone()
+            tinst: Vec.new<typed.tt.TType>()
+            nullness: typed.tt.known_without_null(w)
+        }
+        let empty_case = tpltu_union_case("EmptyCase".clone(), Vec.new<typed.tt.RecdField>(), uty.clone())
+        let one_fields = Vec.with_capacity<typed.tt.RecdField>(1u64)
+        one_fields.push(tpltu_field("Value".clone(), int_ty.clone()))
+        let one_case = tpltu_union_case("OneCase".clone(), one_fields, uty.clone())
+        let pair_fields = Vec.with_capacity<typed.tt.RecdField>(2u64)
+        pair_fields.push(tpltu_field("First".clone(), int_ty.clone()))
+        pair_fields.push(tpltu_field("Second".clone(), str_ty.clone()))
+        let pair_case = tpltu_union_case("PairCase".clone(), pair_fields, uty.clone())
+        let cases = Vec.with_capacity<typed.tt.UnionCase>(3u64)
+        cases.push(empty_case)
+        cases.push(one_case)
+        cases.push(pair_case)
+        let e = typed.tt.default_entity()
+        e.logical_name = "TestUnion".clone()
+        e.tycon_repr = typed.tt.TyconRepresentation.FSharp {
+            kind: typed.tt.FSharpTyconKind.Union
+            cases
+            vslots: Vec.new<typed.tt.ValRef>()
+            rfields: Vec.new<typed.tt.RecdField>()
+        }
+        w.model.set_entity(uid, e)
+
+        // Nullary case matches with no arguments.
+        let ctx = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx, uty.clone(), tpltu_long_pat("EmptyCase".clone(), Vec.new<syntax.SynPat>()))? {
+            .Some(r) => assert r.vars.len() == 0u64,
+            .None => assert false
+        }
+        // Nullary case with an argument fails.
+        let ctx_bad = TcTypeContext.empty()
+        let unwanted = tplt_vec1(tplt_named("x".clone()))
+        assert tc_pat_lite(mut w, env.clone(), mut ctx_bad, uty.clone(), tpltu_long_pat("EmptyCase".clone(), unwanted))?.is_none()
+
+        // Single-field case binds argument with field type.
+        let ctx_one = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx_one, uty.clone(), tpltu_long_pat("OneCase".clone(), tplt_vec1(tplt_named("x".clone()))))? {
+            .Some(r) => {
+                assert r.vars.len() == 1u64
+                assert r.vars[0u64].0 == "x"
+                match r.vars[0u64].1.clone() {
+                    .Local { id } => assert typed.tt.type_equiv(w, w.model.val_(id).ty.clone(), int_ty.clone()),
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        // Wrong argument pattern type fails.
+        let ctx_one_bad = TcTypeContext.empty()
+        assert tc_pat_lite(
+            mut w,
+            env.clone(),
+            mut ctx_one_bad,
+            uty.clone(),
+            tpltu_long_pat("OneCase".clone(), tplt_vec1(syntax.SynPat.Const {
+                constant: syntax.SynConst.String { text: "s".clone(), syn_string_kind: .Regular, range: util.Range.zero() }
+                range: util.Range.zero()
+            })),
+        )?.is_none()
+
+        // Multi-field case with separate patterns.
+        let pair_args = Vec.with_capacity<syntax.SynPat>(2u64)
+        pair_args.push(tplt_named("a".clone()))
+        pair_args.push(tplt_named("b".clone()))
+        let ctx_pair = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx_pair, uty.clone(), tpltu_long_pat("PairCase".clone(), pair_args.clone()))? {
+            .Some(r) => {
+                assert r.vars.len() == 2u64
+                assert r.vars[0u64].0 == "a"
+                assert r.vars[1u64].0 == "b"
+                match r.vars[0u64].1.clone() {
+                    .Local { id } => assert typed.tt.type_equiv(w, w.model.val_(id).ty.clone(), int_ty.clone()),
+                    _ => assert false
+                }
+                match r.vars[1u64].1.clone() {
+                    .Local { id } => assert typed.tt.type_equiv(w, w.model.val_(id).ty.clone(), str_ty.clone()),
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        // Multi-field case specified as one tuple pattern.
+        let tup_elems = Vec.with_capacity<syntax.SynPat>(2u64)
+        tup_elems.push(tplt_named("p".clone()))
+        tup_elems.push(tplt_named("q".clone()))
+        let single_tuple = tplt_vec1(syntax.SynPat.Tuple {
+            is_struct: false
+            element_pats: tup_elems
+            comma_ranges: Vec.new<util.Range>()
+            range: util.Range.zero()
+        })
+        let ctx_pair2 = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx_pair2, uty.clone(), tpltu_long_pat("PairCase".clone(), single_tuple))? {
+            .Some(r) => assert r.vars.len() == 2u64 && r.vars[0u64].0 == "p" && r.vars[1u64].0 == "q",
+            .None => assert false
+        }
+        // Unknown union case, qualified case, and non-union expected type fail.
+        let ctx_unknown = TcTypeContext.empty()
+        assert tc_pat_lite(mut w, env.clone(), mut ctx_unknown, uty.clone(), tpltu_long_pat("Missing".clone(), Vec.new<syntax.SynPat>()))?.is_none()
+        let ctx_qual = TcTypeContext.empty()
+        let qual_pat = syntax.SynPat.LongIdent {
+            long_dot_id: tpltu_lid(tplt_vec2("M".clone(), "EmptyCase".clone()))
+            extra_id: Option.None
+            typar_decls: Option.None
+            arg_pats: syntax.SynArgPats.Pats { pats: Vec.new<syntax.SynPat>() }
+            accessibility: Option.None
+            range: util.Range.zero()
+        }
+        assert tc_pat_lite(mut w, env.clone(), mut ctx_qual, uty.clone(), qual_pat)?.is_none()
+        let ctx_nonunion = TcTypeContext.empty()
+        assert tc_pat_lite(mut w, env.clone(), mut ctx_nonunion, int_ty.clone(), tpltu_long_pat("EmptyCase".clone(), Vec.new<syntax.SynPat>()))?.is_none()
+    }
+}
+
+test "pattern lite checks list cons patterns" {
+    provide { std.sys.Host } {
+        let w = tplt_world()?
+        let env = typed.tt.NameResolutionEnv.from_world(w)
+        let int_ty = tplt_int_ty(w)
+        let list_ty = typed.tt.mk_list_ty(w, int_ty.clone())
+        let cons_pat = syntax.SynPat.ListCons {
+            lhs_pat: tplt_named("h".clone())
+            rhs_pat: tplt_named("t".clone())
+            range: util.Range.zero()
+            trivia: syntax.SynPatListConsTrivia { colon_colon_range: util.Range.zero() }
+        }
+        let ctx = TcTypeContext.empty()
+        match tc_pat_lite(mut w, env.clone(), mut ctx, list_ty.clone(), cons_pat.clone())? {
+            .Some(r) => {
+                assert r.vars.len() == 2u64
+                assert r.vars[0u64].0 == "h"
+                assert r.vars[1u64].0 == "t"
+                match r.vars[0u64].1.clone() {
+                    .Local { id } => assert typed.tt.type_equiv(w, w.model.val_(id).ty.clone(), int_ty.clone()),
+                    _ => assert false
+                }
+                match r.vars[1u64].1.clone() {
+                    .Local { id } => assert typed.tt.type_equiv(w, w.model.val_(id).ty.clone(), list_ty.clone()),
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        // Wrong head pattern type fails.
+        let cons_bad = syntax.SynPat.ListCons {
+            lhs_pat: syntax.SynPat.Const {
+                constant: syntax.SynConst.String { text: "s".clone(), syn_string_kind: .Regular, range: util.Range.zero() }
+                range: util.Range.zero()
+            }
+            rhs_pat: tplt_wild()
+            range: util.Range.zero()
+            trivia: syntax.SynPatListConsTrivia { colon_colon_range: util.Range.zero() }
+        }
+        let ctx_bad = TcTypeContext.empty()
+        assert tc_pat_lite(mut w, env.clone(), mut ctx_bad, list_ty, cons_bad.clone())?.is_none()
+        // Non-list expected type fails.
+        let ctx_nonlist = TcTypeContext.empty()
+        assert tc_pat_lite(mut w, env.clone(), mut ctx_nonlist, int_ty.clone(), cons_bad)?.is_none()
+    }
+}

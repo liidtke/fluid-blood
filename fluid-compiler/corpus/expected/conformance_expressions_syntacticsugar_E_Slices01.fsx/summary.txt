@@ -1,0 +1,7 @@
+id=conformance/expressions/syntacticsugar/E_Slices01.fsx
+compile_exit=1
+accepted=false
+error_codes=FS0041,FS0041,FS0041,FS0041,FS0039,FS0503,FS0503
+error_count=7
+ran=false
+run_exit=

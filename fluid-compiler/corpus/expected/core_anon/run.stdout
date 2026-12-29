@@ -1,0 +1,5 @@
+{| X = 10 |} = {| X = 10 |}
+{| X = 10 ; Y = "abc" |} = {| X = 10
+   Y = "abc" |}
+Test Passed
+TEST PASSED OK

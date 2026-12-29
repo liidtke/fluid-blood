@@ -1,0 +1,380 @@
+/// Minimal pattern checking foundation: binds simple patterns against an expected
+/// type, allocating local `ValData` entries for binders (port slice of
+/// `Checking/CheckPatterns.fs`).
+namespace check.m5
+
+pub struct TcPatResult {
+    pub ty: typed.tt.TType
+    pub vars: Vec<(str, typed.tt.ValRef)>
+}
+
+fn tpl_add_var(mut vars: Vec<(str, typed.tt.ValRef)>, name: str, vref: typed.tt.ValRef) {
+    vars.push((name.clone(), vref.clone()))
+}
+
+fn tpl_new_local_val(mut w: typed.tt.ImportWorld, name: str, ty: typed.tt.TType) -> typed.tt.ValRef {
+    let id = w.model.vals.len().to_u32()
+    let v = typed.tt.default_val()
+    v.logical_name = name.clone()
+    v.ty = ty.clone()
+    v.stamp = w.model.new_stamp()
+    w.model.set_val(id, v)
+    typed.tt.ValRef.Local { id }
+}
+
+fn tpl_lookup_var(vars: Vec<(str, typed.tt.ValRef)>, name: str) -> Option<typed.tt.ValRef> {
+    let i = 0u64
+    while i < vars.len() {
+        if vars[i].0 == name { return Option.Some(vars[i].1.clone()) }
+        i += 1u64
+    }
+    Option.None
+}
+
+fn tpl_vars_compatible(w: typed.tt.ImportWorld, a: Vec<(str, typed.tt.ValRef)>, b: Vec<(str, typed.tt.ValRef)>) -> bool {
+    if a.len() != b.len() { return false }
+    let i = 0u64
+    while i < a.len() {
+        if a[i].0 != b[i].0 { return false }
+        match (a[i].1.clone(), b[i].1.clone()) {
+            (.Local { id: ida }, .Local { id: idb }) => {
+                let ta = w.model.val_(ida).ty.clone()
+                let tb = w.model.val_(idb).ty.clone()
+                if !typed.tt.type_equiv(w, ta, tb) { return false }
+            }
+            _ => return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+fn tpl_long_ident_single_name(lid: syntax.SynLongIdent) -> Option<str> {
+    match lid {
+        syntax.SynLongIdent.SynLongIdent { id, .. } => {
+            if id.len() == 1u64 { Option.Some(id[0u64].id_text.clone()) }
+            else { Option.None }
+        }
+    }
+}
+
+fn tpl_union_case_field_types(
+    w: typed.tt.ImportWorld,
+    expected: typed.tt.TType,
+    name: str,
+) -> Option<Vec<typed.tt.TType>> {
+    match typed.tt.strip_ty_eqns(w, expected.clone()) {
+        .App { tcref, tinst, .. } => {
+            match w.resolve_entity_id(tcref.clone()) {
+                .Some(id) => {
+                    let e = w.model.entity(id)
+                    match e.tycon_repr {
+                        .FSharp { kind: .Union, cases, .. } => {
+                            let i = 0u64
+                            while i < cases.len() {
+                                if cases[i].id.text == name {
+                                    let inst = typed.tt.mk_typar_inst(
+                                        e.typars.clone(),
+                                        tinst.clone(),
+                                    )
+                                    let out = Vec.with_capacity<typed.tt.TType>(cases[i].fields.len())
+                                    for f in cases[i].fields.clone() {
+                                        out.push(typed.tt.instantiate_type(
+                                            w,
+                                            inst.clone(),
+                                            f.ty.clone(),
+                                        ))
+                                    }
+                                    return Option.Some(out)
+                                }
+                                i += 1u64
+                            }
+                            Option.None
+                        }
+                        _ => Option.None
+                    }
+                }
+                .None => Option.None
+            }
+        }
+        _ => Option.None
+    }
+}
+
+/// Check a syntax pattern against the expected type. Returns the pattern type and
+/// the new local variables introduced by the pattern.
+pub fn tc_pat_lite(
+    mut w: typed.tt.ImportWorld,
+    nenv: typed.tt.NameResolutionEnv,
+    mut ctx: TcTypeContext,
+    expected: typed.tt.TType,
+    pat: syntax.SynPat,
+) -> Option<TcPatResult> fails { typed.tt.ImportError } {
+    match pat.clone() {
+        syntax.SynPat.Wild { .. } => Option.Some(TcPatResult { ty: expected.clone(), vars: Vec.new<(str, typed.tt.ValRef)>() })
+        syntax.SynPat.Paren { pat: inner, .. } => {
+            tc_pat_lite(mut w, nenv, mut ctx, expected, inner.clone())?
+        }
+        syntax.SynPat.Attrib { pat: inner, .. } => {
+            tc_pat_lite(mut w, nenv, mut ctx, expected, inner.clone())?
+        }
+        syntax.SynPat.Named { ident, .. } => {
+            match ident.clone() {
+                syntax.SynIdent.SynIdent { ident: id, .. } => {
+                    let name = id.id_text.clone()
+                    let vref = tpl_new_local_val(mut w, name.clone(), expected.clone())
+                    Option.Some(TcPatResult {
+                        ty: expected.clone()
+                        vars: {
+                            let v = Vec.with_capacity<(str, typed.tt.ValRef)>(1u64)
+                            v.push((name, vref))
+                            v
+                        }
+                    })
+                }
+            }
+        }
+        syntax.SynPat.OptionalVal { ident, .. } => {
+            let name = ident.id_text.clone()
+            let vref = tpl_new_local_val(mut w, name.clone(), expected.clone())
+            Option.Some(TcPatResult {
+                ty: expected.clone()
+                vars: {
+                    let v = Vec.with_capacity<(str, typed.tt.ValRef)>(1u64)
+                    v.push((name, vref))
+                    v
+                }
+            })
+        }
+        syntax.SynPat.Const { constant, .. } => {
+            match tc_const(w, constant) {
+                .Some((_, ty)) => {
+                    if typed.tt.type_equiv(w, ty.clone(), expected.clone()) {
+                        Option.Some(TcPatResult { ty, vars: Vec.new<(str, typed.tt.ValRef)>() })
+                    } else {
+                        Option.None
+                    }
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynPat.Typed { pat: inner, target_type, .. } => {
+            match tc_syn_type(mut w, nenv.clone(), mut ctx, target_type.clone())? {
+                .Some(t) => {
+                    if !typed.tt.type_equiv(w, t.clone(), expected) { return Option.None }
+                    match tc_pat_lite(mut w, nenv, mut ctx, t.clone(), inner.clone())? {
+                        .Some(res) => Option.Some(res),
+                        .None => Option.None
+                    }
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynPat.Tuple { is_struct, element_pats, .. } => {
+            match typed.tt.strip_ty_eqns(w, expected.clone()) {
+                .Tuple { is_struct: exp_struct, tys } => {
+                    if exp_struct != is_struct || tys.len() != element_pats.len() { return Option.None }
+                    let vars = Vec.new<(str, typed.tt.ValRef)>()
+                    let i = 0u64
+                    while i < element_pats.len() {
+                        match tc_pat_lite(mut w, nenv.clone(), mut ctx, tys[i].clone(), element_pats[i].clone())? {
+                            .Some(res) => {
+                                for pair in res.vars { tpl_add_var(mut vars, pair.0, pair.1) }
+                            }
+                            .None => return Option.None
+                        }
+                        i += 1u64
+                    }
+                    Option.Some(TcPatResult { ty: expected.clone(), vars })
+                }
+                _ => Option.None
+            }
+        }
+        syntax.SynPat.Or { lhs_pat, rhs_pat, .. } => {
+            match tc_pat_lite(mut w, nenv.clone(), mut ctx, expected.clone(), lhs_pat.clone())? {
+                .Some(left) => match tc_pat_lite(mut w, nenv, mut ctx, expected.clone(), rhs_pat.clone())? {
+                    .Some(right) => {
+                        if !tpl_vars_compatible(w, left.vars.clone(), right.vars.clone()) { return Option.None }
+                        Option.Some(TcPatResult { ty: expected.clone(), vars: left.vars })
+                    }
+                    .None => Option.None
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynPat.As { lhs_pat, rhs_pat, .. } => {
+            match tc_pat_lite(mut w, nenv.clone(), mut ctx, expected.clone(), lhs_pat.clone())? {
+                .Some(left) => match tc_pat_lite(mut w, nenv, mut ctx, expected.clone(), rhs_pat.clone())? {
+                    .Some(right) => {
+                        let vars = left.vars.clone()
+                        for pair in right.vars { tpl_add_var(mut vars, pair.0, pair.1) }
+                        Option.Some(TcPatResult { ty: expected.clone(), vars })
+                    }
+                    .None => Option.None
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynPat.Null { .. } => {
+            // A null pattern matches a reference/nullable type; accept when the
+            // expected type admits nullness (with-null or ambivalent).
+            if typed.tt.type_null_is_extra_value_new(w, expected.clone()) ||
+               typed.tt.type_null_is_extra_value(w, expected.clone()) {
+                Option.Some(TcPatResult { ty: expected.clone(), vars: Vec.new<(str, typed.tt.ValRef)>() })
+            } else {
+                Option.None
+            }
+        }
+        syntax.SynPat.FromParseError { pat: inner, .. } => {
+            tc_pat_lite(mut w, nenv, mut ctx, expected, inner.clone())?
+        }
+        syntax.SynPat.Ands { pats, .. } => {
+            let vars = Vec.new<(str, typed.tt.ValRef)>()
+            let i = 0u64
+            while i < pats.len() {
+                match tc_pat_lite(mut w, nenv.clone(), mut ctx, expected.clone(), pats[i].clone())? {
+                    .Some(res) => {
+                        for pair in res.vars { tpl_add_var(mut vars, pair.0, pair.1) }
+                    }
+                    .None => return Option.None
+                }
+                i += 1u64
+            }
+            Option.Some(TcPatResult { ty: expected.clone(), vars })
+        }
+        syntax.SynPat.ArrayOrList { is_array, element_pats, .. } => {
+            let no_elem: Option<typed.tt.TType> = Option.None
+            let elem_opt = if is_array {
+                match typed.tt.try_dest_array_ty(w, expected.clone()) {
+                    .Some((rank, elem)) => {
+                        if rank == 1u64 { Option.Some(elem) } else { no_elem }
+                    }
+                    .None => no_elem
+                }
+            } else {
+                typed.tt.try_dest_list_ty(w, expected.clone())
+            }
+            match elem_opt {
+                .Some(elem_ty) => {
+                    let vars = Vec.new<(str, typed.tt.ValRef)>()
+                    let i = 0u64
+                    while i < element_pats.len() {
+                        match tc_pat_lite(mut w, nenv.clone(), mut ctx, elem_ty.clone(), element_pats[i].clone())? {
+                            .Some(res) => {
+                                for pair in res.vars { tpl_add_var(mut vars, pair.0, pair.1) }
+                            }
+                            .None => return Option.None
+                        }
+                        i += 1u64
+                    }
+                    Option.Some(TcPatResult { ty: expected.clone(), vars })
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynPat.LongIdent { long_dot_id, arg_pats, .. } => {
+            match tpl_long_ident_single_name(long_dot_id) {
+                .Some(case_name) => {
+                    match tpl_union_case_field_types(w, expected.clone(), case_name) {
+                        .Some(field_tys) => {
+                            let pats = syntax.SynArgPats.patterns(arg_pats)
+                            let vars = Vec.new<(str, typed.tt.ValRef)>()
+                            if field_tys.len() == 0u64 {
+                                if pats.len() != 0u64 { return Option.None }
+                                Option.Some(TcPatResult { ty: expected.clone(), vars })
+                            } else if field_tys.len() == pats.len() {
+                                let i = 0u64
+                                while i < pats.len() {
+                                    match tc_pat_lite(mut w, nenv.clone(), mut ctx, field_tys[i].clone(), pats[i].clone())? {
+                                        .Some(res) => {
+                                            for pair in res.vars { tpl_add_var(mut vars, pair.0, pair.1) }
+                                        }
+                                        .None => return Option.None
+                                    }
+                                    i += 1u64
+                                }
+                                Option.Some(TcPatResult { ty: expected.clone(), vars })
+                            } else if pats.len() == 1u64 {
+                                // A single tuple/layout pattern may stand for the case arguments.
+                                match pats[0u64].clone() {
+                                    syntax.SynPat.Tuple { element_pats, .. } => {
+                                        if element_pats.len() != field_tys.len() { return Option.None }
+                                        let i2 = 0u64
+                                        while i2 < element_pats.len() {
+                                            match tc_pat_lite(mut w, nenv.clone(), mut ctx, field_tys[i2].clone(), element_pats[i2].clone())? {
+                                                .Some(res) => {
+                                                    for pair in res.vars { tpl_add_var(mut vars, pair.0, pair.1) }
+                                                }
+                                                .None => return Option.None
+                                            }
+                                            i2 += 1u64
+                                        }
+                                        Option.Some(TcPatResult { ty: expected.clone(), vars })
+                                    }
+                                    _ => Option.None
+                                }
+                            } else {
+                                Option.None
+                            }
+                        }
+                        .None => Option.None
+                    }
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynPat.ListCons { lhs_pat, rhs_pat, .. } => {
+            match typed.tt.try_dest_list_ty(w, expected.clone()) {
+                .Some(elem_ty) => {
+                    match tc_pat_lite(mut w, nenv.clone(), mut ctx, elem_ty.clone(), lhs_pat.clone())? {
+                        .Some(left) => match tc_pat_lite(mut w, nenv.clone(), mut ctx, expected.clone(), rhs_pat.clone())? {
+                            .Some(right) => {
+                                let vars = left.vars.clone()
+                                for pair in right.vars { tpl_add_var(mut vars, pair.0, pair.1) }
+                                Option.Some(TcPatResult { ty: expected.clone(), vars })
+                            }
+                            .None => Option.None
+                        }
+                        .None => Option.None
+                    }
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynPat.IsInst { pat: target, .. } => {
+            match tc_syn_type(mut w, nenv, mut ctx, target.clone())? {
+                .Some(_) => Option.Some(TcPatResult { ty: expected.clone(), vars: Vec.new<(str, typed.tt.ValRef)>() }),
+                .None => Option.None
+            }
+        }
+        _ => Option.None
+    }
+}
+
+pub fn tc_pat_lite_bindings(
+    mut w: typed.tt.ImportWorld,
+    nenv: typed.tt.NameResolutionEnv,
+    mut ctx: TcTypeContext,
+    expected: typed.tt.TType,
+    pat: syntax.SynPat,
+) -> Option<Vec<(str, typed.tt.ValRef)>> fails { typed.tt.ImportError } {
+    match tc_pat_lite(mut w, nenv, mut ctx, expected, pat)? {
+        .Some(res) => Option.Some(res.vars),
+        .None => Option.None
+    }
+}
+
+/// Look up a previously bound pattern variable by name.
+pub fn tc_pat_lite_find_var(
+    w: typed.tt.ImportWorld,
+    vars: Vec<(str, typed.tt.ValRef)>,
+    name: str,
+) -> Option<(typed.tt.ValRef, typed.tt.TType)> {
+    match tpl_lookup_var(vars, name) {
+        .Some(vref) => match vref.clone() {
+            .Local { id } => Option.Some((vref, w.model.val_(id).ty)),
+            _ => Option.None
+        },
+        .None => Option.None
+    }
+}

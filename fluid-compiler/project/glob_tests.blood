@@ -1,0 +1,46 @@
+namespace project
+
+test "glob segment and path matching follows MSBuild wildcard rules" {
+    assert glob_match_segment("*.fs", "Program.fs")
+    assert !glob_match_segment("*.fs", "Program.fsx")
+    assert glob_match_segment("?.fs", "A.fs")
+    assert !glob_match_segment("?.fs", "AB.fs")
+    assert glob_match_path("**/*.fs", "Program.fs")
+    assert glob_match_path("**/*.fs", "src/a/b/Program.fs")
+    assert !glob_match_path("src/*.fs", "src/a/Program.fs")
+    assert glob_match_path("src/**/test?.fs", "src/a/b/test1.fs")
+    assert !glob_match_path("src/**/test?.fs", "lib/a/test1.fs")
+    assert glob_match_path("**/bin/**", "a/bin/x.txt")
+}
+
+test "expand item specs expands globs in sorted order and keeps literals" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proj/src/sub")?
+        std.sys.Fs.make_dir_all("/proj/bin/Release")?
+        std.sys.write_text("/proj/src/B.fs", "b")?
+        std.sys.write_text("/proj/src/A.fs", "a")?
+        std.sys.write_text("/proj/src/sub/C.fs", "c")?
+        std.sys.write_text("/proj/bin/Release/Skip.fs", "s")?
+        std.sys.write_text("/proj/Literal.fs", "l")?
+        let got = expand_item_spec("/proj", "Literal.fs;src/**/*.fs")
+        assert got.len() == 4u64
+        assert got[0u64] == "Literal.fs"
+        assert got[1u64] == "src/A.fs"
+        assert got[2u64] == "src/B.fs"
+        assert got[3u64] == "src/sub/C.fs"
+        let all = expand_item_spec("/proj", "**/*.fs")
+        assert all.len() == 4u64
+        for x in all { assert !x.contains("bin/") }
+        let content = expand_item_spec("/proj", "src/*.fs")
+        assert content == ["src/A.fs", "src/B.fs"]
+    }
+}
+
+test "exclude patterns match identities" {
+    provide { std.sys.Host } {
+        let pats = exclude_patterns("/proj", "**/B.fs;src/Special.fs")
+        assert item_matches_any("src/B.fs", pats.clone())
+        assert item_matches_any("src/Special.fs", pats.clone())
+        assert !item_matches_any("src/A.fs", pats.clone())
+    }
+}

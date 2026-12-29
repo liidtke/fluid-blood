@@ -1,0 +1,103 @@
+/// yaccgen: LALR(1) parser generator for yacc/fsyacc grammars written in Blood.
+///
+/// Commands:
+///   yaccgen check <grammar.fsy>
+///   yaccgen dump  <grammar.fsy>
+///   yaccgen gen   <grammar.fsy> <out.blood>
+///   yaccgen simulate <grammar.fsy> [token-tag ...]
+namespace yaccgen
+
+fn usage() -> str {
+    "usage: yaccgen check <grammar.fsy> | dump <grammar.fsy> | gen <grammar.fsy> <out.blood> [namespace] | simulate <grammar.fsy> [token-tag ...]\n"
+}
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, GrammarError } {
+    let argv = std.os.args()
+    if argv.len() < 2 {
+        std.sys.Stdio.write_out(usage())?
+        return 2u8
+    }
+    let cmd = argv[0]
+    let path = argv[1]
+    if cmd == "check" {
+        let text = std.sys.Fs.read_text(path)?
+        let g = parse_grammar(text)?
+        let r = build_lalr(g)?
+        std.sys.Stdio.write_out(stats_text(path, g, r))?
+        return 0u8
+    } else if cmd == "dump" {
+        let text = std.sys.Fs.read_text(path)?
+        let g = parse_grammar(text)?
+        let r = build_lalr(g)?
+        std.sys.Stdio.write_out(dump_text(path, g, r))?
+        return 0u8
+    } else if cmd == "simulate" {
+        let text = std.sys.Fs.read_text(path)?
+        let g = parse_grammar(text)?
+        let r = build_lalr(g)?
+        let tags = Vec.new<u32>()
+        let ai = 2u64
+        while ai < argv.len() {
+            tags.push((std.num.parse_u64(argv[ai]) ?? 0u64).to_u32())
+            ai += 1
+        }
+        let sim = simulate_parse(r.tables, tags, 0)
+        let out = "accepted: "
+        if sim.accepted {
+            out.push("true\n")
+        } else {
+            out.push("false\n")
+        }
+        out.push("reductions:")
+        for p in sim.reductions {
+            out.push(" ")
+            out.push_u64(p.to_u64())
+        }
+        out.push("\n")
+        std.sys.Stdio.write_out(out)?
+        return 0u8
+    } else if cmd == "gen" {
+        if argv.len() < 3 {
+            std.sys.Stdio.write_out(usage())?
+            return 2u8
+        }
+        let out_path = argv[2]
+        let text = std.sys.Fs.read_text(path)?
+        let g = parse_grammar(text)?
+        let r = build_lalr(g)?
+        let ns = if argv.len() >= 4 { argv[3].clone() } else { "yaccgen.generated".clone() }
+        let generated = generate_blood_ns(path, g, r, ns)
+        std.sys.write_text(out_path, generated)?
+        let msg = "yaccgen: wrote "
+        msg.push(out_path)
+        msg.push("\n")
+        std.sys.Stdio.write_out(msg)?
+        return 0u8
+    } else {
+        std.sys.Stdio.write_out(usage())?
+        return 2u8
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        run()?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("yaccgen: io error")
+            1u8
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("yaccgen: malformed input")
+            1u8
+        }
+        GrammarError { line, message } => {
+            let msg = "yaccgen: grammar error at line "
+            std.text.push_u64(mut msg, line.to_u64())
+            msg.push(": ")
+            msg.push(message)
+            std.sys.Stdio.eprintln(msg)
+            1u8
+        }
+    }
+}

@@ -1,0 +1,7 @@
+id=core/members/incremental
+compile_exit=1
+accepted=false
+error_codes=FS0039,FS0039
+error_count=2
+ran=false
+run_exit=

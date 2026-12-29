@@ -1,0 +1,787 @@
+/// XML documentation signature generation over the typed-tree model.
+/// Port slice of `TypedTree/TypedTreeOps.Transforms.fs` (`XmlDocSignatures`),
+/// parameterized by `ImportWorld` instead of `TcGlobals`.
+///
+/// Model limitations (documented deviations from the reference):
+/// - Trait witness arguments are omitted (`GenWitnessTys` is treated as empty),
+///   and `Val` member-form type decomposition is a simplified subset driven by
+///   `ValReprInfo`/`MemberInfo` rather than the full `TcGlobals` machinery.
+/// - Anonymous record names are reconstructed from `AnonInfoData` (stamp,
+///   structness, field count) because the model has no precomputed `ILTypeRef`.
+namespace typed.tt
+
+fn xds_core_assembly_name(w: ImportWorld) -> str {
+    match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+}
+
+fn xds_core_ref(w: ImportWorld, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: xds_core_assembly_name(w), path } }
+}
+
+fn xds_join_dot(parts: Vec<str>) -> str {
+    let out = ""
+    let i = 0u64
+    while i < parts.len() {
+        if i > 0u64 { out.push(".") }
+        out.push(parts[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+fn xds_vec_one_type(move t: TType) -> Vec<TType> {
+    let v = Vec.with_capacity<TType>(1u64)
+    v.push(t)
+    v
+}
+
+pub fn comma_encs(strs: Vec<str>) -> str {
+    let out = ""
+    let i = 0u64
+    while i < strs.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(strs[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+pub fn angle_enc(s: str) -> str {
+    let out = "{"
+    out.push(s)
+    out.push("}")
+    out
+}
+
+/// Strip a trailing generic arity suffix (backtick followed only by digits),
+/// mirroring `DemangleGenericTypeName` in `PrettyNaming.fs`.
+pub fn demangle_generic_type_name(name: str) -> str {
+    let n = name.len()
+    let found = -1i64
+    let i = 0u64
+    while i < n {
+        if name.byte(i) == 96u8 { found = i.to_i64() }
+        i += 1u64
+    }
+    if found < 0i64 { return name.clone() }
+    let pos = found.to_u64()
+    if pos + 1u64 >= n { return name.clone() }
+    let all_digits = true
+    let j = pos + 1u64
+    while j < n {
+        let b = name.byte(j)
+        if b < 48u8 || b > 57u8 {
+            all_digits = false
+            break
+        }
+        j += 1u64
+    }
+    if all_digits { name[0u64..pos].clone() } else { name.clone() }
+}
+
+fn xds_entity_compiled_name_raw(e: EntityData) -> str {
+    match e.compiled_name {
+        .Some(n) => n.clone()
+        .None => e.logical_name.clone()
+    }
+}
+
+/// Full mangled path of an entity, including its own name:
+/// `cpath.access` names plus the entity name when a compilation path is
+/// available, otherwise the non-local reference path or the local logical name.
+pub fn full_mangled_path_of_entity(w: ImportWorld, eref: EntityRef) -> Vec<str> {
+    match eref.clone() {
+        .Local { id } => {
+            let ed = w.model.entity(id)
+            let out = Vec.new<str>()
+            match ed.cpath.clone() {
+                .Some(cp) => {
+                    for p in cp.access { out.push(p.0.clone()) }
+                }
+                .None => ()
+            }
+            if ed.logical_name.len() > 0u64 {
+                out.push(ed.logical_name.clone())
+            }
+            out
+        }
+        .NonLocal { nlr } => {
+            match resolve_entity_ref_id(w, eref.clone(), 0i64) {
+                .Some(id) => {
+                    let ed = w.model.entity(id)
+                    match ed.cpath.clone() {
+                        .Some(cp) => {
+                            let out = Vec.with_capacity<str>(cp.access.len() + 1u64)
+                            for p in cp.access { out.push(p.0.clone()) }
+                            if ed.logical_name.len() > 0u64 {
+                                out.push(ed.logical_name.clone())
+                            } else if nlr.path.len() > 0u64 {
+                                out.push(nlr.path[nlr.path.len() - 1u64].clone())
+                            }
+                            out
+                        }
+                        .None => nlr.path.clone()
+                    }
+                }
+                .None => nlr.path.clone()
+            }
+        }
+    }
+}
+
+fn xds_entity_compiled_name(w: ImportWorld, eref: EntityRef) -> str {
+    match resolve_entity_ref_id(w, eref.clone(), 0i64) {
+        .Some(id) => xds_entity_compiled_name_raw(w.model.entity(id)),
+        .None => match eref.clone() {
+            .NonLocal { nlr } => if nlr.path.len() > 0u64 {
+                nlr.path[nlr.path.len() - 1u64].clone()
+            } else { "".clone() },
+            .Local { .. } => "".clone()
+        }
+    }
+}
+
+/// The reference builds `fullMangledPathToTyconRef tcref @ [tcref.CompiledName]`:
+/// enclosing path components followed by the compiled name.
+pub fn entity_compiled_path(w: ImportWorld, eref: EntityRef) -> Vec<str> {
+    let full = full_mangled_path_of_entity(w, eref.clone())
+    let compiled = xds_entity_compiled_name(w, eref.clone())
+    let out = Vec.with_capacity<str>(full.len() + 1u64)
+    if full.len() == 0u64 {
+        if compiled.len() > 0u64 { out.push(compiled) }
+        return out
+    }
+    let i = 0u64
+    while i + 1u64 < full.len() {
+        out.push(full[i].clone())
+        i += 1u64
+    }
+    if compiled.len() > 0u64 {
+        out.push(compiled)
+    } else {
+        out.push(full[full.len() - 1u64].clone())
+    }
+    out
+}
+
+pub fn ticks_and_arg_count_text_of_tycon_ref(w: ImportWorld, tcref: EntityRef) -> str {
+    xds_join_dot(entity_compiled_path(w, tcref))
+}
+
+fn xds_demangled_type_name(w: ImportWorld, tcref: EntityRef) -> str {
+    let path = entity_compiled_path(w, tcref)
+    let out = Vec.with_capacity<str>(path.len())
+    for p in path { out.push(demangle_generic_type_name(p)) }
+    xds_join_dot(out)
+}
+
+pub fn typar_enc(gtps_type: Vec<u32>, gtps_method: Vec<u32>, typar: u32) -> str {
+    let i = 0u64
+    while i < gtps_type.len() {
+        if gtps_type[i] == typar { return "`$i" }
+        i += 1u64
+    }
+    let j = 0u64
+    while j < gtps_method.len() {
+        if gtps_method[j] == typar { return "``$j" }
+        j += 1u64
+    }
+    "``0".clone()
+}
+
+fn xds_is_native_ptr_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, .. } => tycon_ref_eq(w, tcref, xds_core_ref(w, "nativeptr`1")),
+        _ => false
+    }
+}
+
+fn xds_dest_byref_ty(w: ImportWorld, ty: TType) -> Option<TType> {
+    match strip_ty_eqns(w, ty) {
+        .App { tinst, .. } => if tinst.len() >= 1u64 { Option.Some(tinst[0u64].clone()) } else { Option.None }
+        _ => Option.None
+    }
+}
+
+fn xds_dest_native_ptr_ty(w: ImportWorld, ty: TType) -> Option<TType> {
+    match strip_ty_eqns(w, ty) {
+        .App { tinst, .. } => if tinst.len() >= 1u64 { Option.Some(tinst[0u64].clone()) } else { Option.None }
+        _ => Option.None
+    }
+}
+
+/// Full name approximation for an anonymous record type. The model stores no
+/// precomputed IL type ref, so use the reference prefix plus structness,
+/// stamp, and field count (`<>f__AnonymousType[1000]<stamp>`<arity>`).
+pub fn anon_type_full_name(w: ImportWorld, anon_id: u32) -> str {
+    let info = w.model.anon(anon_id)
+    let out = "<>f__AnonymousType"
+    if info.is_struct { out.push("1000") }
+    std.text.push_i64(mut out, info.stamp)
+    out.push("`")
+    std.text.push_u64(mut out, info.names.len())
+    out
+}
+
+pub fn tyargs_enc(
+    w: ImportWorld,
+    gtps_type: Vec<u32>,
+    gtps_method: Vec<u32>,
+    args: Vec<TType>,
+) -> str {
+    if args.len() == 0u64 { return "".clone() }
+    if args.len() == 1u64 {
+        match strip_ty_eqns(w, args[0u64].clone()) {
+            .Measure { .. } => return "".clone()
+            _ => ()
+        }
+    }
+    let encs = Vec.with_capacity<str>(args.len())
+    for a in args {
+        encs.push(type_enc(w, gtps_type.clone(), gtps_method.clone(), a.clone()))
+    }
+    angle_enc(comma_encs(encs))
+}
+
+pub fn type_enc(
+    w: ImportWorld,
+    gtps_type: Vec<u32>,
+    gtps_method: Vec<u32>,
+    ty: TType,
+) -> str {
+    let stripped = strip_ty_eqns_and_measure_eqns(w, ty.clone())
+
+    match stripped.clone() {
+        .Forall { .. } => return "Microsoft.FSharp.Core.FSharpTypeFunc".clone(),
+        _ => ()
+    }
+
+    if is_byref_ty(w, ty.clone()) {
+        match xds_dest_byref_ty(w, ty.clone()) {
+            .Some(inner) => {
+                let out = type_enc(w, gtps_type, gtps_method, inner)
+                out.push("@")
+                return out
+            }
+            .None => ()
+        }
+    }
+
+    if xds_is_native_ptr_ty(w, ty.clone()) {
+        match xds_dest_native_ptr_ty(w, ty.clone()) {
+            .Some(inner) => {
+                let out = type_enc(w, gtps_type, gtps_method, inner)
+                out.push("*")
+                return out
+            }
+            .None => ()
+        }
+    }
+
+    match try_dest_array_ty(w, ty.clone()) {
+        .Some((rank, elem)) => {
+            let out = type_enc(w, gtps_type, gtps_method, elem)
+            out.push("[")
+            let i = 1u64
+            while i < rank {
+                if i > 1u64 { out.push(", ") }
+                out.push("0:")
+                i += 1u64
+            }
+            out.push("]")
+            return out
+        }
+        .None => ()
+    }
+
+    match stripped.clone() {
+        .App { tcref, tinst, .. } => {
+            let name = xds_demangled_type_name(w, tcref)
+            let args = tyargs_enc(w, gtps_type, gtps_method, tinst)
+            let out = name
+            out.push(args)
+            out
+        }
+        .Ucase { ucref, tinst } => {
+            let name = xds_demangled_type_name(w, ucref.tycon)
+            let args = tyargs_enc(w, gtps_type, gtps_method, tinst)
+            let out = name
+            out.push(args)
+            out
+        }
+        .Anon { anon_info, tys } => {
+            let out = anon_type_full_name(w, anon_info)
+            out.push(tyargs_enc(w, gtps_type, gtps_method, tys))
+            out
+        }
+        .Tuple { is_struct, tys } => {
+            let out = if is_struct { "System.ValueTuple".clone() } else { "System.Tuple".clone() }
+            out.push(tyargs_enc(w, gtps_type, gtps_method, tys))
+            out
+        }
+        .Fun { domain, range, .. } => {
+            let args = Vec.with_capacity<TType>(2u64)
+            args.push(domain.get().clone())
+            args.push(range.get().clone())
+            let out = "Microsoft.FSharp.Core.FSharpFunc".clone()
+            out.push(tyargs_enc(w, gtps_type, gtps_method, args))
+            out
+        }
+        .Var { typar, .. } => typar_enc(gtps_type, gtps_method, typar),
+        .Measure { .. } => "?".clone(),
+        .Forall { .. } => "Microsoft.FSharp.Core.FSharpTypeFunc".clone()
+    }
+}
+
+pub fn xml_doc_args_enc(
+    w: ImportWorld,
+    gtps_type: Vec<u32>,
+    gtps_method: Vec<u32>,
+    arg_tys: Vec<TType>,
+) -> str {
+    if arg_tys.len() == 0u64 { return "".clone() }
+    let encs = Vec.with_capacity<str>(arg_tys.len())
+    for a in arg_tys {
+        encs.push(type_enc(w, gtps_type.clone(), gtps_method.clone(), a.clone()))
+    }
+    let out = "("
+    out.push(comma_encs(encs))
+    out.push(")")
+    out
+}
+
+pub fn build_access_path(cp: Option<CompilationPath>) -> str {
+    match cp {
+        .Some(p) => {
+            let out = ""
+            let i = 0u64
+            while i < p.access.len() {
+                if i > 0u64 { out.push(".") }
+                out.push(p.access[i].0.clone())
+                i += 1u64
+            }
+            out
+        }
+        .None => "Extension Type".clone()
+    }
+}
+
+pub fn prepend_path(path: str, name: str) -> str {
+    if path.len() == 0u64 { return name.clone() }
+    let out = path.clone()
+    out.push(".")
+    out.push(name)
+    out
+}
+
+pub fn build_xml_doc_sig(prefix: str, path: Vec<str>) -> str {
+    let p = ""
+    for s in path {
+        p = prepend_path(p, s.clone())
+    }
+    let out = prefix.clone()
+    out.push(p)
+    out
+}
+
+// Would like to use "U:", but ParseMemberSignature only accepts C# signatures.
+pub fn xml_doc_sig_of_union_case(path: Vec<str>) -> str {
+    build_xml_doc_sig("T:", path)
+}
+
+pub fn xml_doc_sig_of_field(path: Vec<str>) -> str {
+    build_xml_doc_sig("F:", path)
+}
+
+pub fn xml_doc_sig_of_property(path: Vec<str>) -> str {
+    build_xml_doc_sig("P:", path)
+}
+
+pub fn xml_doc_sig_of_tycon(path: Vec<str>) -> str {
+    build_xml_doc_sig("T:", path)
+}
+
+pub fn xml_doc_sig_of_submodule(path: Vec<str>) -> str {
+    build_xml_doc_sig("T:", path)
+}
+
+pub fn xml_doc_sig_of_entity(w: ImportWorld, eref: EntityRef) -> str {
+    let resolved: Option<EntityData> = match resolve_entity_ref_id(w, eref.clone(), 0i64) {
+        .Some(id) => Option.Some(w.model.entity(id))
+        .None => Option.None
+    }
+    let access = match resolved.clone() {
+        .Some(ed) => build_access_path(ed.cpath.clone())
+        .None => match eref.clone() {
+            .NonLocal { nlr } => {
+                if nlr.path.len() <= 1u64 {
+                    "".clone()
+                } else {
+                    let parts = Vec.with_capacity<str>(nlr.path.len() - 1u64)
+                    let i = 0u64
+                    while i + 1u64 < nlr.path.len() {
+                        parts.push(nlr.path[i].clone())
+                        i += 1u64
+                    }
+                    xds_join_dot(parts)
+                }
+            }
+            .Local { .. } => build_access_path(Option.None)
+        }
+    }
+    let name = match resolved {
+        .Some(ed) => xds_entity_compiled_name_raw(ed)
+        .None => xds_entity_compiled_name(w, eref.clone())
+    }
+    let path = Vec.with_capacity<str>(2u64)
+    path.push(access)
+    path.push(name)
+    xml_doc_sig_of_tycon(path)
+}
+
+// ---------------------------------------------------------------------------
+// Value XML documentation signatures (simplified core subset)
+// ---------------------------------------------------------------------------
+
+fn xds_val_logical_name(v: ValData) -> str {
+    match v.member_info.clone() {
+        .Some(mi) => {
+            if mi.implemented_slot_sigs.len() > 0u64 {
+                mi.implemented_slot_sigs[0u64].method_name.clone()
+            } else {
+                v.logical_name.clone()
+            }
+        }
+        .None => v.logical_name.clone()
+    }
+}
+
+fn xds_val_compiled_name(v: ValData) -> str {
+    match v.compiled_name.clone() {
+        .Some(n) => n
+        .None => xds_val_logical_name(v)
+    }
+}
+
+fn xds_try_chop_property_name(s: str) -> Option<str> {
+    let n = s.len()
+    if n <= 4u64 { return Option.None }
+    if s.starts_with("get_") || s.starts_with("set_") {
+        return Option.Some(s[4u64..n].clone())
+    }
+    let dot = -1i64
+    let i = 0u64
+    while i < n {
+        if s.byte(i) == 46u8 {
+            dot = i.to_i64()
+            break
+        }
+        i += 1u64
+    }
+    if dot < 0i64 { return Option.None }
+    let start = dot.to_u64() + 1u64
+    if start < n {
+        let rest = s[start..n].clone()
+        if rest.starts_with("get_") || rest.starts_with("set_") {
+            return Option.Some(rest[4u64..rest.len()].clone())
+        }
+    }
+    Option.None
+}
+
+fn xds_unit_ty(w: ImportWorld) -> TType {
+    TType.App {
+        tcref: xds_core_ref(w, "Unit")
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+}
+
+fn xds_dest_ref_tuple_elements(w: ImportWorld, ty: TType) -> Option<Vec<TType>> {
+    match dest_tuple_ty(w, ty) {
+        .Some((is_struct, tys)) => if is_struct { Option.None } else { Option.Some(tys) }
+        .None => Option.None
+    }
+}
+
+struct XdsValTypeForm {
+    tps: Vec<u32>
+    arg_groups: Vec<Vec<TType>>
+    ret_ty: TType
+}
+
+fn xds_val_type_form(w: ImportWorld, v: ValData) -> XdsValTypeForm {
+    let num_repr_typars = match v.val_repr_info.clone() {
+        .Some(info) => info.typars.len()
+        .None => 0u64
+    }
+    let arg_repr_groups = match v.val_repr_info.clone() {
+        .Some(info) => info.args.clone()
+        .None => Vec.new<Vec<ArgReprInfo>>()
+    }
+    let (tps, tau) = if num_repr_typars == 0u64 {
+        (Vec.new<u32>(), v.ty.clone())
+    } else {
+        try_dest_forall_ty(w, v.ty.clone())
+    }
+
+    // stripFunTyN g arg_repr_groups.Length tau
+    let arg_tys = Vec.new<TType>()
+    let cur = tau.clone()
+    let remaining = arg_repr_groups.len()
+    let i = 0u64
+    while i < remaining {
+        match try_dest_fun_ty(w, cur.clone()) {
+            .Some((dom, rng)) => {
+                arg_tys.push(dom)
+                cur = rng
+            }
+            .None => break
+        }
+        i += 1u64
+    }
+
+    let unit_ty = xds_unit_ty(w)
+    let groups = Vec.with_capacity<Vec<TType>>(arg_repr_groups.len())
+    let gi = 0u64
+    while gi < arg_repr_groups.len() {
+        let group_info = arg_repr_groups[gi].clone()
+        let group = Vec.new<TType>()
+        let arg_ty = if gi < arg_tys.len() { arg_tys[gi].clone() } else { unit_ty.clone() }
+        if group_info.len() == 0u64 {
+            group.push(unit_ty.clone())
+        } else if group_info.len() == 1u64 {
+            group.push(arg_ty)
+        } else {
+            match xds_dest_ref_tuple_elements(w, arg_ty.clone()) {
+                .Some(elems) => {
+                    for e in elems { group.push(e.clone()) }
+                }
+                .None => {
+                    group.push(arg_ty)
+                }
+            }
+        }
+        groups.push(group)
+        gi += 1u64
+    }
+
+    XdsValTypeForm { tps, arg_groups: groups, ret_ty: cur }
+}
+
+fn xds_group_is_singleton(g: Vec<TType>) -> bool { g.len() == 1u64 }
+
+fn xds_args_are_single_empty(infos: Vec<Vec<ArgReprInfo>>) -> bool {
+    infos.len() == 1u64 && infos[0u64].len() == 0u64
+}
+
+fn xds_args_are_obj_then_empty(infos: Vec<Vec<ArgReprInfo>>) -> bool {
+    infos.len() == 2u64 && infos[0u64].len() == 1u64 && infos[1u64].len() == 0u64
+}
+
+fn xds_val_compiled_form(
+    w: ImportWorld,
+    v: ValData,
+) -> XdsValTypeForm {
+    let form = xds_val_type_form(w, v.clone())
+    let infos = match v.val_repr_info.clone() {
+        .Some(info) => info.args.clone()
+        .None => Vec.new<Vec<ArgReprInfo>>()
+    }
+    let groups = form.arg_groups.clone()
+    // Eliminate lone single unit arguments for static/module values and
+    // instance-member unit argument groups.
+    if groups.len() == 1u64 && xds_group_is_singleton(groups[0u64].clone()) && xds_args_are_single_empty(infos.clone()) {
+        groups[0u64] = Vec.new<TType>()
+    } else if groups.len() == 2u64 && xds_group_is_singleton(groups[1u64].clone()) && xds_args_are_obj_then_empty(infos.clone()) {
+        groups[1u64] = Vec.new<TType>()
+    }
+    XdsValTypeForm { tps: form.tps.clone(), arg_groups: groups, ret_ty: form.ret_ty.clone() }
+}
+
+fn xds_val_member_form(
+    w: ImportWorld,
+    v: ValData,
+    is_instance: bool,
+) -> XdsValTypeForm {
+    let form = xds_val_type_form(w, v.clone())
+    let infos = match v.val_repr_info.clone() {
+        .Some(info) => info.args.clone()
+        .None => Vec.new<Vec<ArgReprInfo>>()
+    }
+    let groups = form.arg_groups.clone()
+    if is_instance && groups.len() > 0u64 {
+        let trimmed = Vec.with_capacity<Vec<TType>>(groups.len() - 1u64)
+        let i = 1u64
+        while i < groups.len() {
+            trimmed.push(groups[i].clone())
+            i += 1u64
+        }
+        groups = trimmed
+    }
+    if groups.len() == 1u64 && xds_group_is_singleton(groups[0u64].clone()) &&
+        (xds_args_are_single_empty(infos.clone()) || xds_args_are_obj_then_empty(infos.clone())) {
+        groups[0u64] = Vec.new<TType>()
+    }
+    XdsValTypeForm { tps: form.tps.clone(), arg_groups: groups, ret_ty: form.ret_ty.clone() }
+}
+
+fn xds_flatten_arg_groups(groups: Vec<Vec<TType>>) -> Vec<TType> {
+    let out = Vec.new<TType>()
+    for g in groups {
+        for t in g { out.push(t.clone()) }
+    }
+    out
+}
+
+fn xds_count_enclosing_typars(w: ImportWorld, v: ValData) -> u64 {
+    match v.val_repr_info {
+        .None => 0u64
+        .Some(_) => {
+            if (v.flags & 0x100u64) != 0u64 { return 0u64 }
+            match v.member_info {
+                .Some(mi) => match resolve_entity_ref_id(w, mi.apparent_enclosing_entity.clone(), 0i64) {
+                    .Some(id) => w.model.entity(id).typars.len()
+                    .None => 0u64
+                }
+                .None => 0u64
+            }
+        }
+    }
+}
+
+pub fn xml_doc_sig_of_val(
+    w: ImportWorld,
+    full: bool,
+    path: Vec<str>,
+    v: ValData,
+    declaring_entity: Option<EntityRef>,
+) -> str {
+    let base_path = xds_join_dot(path)
+    let decl_opt: Option<EntityRef> = match declaring_entity {
+        .Some(e) => Option.Some(e.clone())
+        .None => match v.declaring_entity.clone() {
+            .Parent { entity } => Option.Some(entity)
+            .ParentNone => Option.None
+        }
+    }
+
+    let parent_typars = Vec.new<u32>()
+    let meth_typars = Vec.new<u32>()
+    let arg_groups = Vec.new<Vec<TType>>()
+    let ret_opt: Option<TType> = Option.None
+    let prefix = ""
+    let name = ""
+    let final_base_path = ""
+
+    let is_member = v.member_info.is_some() && ((v.flags & 0x100u64) == 0u64)
+    if is_member {
+        let mi = match v.member_info.clone() {
+            .Some(m) => m
+            .None => ValMemberInfo {
+                apparent_enclosing_entity: EntityRef.Local { id: 0u32 }
+                member_flags: SynMemberFlags {
+                    is_instance: false
+                    is_dispatch_slot: false
+                    is_override_or_explicit_impl: false
+                    is_final: false
+                    member_kind: .Member
+                }
+                implemented_slot_sigs: Vec.new<SlotSig>()
+                is_implemented: false
+            }
+        }
+        let is_instance = mi.member_flags.is_instance
+        let form = xds_val_member_form(w, v.clone(), is_instance)
+        let tps = form.tps.clone()
+        // PartitionValTypars: split val typars into parent and method typars by
+        // the apparent enclosing entity's typar count.
+        let n_parent = match resolve_entity_ref_id(w, mi.apparent_enclosing_entity.clone(), 0i64) {
+            .Some(id) => w.model.entity(id).typars.len()
+            .None => 0u64
+        }
+        if n_parent <= tps.len() {
+            let i = 0u64
+            while i < n_parent {
+                parent_typars.push(tps[i])
+                i += 1u64
+            }
+            while i < tps.len() {
+                meth_typars.push(tps[i])
+                i += 1u64
+            }
+        } else {
+            for tp in tps.clone() { meth_typars.push(tp) }
+        }
+        for g in form.arg_groups.clone() { arg_groups.push(g.clone()) }
+        ret_opt = if is_unit_ty(w, form.ret_ty.clone()) { Option.None } else { Option.Some(form.ret_ty.clone()) }
+
+        match mi.member_flags.member_kind {
+            .ClassConstructor | .Constructor => {
+                prefix = "M:"
+                name = "#ctor"
+            }
+            .Member => {
+                prefix = "M:"
+                name = xds_val_compiled_name(v.clone())
+            }
+            .PropertyGetSet | .PropertySet | .PropertyGet => {
+                if attribs_have_val_flag(w, WK_VAL_CLI_EVENT, v.attribs.clone()) {
+                    prefix = "E:"
+                } else {
+                    prefix = "P:"
+                }
+                let logical = xds_val_logical_name(v.clone())
+                match xds_try_chop_property_name(logical.clone()) {
+                    .Some(n) => name = n
+                    .None => name = logical
+                }
+            }
+        }
+        final_base_path = match decl_opt.clone() {
+            .Some(eref) => {
+                let ent_name = xds_entity_compiled_name(w, eref)
+                prepend_path(base_path.clone(), ent_name)
+            }
+            .None => base_path.clone()
+        }
+    } else {
+        let form = xds_val_compiled_form(w, v.clone())
+        for tp in form.tps.clone() { meth_typars.push(tp) }
+        for g in form.arg_groups.clone() { arg_groups.push(g.clone()) }
+        ret_opt = if is_unit_ty(w, form.ret_ty.clone()) { Option.None } else { Option.Some(form.ret_ty.clone()) }
+        let num_curried = match v.val_repr_info.clone() {
+            .Some(info) => info.args.len()
+            .None => 0u64
+        }
+        if num_curried == 0u64 && meth_typars.len() == 0u64 {
+            prefix = "P:"
+        } else {
+            prefix = "M:"
+        }
+        name = xds_val_compiled_name(v.clone())
+        final_base_path = base_path.clone()
+    }
+
+    let arg_tys = xds_flatten_arg_groups(arg_groups.clone())
+    match ret_opt.clone() {
+        .Some(t) => if full { arg_tys.push(t) },
+        .None => ()
+    }
+    let args = xml_doc_args_enc(w, parent_typars.clone(), meth_typars.clone(), arg_tys)
+    let arity = meth_typars.len()
+    let gen_arity = if arity == 0u64 { "".clone() } else { "``$arity".clone() }
+    let out = prefix.clone()
+    out.push(prepend_path(final_base_path.clone(), name.clone()))
+    out.push(gen_arity)
+    out.push(args)
+    out
+}

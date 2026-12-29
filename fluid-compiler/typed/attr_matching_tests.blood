@@ -1,0 +1,411 @@
+/// Tests for attribute matching, argument extraction and well-known attribute flags.
+namespace typed.tt
+
+fn am_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn am_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn am_test_vec3<T>(move a: T, move b: T, move c: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(3u64)
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v
+}
+
+fn am_test_vec4<T>(move a: T, move b: T, move c: T, move d: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(4u64)
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+    v
+}
+
+fn am_test_vec5<T>(move a: T, move b: T, move c: T, move d: T, move e: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(5u64)
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+    v.push(e)
+    v
+}
+
+fn am_test_const_expr(c: Const) -> Expr {
+    Expr.Const { value: c.clone(), ty: TType.Measure { measure: Measure.One } }
+}
+
+fn am_test_arg(c: Const) -> AttribExpr {
+    let e = am_test_const_expr(c)
+    AttribExpr.AttribExpr { source: e.clone(), evaluated: e }
+}
+
+fn am_test_attrib(asm: str, path: Vec<str>, args: Vec<AttribExpr>) -> Attrib {
+    Attrib.Attrib {
+        tycon_ref: EntityRef.NonLocal { nlr: NonLocalName { assembly: asm.clone(), path: path.clone() } }
+        kind: AttribKind.FsAttrib { vref: ValRef.Local { id: 0u32 } }
+        unnamed_args: args.clone()
+        prop_val: Vec.new<AttribNamedArg>()
+        applied_to_getter_or_setter: false
+        range: PRange.dummy()
+    }
+}
+
+fn am_test_fs_attrib(name: str) -> Attrib {
+    am_test_attrib(
+        "FSharp.Core".clone(),
+        am_test_vec4("Microsoft".clone(), "FSharp".clone(), "Core".clone(), name.clone()),
+        Vec.new<AttribExpr>()
+    )
+}
+
+fn am_test_fs_attrib_bool(name: str, value: bool) -> Attrib {
+    am_test_attrib(
+        "FSharp.Core".clone(),
+        am_test_vec4("Microsoft".clone(), "FSharp".clone(), "Core".clone(), name.clone()),
+        am_test_vec1(am_test_arg(.Bool { value }))
+    )
+}
+
+fn am_test_fs_attrib_int(name: str, value: i32) -> Attrib {
+    am_test_attrib(
+        "FSharp.Core".clone(),
+        am_test_vec4("Microsoft".clone(), "FSharp".clone(), "Core".clone(), name.clone()),
+        am_test_vec1(am_test_arg(.Int32 { value }))
+    )
+}
+
+fn am_test_fs_cs_attrib(name: str) -> Attrib {
+    am_test_attrib(
+        "FSharp.Core".clone(),
+        am_test_vec5("Microsoft".clone(), "FSharp".clone(), "Core".clone(), "CompilerServices".clone(), name.clone()),
+        Vec.new<AttribExpr>()
+    )
+}
+
+fn am_test_sys_attrib2(name: str) -> Attrib {
+    am_test_attrib("System.Runtime".clone(), am_test_vec2("System".clone(), name.clone()), Vec.new<AttribExpr>())
+}
+
+fn am_test_sys_attrib3(ns: str, name: str) -> Attrib {
+    am_test_attrib("System.Runtime".clone(), am_test_vec3("System".clone(), ns.clone(), name.clone()), Vec.new<AttribExpr>())
+}
+
+fn am_test_sys_attrib4(ns1: str, ns2: str, name: str) -> Attrib {
+    am_test_attrib("System.Runtime".clone(), am_test_vec4("System".clone(), ns1.clone(), ns2.clone(), name.clone()), Vec.new<AttribExpr>())
+}
+
+fn am_test_sys_attrib_bool(ns1: str, ns2: str, name: str, value: bool) -> Attrib {
+    am_test_attrib(
+        "System.Runtime".clone(),
+        am_test_vec4("System".clone(), ns1.clone(), ns2.clone(), name.clone()),
+        am_test_vec1(am_test_arg(.Bool { value }))
+    )
+}
+
+fn am_test_il_attr(name: str, enclosing: Vec<str>, data: Vec<u8>) -> il.ILAttribute {
+    let tref = il.ILTypeRef { scope: .PrimaryAssembly, enclosing: enclosing.clone(), name: name.clone() }
+    let mref = il.ILMethodRef {
+        declaring_type_ref: tref.clone()
+        calling_conv: il.ILCallingConv.instance()
+        name: ".ctor".clone()
+        generic_arity: 0
+        arg_types: Vec.new<il.ILType>()
+        return_type: il.ILType.Void
+    }
+    il.ILAttribute.Encoded {
+        method: il.ILMethodSpec {
+            declaring_type: il.ILType.Boxed { spec: il.ILTypeSpec { type_ref: tref, generic_args: Vec.new<il.ILType>() } }
+            method_ref: mref
+            generic_args: Vec.new<il.ILType>()
+        }
+        data: data.clone()
+        elements: Vec.new<il.ILAttribElem>()
+    }
+}
+
+test "attribute matching and argument extraction helpers" {
+    // IL attribute matching and decoding.
+    let il_tref = il.ILTypeRef {
+        scope: .PrimaryAssembly
+        enclosing: am_test_vec3("System".clone(), "Runtime".clone(), "CompilerServices".clone())
+        name: "NullableAttribute".clone()
+    }
+    let data = am_test_vec4(1u8, 0u8, 0u8, 0u8)
+    let il_attr = am_test_il_attr("NullableAttribute".clone(), il_tref.enclosing.clone(), data)
+    assert is_il_attrib(il_tref.clone(), il_attr.clone())
+    assert is_il_attrib_by_name(il_tref.enclosing.clone(), "NullableAttribute".clone(), il_attr.clone())
+    assert !is_il_attrib_by_name(il_tref.enclosing.clone(), "OtherAttribute".clone(), il_attr.clone())
+    assert !is_il_attrib_by_name(Vec.new<str>(), "NullableAttribute".clone(), il_attr.clone())
+    assert has_il_attribute(il_tref.clone(), am_test_vec1(il_attr.clone()))
+    let decoded = try_decode_il_attribute(il_tref.clone(), am_test_vec1(il_attr.clone()))?
+    match decoded {
+        .Some(.Decoded { method, fixed_args, named_args }) => {
+            assert method.method_ref.name == ".ctor"
+            assert fixed_args.len() == 0u64
+            assert named_args.len() == 0u64
+        }
+        _ => assert false
+    }
+    let missing = il.ILTypeRef { scope: .PrimaryAssembly, enclosing: Vec.new<str>(), name: "Missing".clone() }
+    assert try_decode_il_attribute(missing, am_test_vec1(il_attr))?.is_none()
+
+    // F# attribute matching by tycon reference (local entities here).
+    let w = ImportWorld.new_empty()
+    let e1 = default_entity()
+    e1.logical_name = "A".clone()
+    let r1 = EntityRef.Local { id: add_entity_raw(mut w, e1) }
+    let e2 = default_entity()
+    e2.logical_name = "B".clone()
+    let r2 = EntityRef.Local { id: add_entity_raw(mut w, e2) }
+    let a1 = Attrib.Attrib {
+        tycon_ref: r1.clone()
+        kind: AttribKind.FsAttrib { vref: ValRef.Local { id: 0u32 } }
+        unnamed_args: Vec.new<AttribExpr>()
+        prop_val: Vec.new<AttribNamedArg>()
+        applied_to_getter_or_setter: false
+        range: PRange.dummy()
+    }
+    assert is_matching_fsharp_attribute(w, r1.clone(), a1.clone())
+    assert !is_matching_fsharp_attribute(w, r2.clone(), a1.clone())
+    assert has_fsharp_attribute(w, r1.clone(), am_test_vec1(a1.clone()))
+    assert try_find_fsharp_attribute(w, r1.clone(), am_test_vec1(a1.clone())).is_some()
+    assert try_find_fsharp_attribute(w, r2, am_test_vec1(a1)).is_none()
+
+    // Named arguments and constant extraction.
+    let i32_arg = am_test_arg(.Int32 { value: 7i32 })
+    let bool_arg = am_test_arg(.Bool { value: true })
+    let str_arg = am_test_arg(.String { value: "hello".clone() })
+    let i16_arg = am_test_arg(.Int16 { value: 3i16 })
+    let named = Vec.with_capacity<AttribNamedArg>(2u64)
+    named.push(AttribNamedArg { name: "X".clone(), ty: TType.Measure { measure: Measure.One }, is_field: false, value: i32_arg.clone() })
+    named.push(AttribNamedArg { name: "S".clone(), ty: TType.Measure { measure: Measure.One }, is_field: true, value: str_arg.clone() })
+    match extract_attrib_named_arg("X".clone(), named.clone()) {
+        .Some(v) => match attrib_int32_arg(v) {
+            .Some(n) => assert n == 7i32
+            .None => assert false
+        }
+        .None => assert false
+    }
+    match extract_attrib_named_arg("S".clone(), named.clone()) {
+        .Some(v) => match attrib_string_arg(v) {
+            .Some(s) => assert s == "hello"
+            .None => assert false
+        }
+        .None => assert false
+    }
+    assert extract_attrib_named_arg("Missing".clone(), named).is_none()
+    assert attrib_int32_arg(i32_arg.clone()) == Option.Some(7i32)
+    assert attrib_bool_arg(bool_arg) == Option.Some(true)
+    assert attrib_string_arg(str_arg.clone()) == Option.Some("hello".clone())
+    assert attrib_int16_arg(i16_arg.clone()) == Option.Some(3i16)
+    assert attrib_int32_arg(i16_arg).is_none()
+    assert string_expr(am_test_const_expr(.String { value: "world".clone() })) == Option.Some("world".clone())
+    assert string_expr(am_test_const_expr(.Int32 { value: 1i32 })).is_none()
+
+    let il_named = Vec.with_capacity<il.ILAttributeNamedArg>(1u64)
+    il_named.push(il.ILAttributeNamedArg {
+        name: "N".clone()
+        ty: il.ILType.Value { spec: il.ILTypeSpec { type_ref: il_tref.clone(), generic_args: Vec.new<il.ILType>() } }
+        is_property: true
+        value: il.ILAttribElem.String { value: Option.Some("v".clone()) }
+    })
+    match extract_il_attribute_named_arg("N".clone(), il_named.clone()) {
+        .Some(elem) => match attrib_elem_string_arg(elem) {
+            .Some(.Some(s)) => assert s == "v"
+            _ => assert false
+        }
+        .None => assert false
+    }
+    assert extract_il_attribute_named_arg("Missing".clone(), il_named).is_none()
+    match attrib_elem_string_arg(il.ILAttribElem.String { value: Option.None }) {
+        .Some(.None) => ()
+        _ => assert false
+    }
+    assert attrib_elem_string_arg(il.ILAttribElem.Int32 { value: 1i32 }).is_none()
+}
+
+test "well-known entity attribute classification" {
+    let w = ImportWorld.new_empty()
+    assert classify_entity_attrib(w, am_test_fs_attrib("RequireQualifiedAccessAttribute".clone())) == WK_ENT_REQUIRE_QUALIFIED_ACCESS
+    assert classify_entity_attrib(w, am_test_fs_attrib("AutoOpenAttribute".clone())) == WK_ENT_AUTO_OPEN
+    assert classify_entity_attrib(w, am_test_fs_attrib("AbstractClassAttribute".clone())) == WK_ENT_ABSTRACT_CLASS
+    assert classify_entity_attrib(w, am_test_fs_attrib("SealedAttribute".clone())) == WK_ENT_SEALED_TRUE
+    assert classify_entity_attrib(w, am_test_fs_attrib_bool("SealedAttribute".clone(), false)) == WK_ENT_SEALED_FALSE
+    assert classify_entity_attrib(w, am_test_fs_attrib("NoEqualityAttribute".clone())) == WK_ENT_NO_EQUALITY
+    assert classify_entity_attrib(w, am_test_fs_attrib("NoComparisonAttribute".clone())) == WK_ENT_NO_COMPARISON
+    assert classify_entity_attrib(w, am_test_fs_attrib("StructuralEqualityAttribute".clone())) == WK_ENT_STRUCTURAL_EQUALITY
+    assert classify_entity_attrib(w, am_test_fs_attrib("StructuralComparisonAttribute".clone())) == WK_ENT_STRUCTURAL_COMPARISON
+    assert classify_entity_attrib(w, am_test_fs_attrib("CustomEqualityAttribute".clone())) == WK_ENT_CUSTOM_EQUALITY
+    assert classify_entity_attrib(w, am_test_fs_attrib("CustomComparisonAttribute".clone())) == WK_ENT_CUSTOM_COMPARISON
+    assert classify_entity_attrib(w, am_test_fs_attrib("ReferenceEqualityAttribute".clone())) == WK_ENT_REFERENCE_EQUALITY
+    assert classify_entity_attrib(w, am_test_fs_attrib("DefaultAugmentationAttribute".clone())) == WK_ENT_DEFAULT_AUGMENTATION_TRUE
+    assert classify_entity_attrib(w, am_test_fs_attrib_bool("DefaultAugmentationAttribute".clone(), false)) == WK_ENT_DEFAULT_AUGMENTATION_FALSE
+    assert classify_entity_attrib(w, am_test_fs_attrib("CLIMutableAttribute".clone())) == WK_ENT_CLIMUTABLE
+    assert classify_entity_attrib(w, am_test_fs_attrib("AutoSerializableAttribute".clone())) == WK_ENT_AUTO_SERIALIZABLE_TRUE
+    assert classify_entity_attrib(w, am_test_fs_attrib_bool("AutoSerializableAttribute".clone(), false)) == WK_ENT_AUTO_SERIALIZABLE_FALSE
+    assert classify_entity_attrib(w, am_test_fs_attrib("ReflectedDefinitionAttribute".clone())) == WK_ENT_REFLECTED_DEFINITION
+    assert classify_entity_attrib(w, am_test_fs_attrib("AllowNullLiteralAttribute".clone())) == WK_ENT_ALLOW_NULL_LITERAL_TRUE
+    assert classify_entity_attrib(w, am_test_fs_attrib_bool("AllowNullLiteralAttribute".clone(), false)) == WK_ENT_ALLOW_NULL_LITERAL_FALSE
+    assert classify_entity_attrib(w, am_test_fs_attrib("WarnOnWithoutNullArgumentAttribute".clone())) == WK_ENT_WARN_ON_WITHOUT_NULL_ARGUMENT
+    assert classify_entity_attrib(w, am_test_fs_attrib("ClassAttribute".clone())) == WK_ENT_CLASS
+    assert classify_entity_attrib(w, am_test_fs_attrib("InterfaceAttribute".clone())) == WK_ENT_INTERFACE
+    assert classify_entity_attrib(w, am_test_fs_attrib("StructAttribute".clone())) == WK_ENT_STRUCT
+    assert classify_entity_attrib(w, am_test_fs_attrib("MeasureAttribute".clone())) == WK_ENT_MEASURE
+    assert classify_entity_attrib(w, am_test_fs_attrib("MeasureAnnotatedAbbreviationAttribute".clone())) == WK_ENT_MEASUREABLE
+    assert classify_entity_attrib(w, am_test_fs_attrib("CLIEventAttribute".clone())) == WK_ENT_CLI_EVENT
+    assert classify_entity_attrib(w, am_test_fs_attrib("CompilerMessageAttribute".clone())) == WK_ENT_COMPILER_MESSAGE
+    assert classify_entity_attrib(w, am_test_fs_attrib("ExperimentalAttribute".clone())) == WK_ENT_EXPERIMENTAL
+    assert classify_entity_attrib(w, am_test_fs_attrib("UnverifiableAttribute".clone())) == WK_ENT_UNVERIFIABLE
+    assert classify_entity_attrib(w, am_test_fs_attrib("CompiledNameAttribute".clone())) == WK_ENT_COMPILED_NAME
+
+    // CompilationRepresentation bit flags.
+    let cr_all = am_test_fs_attrib_int("CompilationRepresentationAttribute".clone(), 1 | 2 | 4 | 8)
+    assert classify_entity_attrib(w, cr_all.clone()) ==
+        (WK_ENT_COMPILATION_REPRESENTATION_STATIC | WK_ENT_COMPILATION_REPRESENTATION_INSTANCE |
+         WK_ENT_COMPILATION_REPRESENTATION_MODULE_SUFFIX | WK_ENT_COMPILATION_REPRESENTATION_PERMIT_NULL)
+    let cr_one = am_test_fs_attrib_int("CompilationRepresentationAttribute".clone(), 4)
+    assert classify_entity_attrib(w, cr_one) == WK_ENT_COMPILATION_REPRESENTATION_MODULE_SUFFIX
+    assert classify_entity_attrib(w, am_test_fs_attrib("CompilationRepresentationAttribute".clone())) == WK_ENT_NONE
+
+    // System and runtime compiler-services attributes.
+    assert classify_entity_attrib(w, am_test_sys_attrib2("AttributeUsageAttribute".clone())) == WK_ENT_ATTRIBUTE_USAGE
+    assert classify_entity_attrib(w, am_test_sys_attrib2("ObsoleteAttribute".clone())) == WK_ENT_OBSOLETE
+    assert classify_entity_attrib(w, am_test_sys_attrib3("Diagnostics".clone(), "DebuggerDisplayAttribute".clone())) == WK_ENT_DEBUGGER_DISPLAY
+    assert classify_entity_attrib(w, am_test_sys_attrib3("Diagnostics".clone(), "DebuggerTypeProxyAttribute".clone())) == WK_ENT_DEBUGGER_TYPE_PROXY
+    assert classify_entity_attrib(w, am_test_sys_attrib3("ComponentModel".clone(), "EditorBrowsableAttribute".clone())) == WK_ENT_EDITOR_BROWSABLE
+    assert classify_entity_attrib(w, am_test_sys_attrib4("Runtime".clone(), "CompilerServices".clone(), "ExtensionAttribute".clone())) == WK_ENT_EXTENSION
+    assert classify_entity_attrib(w, am_test_sys_attrib4("Runtime".clone(), "CompilerServices".clone(), "IsReadOnlyAttribute".clone())) == WK_ENT_IS_READONLY
+    assert classify_entity_attrib(w, am_test_sys_attrib4("Runtime".clone(), "CompilerServices".clone(), "IsByRefLikeAttribute".clone())) == WK_ENT_IS_BYREFLIKE
+    assert classify_entity_attrib(w, am_test_sys_attrib4("Runtime".clone(), "CompilerServices".clone(), "SkipLocalsInitAttribute".clone())) == WK_ENT_SKIP_LOCALS_INIT
+    assert classify_entity_attrib(w, am_test_sys_attrib4("Runtime".clone(), "InteropServices".clone(), "StructLayoutAttribute".clone())) == WK_ENT_STRUCT_LAYOUT
+    assert classify_entity_attrib(w, am_test_sys_attrib4("Runtime".clone(), "InteropServices".clone(), "ExtendedLayoutAttribute".clone())) == WK_ENT_EXTENDED_LAYOUT
+    assert classify_entity_attrib(w, am_test_sys_attrib4("Runtime".clone(), "InteropServices".clone(), "DllImportAttribute".clone())) == WK_ENT_DLL_IMPORT
+    assert classify_entity_attrib(w, am_test_sys_attrib4("Runtime".clone(), "InteropServices".clone(), "ComVisibleAttribute".clone())) == WK_ENT_COM_VISIBLE_TRUE
+    assert classify_entity_attrib(w, am_test_sys_attrib_bool("Runtime".clone(), "InteropServices".clone(), "ComVisibleAttribute".clone(), false)) == WK_ENT_COM_VISIBLE_FALSE
+    assert classify_entity_attrib(w, am_test_sys_attrib4("Runtime".clone(), "InteropServices".clone(), "ComImportAttribute".clone())) == WK_ENT_COM_IMPORT_TRUE
+    assert classify_entity_attrib(w, am_test_attrib("Other".clone(), am_test_vec2("Other".clone(), "X".clone()), Vec.new<AttribExpr>())) == WK_ENT_NONE
+
+    // Combined flags, lookups and bool extraction.
+    let attrs = Vec.with_capacity<Attrib>(3u64)
+    attrs.push(am_test_fs_attrib("RequireQualifiedAccessAttribute".clone()))
+    attrs.push(am_test_fs_attrib("SealedAttribute".clone()))
+    attrs.push(am_test_sys_attrib2("ObsoleteAttribute".clone()))
+    let flags = compute_entity_well_known_flags(w, attrs.clone())
+    assert flags == (WK_ENT_REQUIRE_QUALIFIED_ACCESS | WK_ENT_SEALED_TRUE | WK_ENT_OBSOLETE)
+    assert attribs_have_entity_flag(w, WK_ENT_SEALED_TRUE, attrs.clone())
+    assert !attribs_have_entity_flag(w, WK_ENT_CLIMUTABLE, attrs.clone())
+    match try_find_entity_attrib_by_flag(w, WK_ENT_OBSOLETE, attrs.clone()) {
+        .Some(a) => assert classify_entity_attrib(w, a) == WK_ENT_OBSOLETE
+        .None => assert false
+    }
+    assert try_find_entity_attrib_by_flag(w, WK_ENT_CLIMUTABLE, attrs.clone()).is_none()
+
+    let e = default_entity()
+    e.attribs = attrs.clone()
+    assert entity_has_well_known_attribute(w, WK_ENT_SEALED_TRUE, e.clone())
+    assert !entity_has_well_known_attribute(w, WK_ENT_CLIMUTABLE, e)
+    let eb = default_entity()
+    eb.attribs = am_test_vec1(am_test_fs_attrib_bool("SealedAttribute".clone(), false))
+    assert entity_try_get_bool_attribute(w, WK_ENT_SEALED_TRUE, WK_ENT_SEALED_FALSE, eb) == Option.Some(false)
+}
+
+test "well-known val and assembly attribute classification" {
+    let w = ImportWorld.new_empty()
+    assert classify_val_attrib(w, am_test_fs_attrib("EntryPointAttribute".clone())) == WK_VAL_ENTRY_POINT
+    assert classify_val_attrib(w, am_test_fs_attrib("LiteralAttribute".clone())) == WK_VAL_LITERAL
+    assert classify_val_attrib(w, am_test_fs_attrib("ReflectedDefinitionAttribute".clone())) == WK_VAL_REFLECTED_DEFINITION_FALSE
+    assert classify_val_attrib(w, am_test_fs_attrib_bool("ReflectedDefinitionAttribute".clone(), true)) == WK_VAL_REFLECTED_DEFINITION_TRUE
+    assert classify_val_attrib(w, am_test_fs_attrib_bool("ReflectedDefinitionAttribute".clone(), false)) == WK_VAL_REFLECTED_DEFINITION_FALSE
+    assert classify_val_attrib(w, am_test_fs_attrib("RequiresExplicitTypeArgumentsAttribute".clone())) == WK_VAL_REQUIRES_EXPLICIT_TYPE_ARGUMENTS
+    assert classify_val_attrib(w, am_test_fs_attrib("DefaultValueAttribute".clone())) == WK_VAL_DEFAULT_VALUE_TRUE
+    assert classify_val_attrib(w, am_test_fs_attrib_bool("DefaultValueAttribute".clone(), false)) == WK_VAL_DEFAULT_VALUE_FALSE
+    assert classify_val_attrib(w, am_test_fs_attrib("VolatileFieldAttribute".clone())) == WK_VAL_VOLATILE_FIELD
+    assert classify_val_attrib(w, am_test_fs_attrib("NoDynamicInvocationAttribute".clone())) == WK_VAL_NO_DYNAMIC_INVOCATION_FALSE
+    assert classify_val_attrib(w, am_test_fs_attrib_bool("NoDynamicInvocationAttribute".clone(), true)) == WK_VAL_NO_DYNAMIC_INVOCATION_TRUE
+    assert classify_val_attrib(w, am_test_fs_attrib("OptionalArgumentAttribute".clone())) == WK_VAL_OPTIONAL_ARGUMENT
+    assert classify_val_attrib(w, am_test_fs_attrib("ProjectionParameterAttribute".clone())) == WK_VAL_PROJECTION_PARAMETER
+    assert classify_val_attrib(w, am_test_fs_attrib("InlineIfLambdaAttribute".clone())) == WK_VAL_INLINE_IF_LAMBDA
+    assert classify_val_attrib(w, am_test_fs_attrib("OptimizeClosureIfNotInlinedAttribute".clone())) == WK_VAL_OPTIMIZE_CLOSURE_IF_NOT_INLINED
+    assert classify_val_attrib(w, am_test_fs_attrib("StructAttribute".clone())) == WK_VAL_STRUCT
+    assert classify_val_attrib(w, am_test_fs_attrib("NoCompilerInliningAttribute".clone())) == WK_VAL_NO_COMPILER_INLINING
+    assert classify_val_attrib(w, am_test_fs_attrib("GeneralizableValueAttribute".clone())) == WK_VAL_GENERALIZABLE_VALUE
+    assert classify_val_attrib(w, am_test_fs_attrib("CLIEventAttribute".clone())) == WK_VAL_CLI_EVENT
+    assert classify_val_attrib(w, am_test_fs_attrib("CompiledNameAttribute".clone())) == WK_VAL_COMPILED_NAME
+    assert classify_val_attrib(w, am_test_fs_attrib("WarnOnWithoutNullArgumentAttribute".clone())) == WK_VAL_WARN_ON_WITHOUT_NULL_ARGUMENT
+    assert classify_val_attrib(w, am_test_fs_attrib("ValueAsStaticPropertyAttribute".clone())) == WK_VAL_VALUE_AS_STATIC_PROPERTY
+    assert classify_val_attrib(w, am_test_fs_attrib("TailCallAttribute".clone())) == WK_VAL_TAIL_CALL
+    assert classify_val_attrib(w, am_test_fs_cs_attrib("NoEagerConstraintApplicationAttribute".clone())) == WK_VAL_NO_EAGER_CONSTRAINT_APPLICATION
+
+    assert classify_val_attrib(w, am_test_sys_attrib2("ThreadStaticAttribute".clone())) == WK_VAL_THREAD_STATIC
+    assert classify_val_attrib(w, am_test_sys_attrib2("ContextStaticAttribute".clone())) == WK_VAL_CONTEXT_STATIC
+    assert classify_val_attrib(w, am_test_sys_attrib2("ParamArrayAttribute".clone())) == WK_VAL_PARAM_ARRAY
+    assert classify_val_attrib(w, am_test_sys_attrib2("NonSerializedAttribute".clone())) == WK_VAL_NON_SERIALIZED
+    assert classify_val_attrib(w, am_test_sys_attrib3("Diagnostics".clone(), "ConditionalAttribute".clone())) == WK_VAL_CONDITIONAL
+    assert classify_val_attrib(w, am_test_sys_attrib4("Diagnostics".clone(), "CodeAnalysis".clone(), "NotNullIfNotNullAttribute".clone())) == WK_VAL_NOT_NULL_IF_NOT_NULL
+    assert classify_val_attrib(w, am_test_sys_attrib4("Diagnostics".clone(), "CodeAnalysis".clone(), "RequireNamedArgumentsAttribute".clone())) == WK_VAL_REQUIRE_NAMED_ARGUMENTS
+    assert classify_val_attrib(w, am_test_sys_attrib4("Runtime".clone(), "CompilerServices".clone(), "SkipLocalsInitAttribute".clone())) == WK_VAL_SKIP_LOCALS_INIT
+    assert classify_val_attrib(w, am_test_sys_attrib4("Runtime".clone(), "CompilerServices".clone(), "ExtensionAttribute".clone())) == WK_VAL_EXTENSION
+    assert classify_val_attrib(w, am_test_sys_attrib4("Runtime".clone(), "CompilerServices".clone(), "CallerMemberNameAttribute".clone())) == WK_VAL_CALLER_MEMBER_NAME
+    assert classify_val_attrib(w, am_test_sys_attrib4("Runtime".clone(), "CompilerServices".clone(), "CallerFilePathAttribute".clone())) == WK_VAL_CALLER_FILE_PATH
+    assert classify_val_attrib(w, am_test_sys_attrib4("Runtime".clone(), "CompilerServices".clone(), "CallerLineNumberAttribute".clone())) == WK_VAL_CALLER_LINE_NUMBER
+    assert classify_val_attrib(w, am_test_sys_attrib4("Runtime".clone(), "CompilerServices".clone(), "MethodImplAttribute".clone())) == WK_VAL_METHOD_IMPL
+    assert classify_val_attrib(w, am_test_sys_attrib4("Runtime".clone(), "CompilerServices".clone(), "OverloadResolutionPriorityAttribute".clone())) == WK_VAL_OVERLOAD_RESOLUTION_PRIORITY
+    assert classify_val_attrib(w, am_test_sys_attrib4("Runtime".clone(), "InteropServices".clone(), "DllImportAttribute".clone())) == WK_VAL_DLL_IMPORT
+    assert classify_val_attrib(w, am_test_sys_attrib4("Runtime".clone(), "InteropServices".clone(), "InAttribute".clone())) == WK_VAL_IN
+    assert classify_val_attrib(w, am_test_sys_attrib4("Runtime".clone(), "InteropServices".clone(), "OutAttribute".clone())) == WK_VAL_OUT
+    assert classify_val_attrib(w, am_test_sys_attrib4("Runtime".clone(), "InteropServices".clone(), "MarshalAsAttribute".clone())) == WK_VAL_MARSHAL_AS
+    assert classify_val_attrib(w, am_test_sys_attrib4("Runtime".clone(), "InteropServices".clone(), "DefaultParameterValueAttribute".clone())) == WK_VAL_DEFAULT_PARAMETER_VALUE
+    assert classify_val_attrib(w, am_test_sys_attrib4("Runtime".clone(), "InteropServices".clone(), "OptionalAttribute".clone())) == WK_VAL_OPTIONAL
+    assert classify_val_attrib(w, am_test_sys_attrib4("Runtime".clone(), "InteropServices".clone(), "PreserveSigAttribute".clone())) == WK_VAL_PRESERVE_SIG
+    assert classify_val_attrib(w, am_test_sys_attrib4("Runtime".clone(), "InteropServices".clone(), "FieldOffsetAttribute".clone())) == WK_VAL_FIELD_OFFSET
+    assert classify_val_attrib(w, am_test_attrib("Other".clone(), am_test_vec2("Other".clone(), "X".clone()), Vec.new<AttribExpr>())) == WK_VAL_NONE
+
+    // Val flags and extraction.
+    let val_attrs = Vec.with_capacity<Attrib>(3u64)
+    val_attrs.push(am_test_fs_attrib("EntryPointAttribute".clone()))
+    val_attrs.push(am_test_fs_attrib_bool("ReflectedDefinitionAttribute".clone(), true))
+    val_attrs.push(am_test_sys_attrib4("Runtime".clone(), "InteropServices".clone(), "DllImportAttribute".clone()))
+    let vflags = compute_val_well_known_flags(w, val_attrs.clone())
+    assert vflags == (WK_VAL_ENTRY_POINT | WK_VAL_REFLECTED_DEFINITION_TRUE | WK_VAL_DLL_IMPORT)
+    assert attribs_have_val_flag(w, WK_VAL_DLL_IMPORT, val_attrs.clone())
+    assert !attribs_have_val_flag(w, WK_VAL_LITERAL, val_attrs.clone())
+    match try_find_val_attrib_by_flag(w, WK_VAL_DLL_IMPORT, val_attrs.clone()) {
+        .Some(a) => assert classify_val_attrib(w, a) == WK_VAL_DLL_IMPORT
+        .None => assert false
+    }
+    let v = default_val()
+    v.attribs = val_attrs.clone()
+    assert val_has_well_known_attribute(w, WK_VAL_ENTRY_POINT, v.clone())
+    assert !val_has_well_known_attribute(w, WK_VAL_LITERAL, v)
+    let vb = default_val()
+    vb.attribs = am_test_vec1(am_test_fs_attrib("ReflectedDefinitionAttribute".clone()))
+    assert val_try_get_bool_attribute(w, WK_VAL_REFLECTED_DEFINITION_TRUE, WK_VAL_REFLECTED_DEFINITION_FALSE, vb) == Option.Some(false)
+
+    // Assembly attributes and filtering.
+    assert classify_assembly_attrib(w, am_test_fs_attrib("AutoOpenAttribute".clone())) == WK_ASM_AUTO_OPEN
+    assert classify_assembly_attrib(w, am_test_fs_cs_attrib("TypeProviderAssemblyAttribute".clone())) == WK_ASM_TYPE_PROVIDER_ASSEMBLY
+    assert classify_assembly_attrib(w, am_test_sys_attrib4("Runtime".clone(), "CompilerServices".clone(), "InternalsVisibleToAttribute".clone())) == WK_ASM_INTERNALS_VISIBLE_TO
+    assert classify_assembly_attrib(w, am_test_attrib("System.Runtime".clone(), am_test_vec3("System".clone(), "Reflection".clone(), "AssemblyVersionAttribute".clone()), Vec.new<AttribExpr>())) == WK_ASM_ASSEMBLY_VERSION
+    assert classify_assembly_attrib(w, am_test_attrib("System.Runtime".clone(), am_test_vec3("System".clone(), "Reflection".clone(), "AssemblyCultureAttribute".clone()), Vec.new<AttribExpr>())) == WK_ASM_ASSEMBLY_CULTURE
+    let asm_attrs = am_test_vec2(am_test_fs_attrib("AutoOpenAttribute".clone()), am_test_sys_attrib4("Runtime".clone(), "CompilerServices".clone(), "InternalsVisibleToAttribute".clone()))
+    assert compute_assembly_well_known_flags(w, asm_attrs) == (WK_ASM_AUTO_OPEN | WK_ASM_INTERNALS_VISIBLE_TO)
+
+    let mixed = Vec.with_capacity<Attrib>(3u64)
+    mixed.push(am_test_sys_attrib2("ObsoleteAttribute".clone()))
+    mixed.push(am_test_sys_attrib4("Runtime".clone(), "InteropServices".clone(), "DllImportAttribute".clone()))
+    mixed.push(am_test_fs_attrib("CLIMutableAttribute".clone()))
+    let kept = filter_out_well_known_attribs(w, WK_ENT_OBSOLETE, WK_VAL_DLL_IMPORT, mixed)
+    assert kept.len() == 1u64
+    assert classify_entity_attrib(w, kept[0u64].clone()) == WK_ENT_CLIMUTABLE
+}

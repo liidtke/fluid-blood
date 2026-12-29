@@ -1,0 +1,319 @@
+/// .sln and .slnx loading plus whole-solution project evaluation.
+namespace project
+
+@derive(Eq, Show)
+pub struct SolutionProject {
+    pub name: str
+    pub path: str
+    pub type_guid: str
+    pub project_guid: str
+    pub line: u32
+    pub col: u32
+}
+
+pub struct Solution {
+    pub path: str
+    pub dir: str
+    pub projects: Vec<SolutionProject>
+    pub errors: Vec<ProjectError>
+}
+
+pub struct SolutionEval {
+    pub solution: Solution
+    pub projects: Vec<ProjectEval>
+}
+
+const SLN_FOLDER_GUID: str = "{2150e333-8fdc-42a3-9474-1a3956d46de8}"
+
+fn sol_abs(path: str) -> str needs { std.sys.Fs } {
+    let p = x_slashes(path)
+    if x_is_abs(p.clone()) { return std.path.normalize(p) }
+    try {
+        std.path.normalize(std.path.resolve(p)?)
+    } catch {
+        std.sys.IoError { .. } => x_full_path("/", p)
+    }
+}
+
+fn sol_extension_is(path: str, ext: str) -> bool {
+    let name = x_basename(path)
+    let low = std.text.ascii_lower_str(name)
+    low.ends_with(ext)
+}
+
+fn sol_strip_bom(text: str) -> str {
+    if text.len() >= 3u64 && text.byte(0u64) == 0xEFu8 && text.byte(1u64) == 0xBBu8 && text.byte(2u64) == 0xBFu8 {
+        return text[3u64..text.len()].clone()
+    }
+    text.clone()
+}
+
+fn sol_quoted_fields(rest: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let i = 0u64
+    while i < rest.len() {
+        if rest.byte(i) == 0x22u8 {
+            i += 1u64
+            let f = ""
+            let closed = false
+            while i < rest.len() {
+                if rest.byte(i) == 0x22u8 {
+                    if i + 1u64 < rest.len() && rest.byte(i + 1u64) == 0x22u8 {
+                        f.push("\"")
+                        i += 2u64
+                        continue
+                    }
+                    i += 1u64
+                    closed = true
+                    break
+                }
+                if rest.byte(i) < 0x80u8 {
+                    std.text.push_byte(mut f, rest.byte(i))
+                    i += 1u64
+                } else {
+                    let d = std.text.decode_char(rest, i)
+                    std.text.push_scalar(mut f, d.c)
+                    i += d.len
+                }
+            }
+            if !closed { return out }
+            out.push(f)
+        } else {
+            i += 1u64
+        }
+    }
+    out
+}
+
+fn sol_parse_sln_line(line: str, line_no: u32, sln_path: str, sln_dir: str, mut projects: Vec<SolutionProject>, mut errors: Vec<ProjectError>) {
+    let trimmed = line.trim()
+    if !trimmed.starts_with("Project(") { return }
+    // Project("{TYPE-GUID}") = "Name", "Path", "{PROJECT-GUID}"
+    let eq = std.text.find_sub_in(trimmed, 0u64, trimmed.len(), "=")
+    match eq {
+        .None => {
+            errors.push(ProjectError.make(sln_path.clone(), line_no, 1u32, "Project".clone(), "malformed Project declaration in solution"))
+            return
+        }
+        .Some(at) => {
+            let head = trimmed[0u64..at].trim().clone()
+            let rest = trimmed[at + 1u64..trimmed.len()].clone()
+            let fields = sol_quoted_fields(rest)
+            if fields.len() < 3u64 {
+                errors.push(ProjectError.make(sln_path.clone(), line_no, 1u32, "Project".clone(), "malformed Project declaration in solution"))
+                return
+            }
+            let open = std.text.find_sub_in(head.clone(), 0u64, head.len(), "(")
+            let type_guid = match open {
+                .Some(op) => {
+                    let raw = head[op + 1u64..head.len()].clone()
+                    let no_paren = match std.text.find_sub_in(raw.clone(), 0u64, raw.len(), ")") {
+                        .Some(end) => raw[0u64..end].clone()
+                        .None => raw
+                    }
+                    no_paren.replace("\"", "").trim().clone()
+                }
+                .None => "".clone()
+            };
+            let low_guid = std.text.ascii_lower_str(type_guid.clone())
+            if low_guid == SLN_FOLDER_GUID {
+                return
+            }
+            let name = fields[0u64].clone()
+            let raw_path = x_slashes(fields[1u64].clone())
+            let guid = fields[2u64].clone()
+            let abs = if x_is_abs(raw_path.clone()) { std.path.normalize(raw_path.clone()) } else { x_full_path(sln_dir, raw_path.clone()) }
+            projects.push(SolutionProject {
+                name
+                path: abs
+                type_guid
+                project_guid: guid
+                line: line_no
+                col: 1u32
+            })
+        }
+    }
+}
+
+fn sol_parse_sln(text: str, sln_path: str, sln_dir: str) -> Solution {
+    let projects = Vec.new<SolutionProject>()
+    let errors = Vec.new<ProjectError>()
+    let clean = sol_strip_bom(text)
+    let line_no = 1u32
+    for line in clean.lines() {
+        sol_parse_sln_line(line, line_no, sln_path.clone(), sln_dir.clone(), mut projects, mut errors)
+        line_no += 1u32
+    }
+    Solution { path: sln_path.clone(), dir: sln_dir.clone(), projects, errors }
+}
+
+fn sol_walk_slnx(mut doc: XmlDocument, id: u32, sln_path: str, sln_dir: str, mut projects: Vec<SolutionProject>, mut errors: Vec<ProjectError>) {
+    for c in doc.element_children(id) {
+        let name = std.text.ascii_lower_str(doc.local_name(c))
+        if name == "project" {
+            match doc.attr_ci(c, "Path") {
+                .None => errors.push(ProjectError.make(sln_path.clone(), doc.node_line(c), doc.node_col(c), "Project".clone(), ".slnx Project requires a Path attribute")),
+                .Some(raw) => {
+                    let p = x_slashes(raw.trim())
+                    let abs = if x_is_abs(p.clone()) { std.path.normalize(p.clone()) } else { x_full_path(sln_dir.clone(), p.clone()) }
+                    let display = match doc.attr_ci(c, "Name") {
+                        .Some(n) => n,
+                        .None => x_file_stem(x_basename(abs.clone()))
+                    };
+                    projects.push(SolutionProject {
+                        name: display
+                        path: abs
+                        type_guid: "".clone()
+                        project_guid: "".clone()
+                        line: doc.node_line(c)
+                        col: doc.node_col(c)
+                    })
+                }
+            }
+        } else if name == "folder" {
+            sol_walk_slnx(mut doc, c, sln_path.clone(), sln_dir.clone(), mut projects, mut errors)
+        }
+    }
+}
+
+pub fn load_solution(path: str) -> Solution needs { std.sys.Fs } {
+    let abs = sol_abs(path)
+    let dir = x_dirname(abs.clone())
+    let empty = Solution { path: abs.clone(), dir: dir.clone(), projects: Vec.new<SolutionProject>(), errors: Vec.new<ProjectError>() }
+    let text = try {
+        std.sys.Fs.read_text(abs.clone())?
+    } catch {
+        std.sys.IoError { .. } => {
+            empty.errors.push(ProjectError.make(abs.clone(), 0u32, 0u32, "Solution".clone(), "cannot read solution file"))
+            return empty
+        }
+        std.Malformed { .. } => {
+            empty.errors.push(ProjectError.make(abs.clone(), 0u32, 0u32, "Solution".clone(), "solution file is not valid UTF-8"))
+            return empty
+        }
+    }
+    if sol_extension_is(abs.clone(), ".slnx") {
+        match parse_xml(text) {
+            .Err(e) => {
+                empty.errors.push(ProjectError.make(abs.clone(), e.line, e.col, "Solution".clone(), e.message.clone()))
+                return empty
+            }
+            .Ok(doc) => {
+                if !x_str_eq_ci(doc.local_name(doc.root), "Solution") {
+                    empty.errors.push(ProjectError.make(abs.clone(), doc.node_line(doc.root), doc.node_col(doc.root), doc.local_name(doc.root), "root element must be <Solution>"))
+                    return empty
+                }
+                let projects = Vec.new<SolutionProject>()
+                let errors = Vec.new<ProjectError>()
+                sol_walk_slnx(mut doc, doc.root, abs.clone(), dir.clone(), mut projects, mut errors)
+                return Solution { path: abs, dir, projects, errors }
+            }
+        }
+    }
+    if sol_extension_is(abs.clone(), ".sln") {
+        return sol_parse_sln(text, abs.clone(), dir)
+    }
+    empty.errors.push(ProjectError.make(abs.clone(), 0u32, 0u32, "Solution".clone(), "unsupported solution file extension"))
+    empty
+}
+
+fn sol_has_project(projects: Vec<ProjectEval>, path: str) -> Option<u32> {
+    let i = 0u64
+    while i < projects.len() {
+        if projects[i].path == path { return .Some(i.to_u32()) }
+        i += 1u64
+    }
+    .None
+}
+
+fn sol_discover_project_refs(mut projects: Vec<ProjectEval>, options: EvalOptions) needs { std.sys.Fs } {
+    // Discover referenced projects that are not listed in the solution.
+    let idx = 0u64
+    while idx < projects.len() {
+        let refs = projects[idx].items_of_kind("ProjectReference")
+        let base = projects[idx].dir.clone()
+        for item in refs {
+            let raw = x_slashes(item.identity.trim())
+            let target = if x_is_abs(raw.clone()) { std.path.normalize(raw) } else { x_full_path(base.clone(), raw) }
+            if sol_has_project(projects, target.clone()).is_some() { continue }
+            if sol_extension_is(target.clone(), ".fsproj") && x_safe_exists(target.clone()) {
+                let ev = eval_project(target, options.clone())
+                projects.push(ev)
+            }
+        }
+        idx += 1u64
+    }
+}
+
+/// Load a solution and evaluate every project in it, plus any projects discovered through
+/// ProjectReference items. Evaluation errors from every project are retained so callers can
+/// report unsupported projects together before building anything.
+pub fn load_solution_projects(path: str, options: EvalOptions) -> SolutionEval needs { std.sys.Fs } {
+    let sln = load_solution(path)
+    let projects = Vec.new<ProjectEval>()
+    let sln_mut = sln
+    if sln_mut.errors.len() == 0u64 {
+        let sps = sln_mut.projects.clone()
+        for sp in sps {
+            if !sol_extension_is(sp.path.clone(), ".fsproj") {
+                sln_mut.errors.push(ProjectError.make(sln_mut.path.clone(), sp.line, sp.col, "Project".clone(), "only .fsproj projects are supported: $sp.path"))
+                continue
+            }
+            if sol_has_project(projects, sp.path.clone()).is_some() { continue }
+            let ev = eval_project(sp.path, options.clone())
+            projects.push(ev)
+        }
+        sol_discover_project_refs(mut projects, options)
+    }
+    SolutionEval { solution: sln_mut, projects }
+}
+
+/// Evaluate a single .fsproj (plus its transitive ProjectReferences) as a one-project
+/// solution, for `fsb build project.fsproj`.
+pub fn load_project_eval(path: str, options: EvalOptions) -> SolutionEval needs { std.sys.Fs } {
+    let abs = sol_abs(path)
+    let dir = x_dirname(abs.clone())
+    let projects = Vec.new<ProjectEval>()
+    if sol_extension_is(abs.clone(), ".fsproj") {
+        let ev = eval_project(abs.clone(), options.clone())
+        projects.push(ev)
+        sol_discover_project_refs(mut projects, options.clone())
+    }
+    let sln = Solution {
+        path: abs
+        dir: x_dirname(sol_abs(path.clone()))
+        projects: Vec.new<SolutionProject>()
+        errors: Vec.new<ProjectError>()
+    }
+    SolutionEval { solution: sln, projects }
+}
+
+pub fn SolutionEval.all_errors(s: SolutionEval) -> Vec<ProjectError> {
+    let out = Vec.new<ProjectError>()
+    for e in s.solution.errors { out.push(e.clone()) }
+    for p in s.projects {
+        for e in p.errors { out.push(e.clone()) }
+    }
+    out
+}
+
+pub fn SolutionEval.project_index(s: SolutionEval, path: str) -> Option<u32> needs { std.sys.Fs } {
+    sol_has_project(s.projects, sol_abs(path))
+}
+
+pub fn SolutionEval.project_refs(s: SolutionEval, project_index: u32) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    if project_index.to_u64() >= s.projects.len() { return out }
+    let p = s.projects[project_index.to_u64()]
+    for item in p.items_of_kind("ProjectReference") {
+        let raw = x_slashes(item.identity.trim())
+        let target = if x_is_abs(raw.clone()) { std.path.normalize(raw) } else { x_full_path(p.dir.clone(), raw) }
+        match sol_has_project(s.projects, target) {
+            .Some(i) => {
+                if !out.contains(i) { out.push(i) }
+            }
+            .None => ()
+        }
+    }
+    out
+}

@@ -1,0 +1,526 @@
+/// Syntax trivia types (port of SyntaxTree/SyntaxTrivia.fs).
+///
+/// Mapping choices:
+/// - Union types become Blood enums with the reference case names (PascalCase) and
+///   snake_case field names. Unnamed F# tuple fields stay positional.
+/// - Reference records become Blood structs with public fields in the same order.
+/// - `range` maps to `util.Range`, `pos` to `util.Position`, `range list` to
+///   `Vec<util.Range>`, and `string list` to `Vec<str>`.
+/// - F# static members `Zero`/`Empty` are companion functions `.zero()`/`.empty()`.
+/// - Reference `range0` (unknown file index 0, line 1) is `range0()`.
+namespace syntax
+
+/// The reference `Text.Range.range0` value without a mutable FileTable
+/// (`unknownFileName` is index 0 for a fresh table, line 1, columns 0).
+pub fn range0() -> util.Range {
+    util.Range.make(0u32, 1, 0, 1, 0)
+}
+
+@derive(Eq, Show)
+pub enum IdentTrivia {
+    OriginalNotation { text: str }
+    OriginalNotationWithParen { left_paren_range: util.Range, text: str, right_paren_range: util.Range }
+    HasParenthesis { left_paren_range: util.Range, right_paren_range: util.Range }
+}
+
+@derive(Eq, Show)
+pub enum IfDirectiveExpression {
+    And(IfDirectiveExpression, IfDirectiveExpression)
+    Or(IfDirectiveExpression, IfDirectiveExpression)
+    Not(IfDirectiveExpression)
+    Ident(str)
+}
+
+@derive(Eq, Show)
+pub enum ConditionalDirectiveTrivia {
+    If { expr: IfDirectiveExpression, range: util.Range }
+    Elif { expr: IfDirectiveExpression, range: util.Range }
+    Else { range: util.Range }
+    EndIf { range: util.Range }
+}
+
+@derive(Copy, Eq, Show)
+pub enum WarnDirectiveTrivia {
+    Nowarn(util.Range)
+    Warnon(util.Range)
+}
+
+@derive(Copy, Eq, Show)
+pub enum CommentTrivia {
+    LineComment { range: util.Range }
+    BlockComment { range: util.Range }
+}
+
+pub struct ParsedInputTrivia {
+    pub conditional_directives: Vec<ConditionalDirectiveTrivia>
+    pub warn_directives: Vec<WarnDirectiveTrivia>
+    pub code_comments: Vec<CommentTrivia>
+}
+
+pub fn ParsedInputTrivia.empty() -> ParsedInputTrivia {
+    ParsedInputTrivia {
+        conditional_directives: Vec.new<ConditionalDirectiveTrivia>()
+        warn_directives: Vec.new<WarnDirectiveTrivia>()
+        code_comments: Vec.new<CommentTrivia>()
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynExprTryWithTrivia {
+    pub try_keyword: util.Range
+    pub try_to_with_range: util.Range
+    pub with_keyword: util.Range
+    pub with_to_end_range: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynExprTryFinallyTrivia {
+    pub try_keyword: util.Range
+    pub finally_keyword: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynExprIfThenElseTrivia {
+    pub if_keyword: util.Range
+    pub is_elif: bool
+    pub then_keyword: util.Range
+    pub else_keyword: Option<util.Range>
+    pub if_to_then_range: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynExprLambdaTrivia {
+    pub arrow_range: Option<util.Range>
+}
+
+pub fn SynExprLambdaTrivia.zero() -> SynExprLambdaTrivia {
+    SynExprLambdaTrivia { arrow_range: .None }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynExprDotLambdaTrivia {
+    pub underscore_range: util.Range
+    pub dot_range: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynLetOrUseTrivia {
+    pub in_keyword: Option<util.Range>
+}
+
+pub fn SynLetOrUseTrivia.zero() -> SynLetOrUseTrivia {
+    SynLetOrUseTrivia { in_keyword: .None }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynExprMatchTrivia {
+    pub match_keyword: util.Range
+    pub with_keyword: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynExprMatchBangTrivia {
+    pub match_bang_keyword: util.Range
+    pub with_keyword: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynExprYieldOrReturnTrivia {
+    pub yield_or_return_keyword: util.Range
+}
+
+pub fn SynExprYieldOrReturnTrivia.zero() -> SynExprYieldOrReturnTrivia {
+    SynExprYieldOrReturnTrivia { yield_or_return_keyword: range0() }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynExprYieldOrReturnFromTrivia {
+    pub yield_or_return_from_keyword: util.Range
+}
+
+pub fn SynExprYieldOrReturnFromTrivia.zero() -> SynExprYieldOrReturnFromTrivia {
+    SynExprYieldOrReturnFromTrivia { yield_or_return_from_keyword: range0() }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynExprDoBangTrivia {
+    pub do_bang_keyword: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynExprAnonRecdTrivia {
+    pub opening_brace_range: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynExprSequentialTrivia {
+    pub separator_range: Option<util.Range>
+}
+
+pub fn SynExprSequentialTrivia.zero() -> SynExprSequentialTrivia {
+    SynExprSequentialTrivia { separator_range: .None }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynMatchClauseTrivia {
+    pub arrow_range: Option<util.Range>
+    pub bar_range: Option<util.Range>
+    pub when_keyword: Option<util.Range>
+}
+
+pub fn SynMatchClauseTrivia.zero() -> SynMatchClauseTrivia {
+    SynMatchClauseTrivia { arrow_range: .None, bar_range: .None, when_keyword: .None }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynEnumCaseTrivia {
+    pub bar_range: Option<util.Range>
+    pub equals_range: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynUnionCaseTrivia {
+    pub bar_range: Option<util.Range>
+    pub of_keyword: Option<util.Range>
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynExceptionDefnReprTrivia {
+    pub exception_keyword: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynPatOrTrivia {
+    pub bar_range: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynPatListConsTrivia {
+    pub colon_colon_range: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub enum SynTypeDefnLeadingKeyword {
+    Type(util.Range)
+    And(util.Range)
+    StaticType { static_range: util.Range, type_range: util.Range }
+    Synthetic
+}
+
+pub fn SynTypeDefnLeadingKeyword.range(k: SynTypeDefnLeadingKeyword) -> util.Range {
+    match k {
+        .Type(range) => range
+        .And(range) => range
+        .StaticType { static_range, type_range } => util.union_ranges(static_range, type_range)
+        .Synthetic => {
+            assert false
+            range0()
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynTypeDefnTrivia {
+    pub leading_keyword: SynTypeDefnLeadingKeyword
+    pub equals_range: Option<util.Range>
+    pub with_keyword: Option<util.Range>
+}
+
+pub fn SynTypeDefnTrivia.zero() -> SynTypeDefnTrivia {
+    SynTypeDefnTrivia {
+        leading_keyword: .Synthetic
+        equals_range: .None
+        with_keyword: .None
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynTypeDefnSigTrivia {
+    pub leading_keyword: SynTypeDefnLeadingKeyword
+    pub equals_range: Option<util.Range>
+    pub with_keyword: Option<util.Range>
+}
+
+pub fn SynTypeDefnSigTrivia.zero() -> SynTypeDefnSigTrivia {
+    SynTypeDefnSigTrivia {
+        leading_keyword: .Synthetic
+        equals_range: .None
+        with_keyword: .None
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum SynLeadingKeyword {
+    Let { let_range: util.Range }
+    LetBang { let_bang_range: util.Range }
+    LetRec { let_range: util.Range, rec_range: util.Range }
+    And { and_range: util.Range }
+    AndBang { and_bang_range: util.Range }
+    Use { use_range: util.Range }
+    UseBang { use_bang_range: util.Range }
+    UseRec { use_range: util.Range, rec_range: util.Range }
+    Extern { extern_range: util.Range }
+    Member { member_range: util.Range }
+    MemberVal { member_range: util.Range, val_range: util.Range }
+    Override { override_range: util.Range }
+    OverrideVal { override_range: util.Range, val_range: util.Range }
+    Abstract { abstract_range: util.Range }
+    AbstractMember { abstract_range: util.Range, member_range: util.Range }
+    Static { static_range: util.Range }
+    StaticMember { static_range: util.Range, member_range: util.Range }
+    StaticMemberVal { static_range: util.Range, member_range: util.Range, val_range: util.Range }
+    StaticAbstract { static_range: util.Range, abstract_range: util.Range }
+    StaticAbstractMember { static_range: util.Range, abstract_member: util.Range, member_range: util.Range }
+    StaticVal { static_range: util.Range, val_range: util.Range }
+    StaticLet { static_range: util.Range, let_range: util.Range }
+    StaticLetRec { static_range: util.Range, let_range: util.Range, rec_range: util.Range }
+    StaticDo { static_range: util.Range, do_range: util.Range }
+    Default { default_range: util.Range }
+    DefaultVal { default_range: util.Range, val_range: util.Range }
+    Val { val_range: util.Range }
+    New { new_range: util.Range }
+    Do { do_range: util.Range }
+    Synthetic
+}
+
+pub fn SynLeadingKeyword.range(k: SynLeadingKeyword) -> util.Range {
+    match k {
+        .Let { let_range } => let_range
+        .LetBang { let_bang_range } => let_bang_range
+        .LetRec { let_range, rec_range } => util.union_ranges(let_range, rec_range)
+        .And { and_range } => and_range
+        .AndBang { and_bang_range } => and_bang_range
+        .Use { use_range } => use_range
+        .UseBang { use_bang_range } => use_bang_range
+        .UseRec { use_range, rec_range } => util.union_ranges(use_range, rec_range)
+        .Extern { extern_range } => extern_range
+        .Member { member_range } => member_range
+        .MemberVal { member_range, val_range } => util.union_ranges(member_range, val_range)
+        .Override { override_range } => override_range
+        .OverrideVal { override_range, val_range } => util.union_ranges(override_range, val_range)
+        .Abstract { abstract_range } => abstract_range
+        .AbstractMember { abstract_range, member_range } => util.union_ranges(abstract_range, member_range)
+        .Static { static_range } => static_range
+        .StaticMember { static_range, member_range } => util.union_ranges(static_range, member_range)
+        .StaticMemberVal { static_range, val_range, .. } => util.union_ranges(static_range, val_range)
+        .StaticAbstract { static_range, abstract_range } => util.union_ranges(static_range, abstract_range)
+        .StaticAbstractMember { static_range, member_range, .. } => util.union_ranges(static_range, member_range)
+        .StaticVal { static_range, val_range } => util.union_ranges(static_range, val_range)
+        .StaticLet { static_range, let_range } => util.union_ranges(static_range, let_range)
+        .StaticLetRec { static_range, rec_range, .. } => util.union_ranges(static_range, rec_range)
+        .StaticDo { static_range, do_range } => util.union_ranges(static_range, do_range)
+        .Default { default_range } => default_range
+        .DefaultVal { default_range, val_range } => util.union_ranges(default_range, val_range)
+        .Val { val_range } => val_range
+        .New { new_range } => new_range
+        .Do { do_range } => do_range
+        .Synthetic => range0()
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynBindingTrivia {
+    pub leading_keyword: SynLeadingKeyword
+    pub inline_keyword: Option<util.Range>
+    pub equals_range: Option<util.Range>
+}
+
+pub fn SynBindingTrivia.zero() -> SynBindingTrivia {
+    SynBindingTrivia {
+        leading_keyword: .Synthetic
+        inline_keyword: .None
+        equals_range: .None
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynModuleDeclNestedModuleTrivia {
+    pub module_keyword: Option<util.Range>
+    pub equals_range: Option<util.Range>
+}
+
+pub fn SynModuleDeclNestedModuleTrivia.zero() -> SynModuleDeclNestedModuleTrivia {
+    SynModuleDeclNestedModuleTrivia { module_keyword: .None, equals_range: .None }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynModuleSigDeclNestedModuleTrivia {
+    pub module_keyword: Option<util.Range>
+    pub equals_range: Option<util.Range>
+}
+
+pub fn SynModuleSigDeclNestedModuleTrivia.zero() -> SynModuleSigDeclNestedModuleTrivia {
+    SynModuleSigDeclNestedModuleTrivia { module_keyword: .None, equals_range: .None }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynModuleDeclLetTrivia {
+    pub in_keyword: Option<util.Range>
+}
+
+pub fn SynModuleDeclLetTrivia.zero() -> SynModuleDeclLetTrivia {
+    SynModuleDeclLetTrivia { in_keyword: .None }
+}
+
+@derive(Copy, Eq, Show)
+pub enum SynModuleOrNamespaceLeadingKeyword {
+    Module { module_range: util.Range }
+    Namespace { namespace_range: util.Range }
+    None
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynModuleOrNamespaceTrivia {
+    pub leading_keyword: SynModuleOrNamespaceLeadingKeyword
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynModuleOrNamespaceSigTrivia {
+    pub leading_keyword: SynModuleOrNamespaceLeadingKeyword
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynValSigTrivia {
+    pub leading_keyword: SynLeadingKeyword
+    pub inline_keyword: Option<util.Range>
+    pub with_keyword: Option<util.Range>
+    pub equals_range: Option<util.Range>
+}
+
+pub fn SynValSigTrivia.zero() -> SynValSigTrivia {
+    SynValSigTrivia {
+        leading_keyword: .Synthetic
+        inline_keyword: .None
+        with_keyword: .None
+        equals_range: .None
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynTypeFunTrivia {
+    pub arrow_range: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynMemberGetSetTrivia {
+    pub inline_keyword: Option<util.Range>
+    pub with_keyword: util.Range
+    pub get_keyword: Option<util.Range>
+    pub and_keyword: Option<util.Range>
+    pub set_keyword: Option<util.Range>
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynMemberDefnImplicitCtorTrivia {
+    pub as_keyword: Option<util.Range>
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynArgPatsNamePatPairsTrivia {
+    pub paren_range: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub enum GetSetKeywords {
+    Get(util.Range)
+    Set(util.Range)
+    GetSet { get: util.Range, set: util.Range }
+}
+
+pub fn GetSetKeywords.range(k: GetSetKeywords) -> util.Range {
+    match k {
+        .Get(range) => range
+        .Set(range) => range
+        .GetSet { get, set } =>
+            if util.range_before_pos(get, set.start()) {
+                util.union_ranges(get, set)
+            } else {
+                util.union_ranges(set, get)
+            }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynMemberDefnAutoPropertyTrivia {
+    pub leading_keyword: SynLeadingKeyword
+    pub with_keyword: Option<util.Range>
+    pub equals_range: Option<util.Range>
+    pub get_set_keywords: Option<GetSetKeywords>
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynMemberDefnLetBindingsTrivia {
+    pub in_keyword: Option<util.Range>
+}
+
+pub fn SynMemberDefnLetBindingsTrivia.zero() -> SynMemberDefnLetBindingsTrivia {
+    SynMemberDefnLetBindingsTrivia { in_keyword: .None }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynMemberDefnAbstractSlotTrivia {
+    pub get_set_keywords: Option<GetSetKeywords>
+}
+
+pub fn SynMemberDefnAbstractSlotTrivia.zero() -> SynMemberDefnAbstractSlotTrivia {
+    SynMemberDefnAbstractSlotTrivia { get_set_keywords: .None }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynMemberDefnInheritTrivia {
+    pub inherit_keyword: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynFieldTrivia {
+    pub leading_keyword: Option<SynLeadingKeyword>
+    pub mutable_keyword: Option<util.Range>
+}
+
+pub fn SynFieldTrivia.zero() -> SynFieldTrivia {
+    SynFieldTrivia { leading_keyword: .None, mutable_keyword: .None }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynTypeOrTrivia {
+    pub or_keyword: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynTypeWithNullTrivia {
+    pub bar_range: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynBindingReturnInfoTrivia {
+    pub colon_range: Option<util.Range>
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynMemberSigMemberTrivia {
+    pub get_set_keywords: Option<GetSetKeywords>
+}
+
+pub fn SynMemberSigMemberTrivia.zero() -> SynMemberSigMemberTrivia {
+    SynMemberSigMemberTrivia { get_set_keywords: .None }
+}
+
+pub struct SynTyparDeclTrivia {
+    pub ampersand_ranges: Vec<util.Range>
+}
+
+pub fn SynTyparDeclTrivia.zero() -> SynTyparDeclTrivia {
+    SynTyparDeclTrivia { ampersand_ranges: Vec.new<util.Range>() }
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynMeasureConstantTrivia {
+    pub less_range: util.Range
+    pub greater_range: util.Range
+}
+
+@derive(Copy, Eq, Show)
+pub struct SynTypeConstraintWhereTyparNotSupportsNullTrivia {
+    pub colon_range: util.Range
+    pub not_range: util.Range
+}

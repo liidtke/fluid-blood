@@ -1,0 +1,515 @@
+/// Attribute inspection: obsolete/experimental/compiler-message findings and
+/// visibility ("unseen item") computation over IL and F# attributes.
+/// Port slice of `Checking/AttributeChecking.fs` (lines ~266-550).
+namespace typed.tt
+
+// ---------------------------------------------------------------------------
+// Diagnostic/finding data
+// ---------------------------------------------------------------------------
+
+/// Classification of an obsolete diagnostic, matching the reference
+/// `ObsoleteDiagnosticInfo` cases plus the simple FS0044 warning case.
+pub enum ObsoleteDiagnosticKind {
+    NotObsolete
+    SimpleObsolete { message: Option<str> }
+    DiagnosticMessage { is_error: bool, message: str }
+}
+
+pub struct ObsoleteDiagnosticInfo {
+    pub kind: ObsoleteDiagnosticKind
+}
+
+pub fn ObsoleteDiagnosticInfo.new(kind: ObsoleteDiagnosticKind) -> ObsoleteDiagnosticInfo {
+    ObsoleteDiagnosticInfo { kind: kind.clone() }
+}
+
+pub fn obsolete_diagnostic_is_not_obsolete(info: ObsoleteDiagnosticInfo) -> bool {
+    match info.kind {
+        .NotObsolete => true
+        _ => false
+    }
+}
+
+/// Findings produced by attribute checks; callers turn these into diagnostics.
+pub enum AttributeFinding {
+    Obsolete { info: ObsoleteDiagnosticInfo }
+    Experimental { message: str }
+    CompilerMessage { message: str, is_error: bool, is_hidden: bool }
+    Unverifiable
+    Unseen { items: UnseenItems }
+}
+
+// ---------------------------------------------------------------------------
+// IL attribute helpers
+// ---------------------------------------------------------------------------
+
+fn ac_il_named_arg(args: Vec<il.ILAttributeNamedArg>, name: str) -> Option<il.ILAttribElem> {
+    extract_il_attribute_named_arg(name, args)
+}
+
+pub fn il_attribute_named_arg_int32(name: str, args: Vec<il.ILAttributeNamedArg>) -> Option<i32> {
+    match ac_il_named_arg(args, name) {
+        .Some(.Int32 { value }) => Option.Some(value)
+        _ => Option.None
+    }
+}
+
+pub fn il_attribute_named_arg_string(name: str, args: Vec<il.ILAttributeNamedArg>) -> Option<str> {
+    match ac_il_named_arg(args, name) {
+        .Some(.String { value }) => match value {
+            .Some(s) => Option.Some(s)
+            .None => Option.None
+        }
+        _ => Option.None
+    }
+}
+
+pub fn il_attribute_named_arg_bool(name: str, args: Vec<il.ILAttributeNamedArg>) -> Option<bool> {
+    match ac_il_named_arg(args, name) {
+        .Some(.Bool { value }) => Option.Some(value)
+        _ => Option.None
+    }
+}
+
+fn ac_il_string_or_empty(value: Option<str>) -> str {
+    match value {
+        .Some(s) => s.clone()
+        .None => "".clone()
+    }
+}
+
+/// Reference `HasCompilerFeatureRequiredAttribute`: a decoded
+/// `CompilerFeatureRequiredAttribute("RequiredMembers")`.
+pub fn has_compiler_feature_required_attribute(cattrs: Vec<il.ILAttribute>) -> bool fails { std.Malformed } {
+    match try_find_il_attribute_by_flag(cattrs, WK_IL_COMPILER_FEATURE_REQUIRED)? {
+        .Some(decoded) => match decoded {
+            .Decoded { fixed_args, .. } => {
+                if fixed_args.len() != 1u64 { return false }
+                match fixed_args[0u64].clone() {
+                    .String { value } => match value {
+                        .Some(feature_name) => feature_name == "RequiredMembers"
+                        .None => false
+                    }
+                    _ => false
+                }
+            }
+            .Encoded { .. } => false
+        }
+        .None => false
+    }
+}
+
+/// Reference `TryGetILObsoleteInfo`: decode `System.ObsoleteAttribute` fixed
+/// arguments. Byref-like types are excluded. Named `DiagnosticId`/`UrlFormat`
+/// are accepted but not represented by this simplified finding shape.
+pub fn try_get_il_obsolete_info(
+    w: ImportWorld,
+    is_byref_like: bool,
+    cattrs: Vec<il.ILAttribute>,
+) -> Option<ObsoleteDiagnosticInfo> fails { std.Malformed } {
+    let _ = w
+    if is_byref_like { return Option.None }
+    match try_find_il_attribute_by_flag(cattrs, WK_IL_OBSOLETE)? {
+        .Some(decoded) => match decoded {
+            .Decoded { fixed_args, .. } => {
+                let n = fixed_args.len()
+                if n == 1u64 {
+                    let msg: Option<str> = match fixed_args[0u64].clone() {
+                        .String { value } => value
+                        _ => Option.None
+                    }
+                    Option.Some(ObsoleteDiagnosticInfo.new(.SimpleObsolete { message: msg }))
+                } else if n == 2u64 {
+                    match (fixed_args[0u64].clone(), fixed_args[1u64].clone()) {
+                        (.String { value }, .Bool { value: is_error }) => {
+                            Option.Some(ObsoleteDiagnosticInfo.new(.DiagnosticMessage {
+                                is_error
+                                message: ac_il_string_or_empty(value)
+                            }))
+                        }
+                        _ => Option.Some(ObsoleteDiagnosticInfo.new(.SimpleObsolete { message: Option.None }))
+                    }
+                } else {
+                    Option.Some(ObsoleteDiagnosticInfo.new(.SimpleObsolete { message: Option.None }))
+                }
+            }
+            .Encoded { .. } => Option.None
+        }
+        .None => Option.None
+    }
+}
+
+/// Reference `CheckILExperimentalAttributes`: `[Experimental("DiagnosticId")]`
+/// with an optional named `Message` property. Returns the warning payload.
+pub fn try_get_il_experimental_info(
+    w: ImportWorld,
+    cattrs: Vec<il.ILAttribute>,
+) -> Option<AttributeFinding> fails { std.Malformed } {
+    let _ = w
+    match try_find_il_attribute_by_flag(cattrs, WK_IL_EXPERIMENTAL)? {
+        .Some(decoded) => match decoded {
+            .Decoded { fixed_args, named_args, .. } => {
+                if fixed_args.len() != 1u64 { return Option.None }
+                let diagnostic_id: Option<str> = match fixed_args[0u64].clone() {
+                    .String { value } => value
+                    _ => Option.None
+                }
+                let named_message = il_attribute_named_arg_string("Message", named_args)
+                let message = match named_message {
+                    .Some(m) => m
+                    .None => ac_il_string_or_empty(diagnostic_id)
+                }
+                Option.Some(AttributeFinding.Experimental { message })
+            }
+            .Encoded { .. } => Option.None
+        }
+        .None => Option.None
+    }
+}
+
+pub fn check_il_obsolete_attributes(
+    w: ImportWorld,
+    is_byref_like: bool,
+    cattrs: Vec<il.ILAttribute>,
+) -> Vec<AttributeFinding> fails { std.Malformed } {
+    let out = Vec.new<AttributeFinding>()
+    if is_byref_like { return out }
+    let cfr = has_compiler_feature_required_attribute(cattrs.clone())?
+    if cfr { return out }
+    match try_get_il_obsolete_info(w, false, cattrs)? {
+        .Some(info) => {
+            if !obsolete_diagnostic_is_not_obsolete(info.clone()) {
+                out.push(AttributeFinding.Obsolete { info })
+            }
+        }
+        .None => ()
+    }
+    out
+}
+
+pub fn check_il_experimental_attributes(
+    w: ImportWorld,
+    cattrs: Vec<il.ILAttribute>,
+) -> Vec<AttributeFinding> fails { std.Malformed } {
+    let out = Vec.new<AttributeFinding>()
+    match try_get_il_experimental_info(w, cattrs)? {
+        .Some(finding) => out.push(finding)
+        .None => ()
+    }
+    out
+}
+
+pub fn check_il_attributes(
+    w: ImportWorld,
+    is_byref_like: bool,
+    cattrs: Vec<il.ILAttribute>,
+) -> Vec<AttributeFinding> fails { std.Malformed } {
+    let out = Vec.new<AttributeFinding>()
+    for f in check_il_obsolete_attributes(w, is_byref_like, cattrs.clone())? {
+        out.push(f.clone())
+    }
+    for f in check_il_experimental_attributes(w, cattrs)? {
+        out.push(f.clone())
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// F# attribute helpers
+// ---------------------------------------------------------------------------
+
+fn ac_attrib_string_arg(ae: AttribExpr) -> Option<str> {
+    attrib_string_arg(ae)
+}
+
+fn ac_attrib_bool_arg(ae: AttribExpr) -> Option<bool> {
+    attrib_bool_arg(ae)
+}
+
+fn ac_attrib_int32_arg(ae: AttribExpr) -> Option<i32> {
+    attrib_int32_arg(ae)
+}
+
+fn ac_attrib_named_bool(prop_val: Vec<AttribNamedArg>, name: str) -> Option<bool> {
+    match extract_attrib_named_arg(name, prop_val.clone()) {
+        .Some(expr) => ac_attrib_bool_arg(expr)
+        .None => Option.None
+    }
+}
+
+/// Extract the obsolete info from a single F# `ObsoleteAttribute`.
+/// Reference shapes: `[<Obsolete>]`, `[<Obsolete("msg")>]`,
+/// `[<Obsolete("msg", isError)>]`.
+pub fn extract_obsolete_attribute_info(w: ImportWorld, attrib: Attrib) -> Option<ObsoleteDiagnosticInfo> {
+    if (classify_entity_attrib(w, attrib.clone()) & WK_ENT_OBSOLETE) == WK_ENT_NONE {
+        return Option.None
+    }
+    match attrib {
+        .Attrib { unnamed_args, .. } => {
+            let n = unnamed_args.len()
+            if n == 1u64 {
+                match ac_attrib_string_arg(unnamed_args[0u64].clone()) {
+                    .Some(s) => Option.Some(ObsoleteDiagnosticInfo.new(.SimpleObsolete { message: Option.Some(s) }))
+                    .None => Option.Some(ObsoleteDiagnosticInfo.new(.SimpleObsolete { message: Option.None }))
+                }
+            } else if n == 2u64 {
+                match (
+                    ac_attrib_string_arg(unnamed_args[0u64].clone()),
+                    ac_attrib_bool_arg(unnamed_args[1u64].clone())
+                ) {
+                    (.Some(s), .Some(is_error)) => {
+                        Option.Some(ObsoleteDiagnosticInfo.new(.DiagnosticMessage { is_error, message: s }))
+                    }
+                    _ => Option.Some(ObsoleteDiagnosticInfo.new(.SimpleObsolete { message: Option.None }))
+                }
+            } else {
+                Option.Some(ObsoleteDiagnosticInfo.new(.SimpleObsolete { message: Option.None }))
+            }
+        }
+    }
+}
+
+pub fn try_get_fsharp_obsolete_info(
+    w: ImportWorld,
+    attribs: Vec<Attrib>,
+) -> Option<ObsoleteDiagnosticInfo> {
+    match try_find_entity_attrib_by_flag(w, WK_ENT_OBSOLETE, attribs) {
+        .Some(attrib) => extract_obsolete_attribute_info(w, attrib)
+        .None => Option.None
+    }
+}
+
+// (message, level, is_error, is_hidden) for CompilerMessageAttribute.
+fn ac_fsharp_compiler_message_info(
+    w: ImportWorld,
+    attribs: Vec<Attrib>,
+) -> Option<(str, i32, bool, bool)> {
+    match try_find_entity_attrib_by_flag(w, WK_ENT_COMPILER_MESSAGE, attribs) {
+        .Some(attrib) => match attrib {
+            .Attrib { unnamed_args, prop_val, .. } => {
+                if unnamed_args.len() != 2u64 { return Option.None }
+                let msg = match ac_attrib_string_arg(unnamed_args[0u64].clone()) {
+                    .Some(s) => s
+                    .None => return Option.None
+                }
+                let level = match ac_attrib_int32_arg(unnamed_args[1u64].clone()) {
+                    .Some(n) => n
+                    .None => return Option.None
+                }
+                let is_error = match ac_attrib_named_bool(prop_val.clone(), "IsError") {
+                    .Some(v) => v
+                    .None => false
+                }
+                let is_hidden = match ac_attrib_named_bool(prop_val, "IsHidden") {
+                    .Some(v) => v
+                    .None => false
+                }
+                Option.Some((msg, level, is_error, is_hidden))
+            }
+        }
+        .None => Option.None
+    }
+}
+
+/// Reference `CheckFSharpAttributes`: obsolete, compiler message,
+/// experimental and unverifiable attributes, as data.
+pub fn check_fsharp_attributes(w: ImportWorld, attribs: Vec<Attrib>) -> Vec<AttributeFinding> {
+    let out = Vec.new<AttributeFinding>()
+    if attribs.len() == 0u64 { return out }
+
+    match try_get_fsharp_obsolete_info(w, attribs.clone()) {
+        .Some(info) => {
+            if !obsolete_diagnostic_is_not_obsolete(info.clone()) {
+                out.push(AttributeFinding.Obsolete { info })
+            }
+        }
+        .None => ()
+    }
+
+    match ac_fsharp_compiler_message_info(w, attribs.clone()) {
+        .Some((msg, level, is_error, is_hidden)) => {
+            // Level 3501 is suppressed by the reference compiler.
+            if level != 3501 {
+                out.push(AttributeFinding.CompilerMessage {
+                    message: msg
+                    is_error
+                    is_hidden
+                })
+            }
+        }
+        .None => ()
+    }
+
+    match try_find_entity_attrib_by_flag(w, WK_ENT_EXPERIMENTAL, attribs.clone()) {
+        .Some(attrib) => match attrib {
+            .Attrib { unnamed_args, .. } => {
+                if unnamed_args.len() == 1u64 {
+                    match ac_attrib_string_arg(unnamed_args[0u64].clone()) {
+                        .Some(s) => out.push(AttributeFinding.Experimental { message: s })
+                        .None => ()
+                    }
+                }
+            }
+        }
+        .None => ()
+    }
+
+    if attribs_have_entity_flag(w, WK_ENT_UNVERIFIABLE, attribs) {
+        out.push(.Unverifiable)
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Unseen items (visibility suppression for completion/intellisense)
+// ---------------------------------------------------------------------------
+
+pub const UNSEEN_ITEMS_NONE: u64 = 0u64
+pub const UNSEEN_ITEMS_OBSOLETE: u64 = 1u64
+pub const UNSEEN_ITEMS_EDITOR_BROWSABLE_NEVER: u64 = 2u64
+pub const UNSEEN_ITEMS_COMPILER_MESSAGE_HIDDEN: u64 = 4u64
+pub const UNSEEN_ITEMS_EDITOR_BROWSABLE_ADVANCED: u64 = 8u64
+pub const UNSEEN_ITEMS_ALL: u64 = 0xFFFFFFFFFFFFFFFFu64
+
+pub struct UnseenItems {
+    pub flags: u64
+}
+
+pub fn UnseenItems.empty() -> UnseenItems {
+    UnseenItems { flags: UNSEEN_ITEMS_NONE }
+}
+
+pub fn UnseenItems.all() -> UnseenItems {
+    UnseenItems { flags: UNSEEN_ITEMS_ALL }
+}
+
+pub fn UnseenItems.single(flag: u64) -> UnseenItems {
+    UnseenItems { flags: flag }
+}
+
+pub fn UnseenItems.of_bool(cond: bool, unseen: UnseenItems) -> UnseenItems {
+    if cond { UnseenItems { flags: unseen.flags } } else { UnseenItems.empty() }
+}
+
+pub fn UnseenItems.union(a: UnseenItems, b: UnseenItems) -> UnseenItems {
+    UnseenItems { flags: a.flags | b.flags }
+}
+
+pub fn unseen_items_flags(items: UnseenItems) -> u64 {
+    items.flags
+}
+
+/// Reference `IsUnseen`: any unseen bit not explicitly allowed.
+pub fn is_unseen(allow_unseen: UnseenItems, unseen: UnseenItems) -> bool {
+    (unseen.flags & (UNSEEN_ITEMS_ALL ^ allow_unseen.flags)) != 0u64
+}
+
+/// Reference `ILWellKnownFlagsUnseenItems`.
+pub fn il_well_known_flags_unseen_items(flags: u64) -> UnseenItems {
+    let has_obsolete = (flags & WK_IL_OBSOLETE) != 0u64
+    let has_byref_like = (flags & WK_IL_IS_BYREFLIKE) != 0u64
+    let out = UnseenItems.empty()
+    out = UnseenItems.union(out, UnseenItems.of_bool(
+        has_obsolete && !has_byref_like,
+        UnseenItems.single(UNSEEN_ITEMS_OBSOLETE)
+    ))
+    out = UnseenItems.union(out, UnseenItems.of_bool(
+        (flags & WK_IL_EDITOR_BROWSABLE_NEVER) != 0u64,
+        UnseenItems.single(UNSEEN_ITEMS_EDITOR_BROWSABLE_NEVER)
+    ))
+    out = UnseenItems.union(out, UnseenItems.of_bool(
+        (flags & WK_IL_EDITOR_BROWSABLE_ADVANCED) != 0u64,
+        UnseenItems.single(UNSEEN_ITEMS_EDITOR_BROWSABLE_ADVANCED)
+    ))
+    out
+}
+
+pub fn il_attributes_unseen_items(attrs: Vec<il.ILAttribute>) -> UnseenItems {
+    il_well_known_flags_unseen_items(compute_il_well_known_flags(attrs))
+}
+
+/// Reference `FSharpAttributesEditorBrowsableUnseenItems`.
+pub fn fsharp_editor_browsable_unseen_items(
+    w: ImportWorld,
+    attribs: Vec<Attrib>,
+) -> UnseenItems {
+    match try_find_entity_attrib_by_flag(w, WK_ENT_EDITOR_BROWSABLE, attribs) {
+        .Some(attrib) => match attrib {
+            .Attrib { unnamed_args, .. } => {
+                if unnamed_args.len() != 1u64 { return UnseenItems.empty() }
+                match ac_attrib_int32_arg(unnamed_args[0u64].clone()) {
+                    .Some(1) => UnseenItems.single(UNSEEN_ITEMS_EDITOR_BROWSABLE_NEVER)
+                    .Some(2) => UnseenItems.single(UNSEEN_ITEMS_EDITOR_BROWSABLE_ADVANCED)
+                    _ => UnseenItems.empty()
+                }
+            }
+        }
+        .None => UnseenItems.empty()
+    }
+}
+
+/// Reference `CheckFSharpAttributesForCompilerMessageHidden`.
+pub fn check_fsharp_attributes_for_compiler_message_hidden(
+    w: ImportWorld,
+    attribs: Vec<Attrib>,
+) -> bool {
+    match try_find_entity_attrib_by_flag(w, WK_ENT_COMPILER_MESSAGE, attribs) {
+        .Some(attrib) => match attrib {
+            .Attrib { prop_val, .. } => match ac_attrib_named_bool(prop_val, "IsHidden") {
+                .Some(v) => v
+                .None => false
+            }
+        }
+        .None => false
+    }
+}
+
+/// Reference `CheckFSharpAttributesForObsolete`.
+pub fn check_fsharp_attributes_for_obsolete(w: ImportWorld, attribs: Vec<Attrib>) -> bool {
+    if attribs.len() == 0u64 { return false }
+    attribs_have_entity_flag(w, WK_ENT_OBSOLETE, attribs.clone()) &&
+        !attribs_have_entity_flag(w, WK_ENT_IS_BYREFLIKE, attribs)
+}
+
+/// Reference `FSharpAttributesUnseenItems`.
+pub fn fsharp_attributes_unseen_items(w: ImportWorld, attribs: Vec<Attrib>) -> UnseenItems {
+    if attribs.len() == 0u64 { return UnseenItems.empty() }
+    let flags = compute_entity_well_known_flags(w, attribs.clone())
+    let out = UnseenItems.empty()
+    let has_obsolete = (flags & WK_ENT_OBSOLETE) != WK_ENT_NONE
+    let has_byref_like = (flags & WK_ENT_IS_BYREFLIKE) != WK_ENT_NONE
+    out = UnseenItems.union(out, UnseenItems.of_bool(
+        has_obsolete && !has_byref_like,
+        UnseenItems.single(UNSEEN_ITEMS_OBSOLETE)
+    ))
+    if (flags & WK_ENT_EDITOR_BROWSABLE) != WK_ENT_NONE {
+        out = UnseenItems.union(out, fsharp_editor_browsable_unseen_items(w, attribs.clone()))
+    }
+    if (flags & WK_ENT_COMPILER_MESSAGE) != WK_ENT_NONE {
+        let hidden = check_fsharp_attributes_for_compiler_message_hidden(w, attribs.clone())
+        out = UnseenItems.union(out, UnseenItems.of_bool(
+            hidden,
+            UnseenItems.single(UNSEEN_ITEMS_COMPILER_MESSAGE_HIDDEN)
+        ))
+    }
+    out
+}
+
+/// Reference `CheckFSharpAttributesForUnseen`.
+pub fn check_fsharp_attributes_for_unseen(
+    w: ImportWorld,
+    attribs: Vec<Attrib>,
+    allow_unseen: UnseenItems,
+) -> bool {
+    is_unseen(allow_unseen, fsharp_attributes_unseen_items(w, attribs))
+}
+
+/// Reference `CheckFSharpAttributesForHidden`: hide obsolete items and items
+/// with EditorBrowsable(Advanced) allowed; everything else unseen counts.
+pub fn check_fsharp_attributes_for_hidden(w: ImportWorld, attribs: Vec<Attrib>) -> bool {
+    let allow = UnseenItems.union(
+        UnseenItems.single(UNSEEN_ITEMS_OBSOLETE),
+        UnseenItems.single(UNSEEN_ITEMS_EDITOR_BROWSABLE_ADVANCED)
+    )
+    check_fsharp_attributes_for_unseen(w, attribs, allow)
+}

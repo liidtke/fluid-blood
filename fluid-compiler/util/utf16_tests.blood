@@ -1,0 +1,495 @@
+/// Tests for util.utf16. Expected vectors verified against .NET 10
+/// (`System.Text.Encoding.UTF8` / `Encoding.Unicode`) where relevant.
+namespace util
+
+priv fn assert_units(u: Utf16, want: [u16]) {
+    assert u.unit_len() == want.len()
+    for i in 0..want.len() {
+        assert u.code_unit_at(i) == want[i]
+    }
+}
+
+priv fn assert_bytes(got: Vec<u8>, want: [u8]) {
+    assert got.len() == want.len()
+    for i in 0..want.len() {
+        assert got[i] == want[i]
+    }
+}
+
+priv fn assert_u32s(got: Vec<u32>, want: [u32]) {
+    assert got.len() == want.len()
+    for i in 0..want.len() {
+        assert got[i] == want[i]
+    }
+}
+
+priv fn malformed_at(bytes: [u8], want_at: u64) -> bool {
+    let failed = try {
+        let _u = Utf16.from_utf8(bytes)?
+        false
+    } catch {
+        std.Malformed { at } => at == want_at,
+    }
+    failed
+}
+
+priv fn lossy(bytes: [u8], want: [u16]) {
+    let got = Utf16.from_utf8_lossy(bytes)
+    let expected = Utf16.from_units_slice(want)
+    assert got == expected
+    assert got.unit_len() == want.len()
+}
+
+priv fn to_utf8_fails_at(u: Utf16, want_at: u64) -> bool {
+    let failed = try {
+        let _s = u.to_utf8()?
+        false
+    } catch {
+        std.Malformed { at } => at == want_at,
+    }
+    failed
+}
+
+priv fn from_ascii_fails_at(s: str, want_at: u64) -> bool {
+    let failed = try {
+        let _u = Utf16.from_ascii(s)?
+        false
+    } catch {
+        std.Malformed { at } => at == want_at,
+    }
+    failed
+}
+
+priv fn from_le_fails_at(bytes: [u8], want_at: u64) -> bool {
+    let failed = try {
+        let _u = Utf16.from_le_bytes(bytes)?
+        false
+    } catch {
+        std.Malformed { at } => at == want_at,
+    }
+    failed
+}
+
+priv fn collect_code_points(u: Utf16) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    for cp: u32 in u.code_points() {
+        out.push(cp)
+    }
+    out
+}
+
+test "valid UTF-8 decodes losslessly to UTF-16 units and round-trips" {
+    let valid = "A\u{00A2}\u{10437}\u{1F600}\u{00E9}\u{0301}\u{D7FF}\u{E000}\u{10FFFF}"
+    let u = Utf16.from_str(valid)
+    assert_units(
+        u,
+        [
+            0x0041u16, 0x00A2u16, 0xD801u16, 0xDC37u16, 0xD83Du16, 0xDE00u16,
+            0x00E9u16, 0x0301u16, 0xD7FFu16, 0xE000u16, 0xDBFFu16, 0xDFFFu16,
+        ],
+    )
+    assert u.unit_len() == 12
+    assert u.byte_len() == 24
+    assert !u.is_empty()
+    assert !u.is_ascii()
+    assert u.validate()
+    assert u.lone_surrogate_at().is_none()
+    assert u.code_unit_at(0) == 0x0041u16
+    assert u.code_unit_at(2) == 0xD801u16
+    assert u.code_unit_at(3) == 0xDC37u16
+    assert u.code_unit_at(10) == 0xDBFFu16
+    assert u.code_unit_at(11) == 0xDFFFu16
+
+    let sl = u.unit_slice(2, 4)
+    assert sl.len() == 2
+    assert sl[0] == 0xD801u16
+    assert sl[1] == 0xDC37u16
+    let sub = u.slice(6, 8)
+    assert_units(sub, [0x00E9u16, 0x0301u16])
+
+    // UTF-8 input -> same Utf16; strict and lossy agree on valid input.
+    let vb = std.bytes.of_str(valid)
+    let from_bytes = Utf16.from_utf8(vb)?
+    assert from_bytes == u
+    let from_lossy = Utf16.from_utf8_lossy(vb)
+    assert from_lossy == u
+
+    // Round-trip to UTF-8.
+    assert u.to_utf8()? == valid
+    assert u.to_utf8_lossy() == valid
+
+    // UTF-16LE bytes match .NET Encoding.Unicode.
+    let want_le: [u8; 24] = [
+        0x41, 0x00, 0xA2, 0x00, 0x01, 0xD8, 0x37, 0xDC,
+        0x3D, 0xD8, 0x00, 0xDE, 0xE9, 0x00, 0x01, 0x03,
+        0xFF, 0xD7, 0x00, 0xE0, 0xFF, 0xDB, 0xFF, 0xDF,
+    ]
+    let le = u.to_le_bytes()
+    assert_bytes(le, want_le)
+    let back = Utf16.from_le_bytes(le)?
+    assert back == u
+    let appended = Vec.new<u8>()
+    push_utf16_le_bytes(mut appended, u)
+    assert_bytes(appended, want_le)
+
+    // Empty and ASCII helpers.
+    let empty = Utf16.new()
+    assert empty.unit_len() == 0
+    assert empty.byte_len() == 0
+    assert empty.is_empty()
+    assert empty.is_ascii()
+    assert empty.validate()
+    assert empty.to_utf8()? == ""
+    let ascii = Utf16.from_ascii("Az~")?
+    assert_units(ascii, [0x41u16, 0x7Au16, 0x7Eu16])
+    assert ascii.is_ascii()
+    assert utf16_len_of_utf8("") == 0
+    assert utf16_len_of_utf8("abc") == 3
+    assert utf16_len_of_utf8("€") == 1
+    assert utf16_len_of_utf8("e\u{0301}") == 2
+    assert utf16_len_of_utf8("\u{10FFFF}") == 2
+}
+
+test "from_utf8 strictly rejects malformed, overlong, surrogate and truncated input" {
+    assert malformed_at([0xC0u8, 0xAFu8], 0) // overlong 2-byte
+    assert malformed_at([0xE0u8, 0x80u8, 0xAFu8], 1) // overlong 3-byte
+    assert malformed_at([0xF0u8, 0x80u8, 0x80u8, 0xAFu8], 1) // overlong 4-byte
+    assert malformed_at([0xEDu8, 0xA0u8, 0x80u8], 1) // U+D800 surrogate
+    assert malformed_at([0xEDu8, 0xBFu8, 0xBFu8], 1) // U+DFFF surrogate
+    assert malformed_at([0xF4u8, 0x90u8, 0x80u8, 0x80u8], 1) // > U+10FFFF
+    assert malformed_at([0xF5u8, 0x80u8, 0x80u8, 0x80u8], 0) // invalid lead
+    assert malformed_at([0xC2u8], 1) // truncated 2-byte
+    assert malformed_at([0xE2u8, 0x82u8], 2) // truncated 3-byte
+    assert malformed_at([0xF0u8, 0x9Fu8, 0x92u8], 3) // truncated 4-byte
+    assert malformed_at([0x80u8], 0) // stray continuation
+    assert malformed_at([0xE1u8, 0x80u8, 0x41u8], 2) // bad third byte
+    assert malformed_at([0xC2u8, 0xC2u8], 1) // second byte not continuation
+    assert malformed_at([0xE1u8, 0x80u8], 2) // truncated after valid prefix
+    assert malformed_at([0xF4u8, 0x8Fu8, 0xBFu8], 3) // truncated valid max prefix
+    assert malformed_at([0xEDu8, 0x9Fu8, 0x80u8, 0xC2u8], 4) // truncated scalar after valid U+D7FF
+
+    // Valid max scalar and surrogate-boundary neighbours parse cleanly.
+    let bmax: [u8; 4] = [0xF4, 0x8F, 0xBF, 0xBF]
+    let max = Utf16.from_utf8(bmax)?
+    assert_units(max, [0xDBFFu16, 0xDFFFu16])
+    assert max.to_utf8()? == "\u{10FFFF}"
+    let ed9fbf: [u8; 3] = [0xED, 0x9F, 0xBF]
+    let d7ff = Utf16.from_utf8(ed9fbf)?
+    assert_units(d7ff, [0xD7FFu16])
+    let ee8080: [u8; 3] = [0xEE, 0x80, 0x80]
+    let e000 = Utf16.from_utf8(ee8080)?
+    assert_units(e000, [0xE000u16])
+    let bmp_max: [u8; 3] = [0xEF, 0xBF, 0xBF]
+    let ffff = Utf16.from_utf8(bmp_max)?
+    assert_units(ffff, [0xFFFFu16])
+
+    // ASCII and UTF-16LE input validation failures.
+    assert !from_ascii_fails_at("Az~", 0)
+    assert from_ascii_fails_at("Aé", 1)
+    assert from_le_fails_at([0x41u8], 1)
+    assert from_le_fails_at([0x41u8, 0x00u8, 0x42u8], 3)
+}
+
+test "from_utf8_lossy matches .NET maximal ill-formed subsequence replacement" {
+    lossy([0xC0u8, 0xAFu8], [0xFFFDu16, 0xFFFDu16])
+    lossy([0xE0u8, 0x80u8, 0xAFu8], [0xFFFDu16, 0xFFFDu16, 0xFFFDu16])
+    lossy([0xF0u8, 0x80u8, 0x80u8, 0xAFu8], [0xFFFDu16, 0xFFFDu16, 0xFFFDu16, 0xFFFDu16])
+    lossy([0xEDu8, 0xA0u8, 0x80u8], [0xFFFDu16, 0xFFFDu16, 0xFFFDu16])
+    lossy([0xEDu8, 0xBFu8, 0xBFu8], [0xFFFDu16, 0xFFFDu16, 0xFFFDu16])
+    lossy([0xEDu8, 0x9Fu8, 0xBFu8], [0xD7FFu16])
+    lossy([0xF4u8, 0x90u8, 0x80u8, 0x80u8], [0xFFFDu16, 0xFFFDu16, 0xFFFDu16, 0xFFFDu16])
+    lossy([0xF5u8, 0x80u8, 0x80u8, 0x80u8], [0xFFFDu16, 0xFFFDu16, 0xFFFDu16, 0xFFFDu16])
+    lossy([0xC2u8], [0xFFFDu16])
+    lossy([0xE2u8, 0x82u8], [0xFFFDu16])
+    lossy([0xF0u8, 0x9Fu8, 0x92u8], [0xFFFDu16])
+    lossy([0x80u8], [0xFFFDu16])
+    lossy([0x80u8, 0x80u8], [0xFFFDu16, 0xFFFDu16])
+    lossy([0xE1u8, 0x80u8, 0x41u8], [0xFFFDu16, 0x0041u16])
+    lossy([0xF0u8, 0x9Fu8, 0x41u8, 0x42u8], [0xFFFDu16, 0x0041u16, 0x0042u16])
+    lossy([0xEDu8, 0xA0u8, 0x80u8, 0x41u8], [0xFFFDu16, 0xFFFDu16, 0xFFFDu16, 0x0041u16])
+    lossy([0xF0u8, 0x80u8, 0x41u8], [0xFFFDu16, 0xFFFDu16, 0x0041u16])
+    lossy([0xE0u8, 0xA0u8, 0x41u8], [0xFFFDu16, 0x0041u16])
+    lossy([0xE0u8, 0x9Fu8, 0x80u8], [0xFFFDu16, 0xFFFDu16, 0xFFFDu16])
+    lossy([0xF0u8, 0x90u8, 0x41u8], [0xFFFDu16, 0x0041u16])
+    lossy([0xF0u8, 0x90u8, 0x80u8, 0x41u8], [0xFFFDu16, 0x0041u16])
+    lossy([0xF4u8, 0x8Fu8, 0xBFu8, 0xBFu8], [0xDBFFu16, 0xDFFFu16])
+    lossy([0xF4u8, 0x8Fu8, 0xBFu8, 0x41u8], [0xFFFDu16, 0x0041u16])
+    lossy([0xC2u8, 0xC2u8], [0xFFFDu16, 0xFFFDu16])
+    lossy([0xE1u8, 0x80u8, 0xE1u8, 0x80u8, 0x80u8], [0xFFFDu16, 0x1000u16])
+    lossy(
+        [0x41u8, 0xC2u8, 0xA2u8, 0xF0u8, 0x9Fu8, 0x98u8, 0x80u8, 0xFFu8, 0x42u8],
+        [0x0041u16, 0x00A2u16, 0xD83Du16, 0xDE00u16, 0xFFFDu16, 0x0042u16],
+    )
+    let empty = Utf16.from_utf8_lossy(Vec.new<u8>().view_of())
+    assert empty.is_empty()
+}
+
+test "lone surrogates are preserved, detected and converted lossily" {
+    let units: [u16; 7] = [0x41, 0xD800, 0x42, 0xDC00, 0x43, 0xD83D, 0xDE00]
+    let u = Utf16.from_units_slice(units)
+    assert !u.validate()
+    assert u.lone_surrogate_at() == .Some(1)
+    assert to_utf8_fails_at(u, 1)
+    assert u.to_utf8_lossy() == "A\u{FFFD}B\u{FFFD}C\u{1F600}"
+
+    // Raw code units, not .NET Encoding.Unicode (which replaces lone surrogates).
+    let want_le: [u8; 14] = [
+        0x41, 0x00, 0x00, 0xD8, 0x42, 0x00, 0x00, 0xDC,
+        0x43, 0x00, 0x3D, 0xD8, 0x00, 0xDE,
+    ]
+    let le = u.to_le_bytes()
+    assert_bytes(le, want_le)
+    let back = Utf16.from_le_bytes(le)?
+    assert_units(
+        back,
+        [0x41u16, 0xD800u16, 0x42u16, 0xDC00u16, 0x43u16, 0xD83Du16, 0xDE00u16],
+    )
+
+    // .NET UTF-8 lossy bytes for "A\uD800B\uDC00C😀".
+    let net_lossy: [u8; 13] = [
+        0x41, 0xEF, 0xBF, 0xBD, 0x42, 0xEF, 0xBF, 0xBD, 0x43, 0xF0, 0x9F, 0x98, 0x80,
+    ]
+    let from_lossy_bytes = Utf16.from_utf8_lossy(net_lossy)
+    assert_units(
+        from_lossy_bytes,
+        [0x41u16, 0xFFFDu16, 0x42u16, 0xFFFDu16, 0x43u16, 0xD83Du16, 0xDE00u16],
+    )
+
+    let tail = Utf16.from_units_slice([0x41u16, 0xD800u16])
+    assert tail.lone_surrogate_at() == .Some(1)
+    assert to_utf8_fails_at(tail, 1)
+    assert tail.to_utf8_lossy() == "A\u{FFFD}"
+
+    let low_only = Utf16.from_units_slice([0xDC00u16])
+    assert !low_only.validate()
+    assert low_only.lone_surrogate_at() == .Some(0)
+    assert to_utf8_fails_at(low_only, 0)
+    assert low_only.to_utf8_lossy() == "\u{FFFD}"
+
+    let high_high = Utf16.from_units_slice([0xD800u16, 0xD800u16])
+    assert high_high.lone_surrogate_at() == .Some(0)
+    assert high_high.to_utf8_lossy() == "\u{FFFD}\u{FFFD}"
+
+    let high_then_pair = Utf16.from_units_slice([0xD800u16, 0xD83Du16, 0xDE00u16])
+    assert high_then_pair.lone_surrogate_at() == .Some(0)
+    assert high_then_pair.to_utf8_lossy() == "\u{FFFD}\u{1F600}"
+
+    // Mutators preserve lone surrogates; out-of-range code points become U+FFFD.
+    let built = Utf16.new()
+    built.push_unit(0x41u16)
+    built.push_unit(0xD800u16)
+    assert !built.validate()
+    assert built.lone_surrogate_at() == .Some(1)
+    assert built.to_utf8_lossy() == "A\u{FFFD}"
+
+    let cps = Utf16.new()
+    cps.push_code_point(0u32)
+    cps.push_code_point(0x41u32)
+    cps.push_code_point(0x1F600u32)
+    cps.push_code_point(0x10FFFFu32)
+    cps.push_code_point(0x110000u32)
+    assert_units(
+        cps,
+        [0x0000u16, 0x0041u16, 0xD83Du16, 0xDE00u16, 0xDBFFu16, 0xDFFFu16, 0xFFFDu16],
+    )
+    assert cps.validate()
+
+    let lone_cp = Utf16.new()
+    lone_cp.push_code_point(0xD800u32)
+    assert_units(lone_cp, [0xD800u16])
+    assert !lone_cp.validate()
+    assert to_utf8_fails_at(lone_cp, 0)
+
+    let editable = Utf16.from_str("A\u{1F600}")
+    assert editable.unit_len() == 3
+    editable.truncate(1)
+    assert_units(editable, [0x41u16])
+    assert editable.validate()
+    editable.clear()
+    assert editable.is_empty()
+
+    let into = Utf16.from_str("A\u{1F600}").into_units()
+    assert into.len() == 3
+    assert into[0] == 0x41u16
+    assert into[1] == 0xD83Du16
+    assert into[2] == 0xDE00u16
+}
+
+test "code point decoding and iteration handle pairs and lone surrogates" {
+    let v = Utf16.from_str("A\u{10437}\u{1F600}")
+    let c0 = v.decode_code_point(0) ?? Utf16CodePoint { value: 0, units: 0 }
+    assert c0.value == 0x41u32
+    assert c0.units == 1
+    assert !c0.is_lone_surrogate()
+    let c1 = v.decode_code_point(1) ?? Utf16CodePoint { value: 0, units: 0 }
+    assert c1.value == 0x10437u32
+    assert c1.units == 2
+    assert !c1.is_lone_surrogate()
+    let c3 = v.decode_code_point(3) ?? Utf16CodePoint { value: 0, units: 0 }
+    assert c3.value == 0x1F600u32
+    assert c3.units == 2
+    assert v.decode_code_point(5).is_none()
+    assert_u32s(collect_code_points(v), [0x41u32, 0x10437u32, 0x1F600u32])
+
+    let lone = Utf16.from_units_slice([0xD800u16, 0x41u16, 0xDC00u16, 0xD83Du16, 0xDE00u16])
+    let l0 = lone.decode_code_point(0) ?? Utf16CodePoint { value: 0, units: 0 }
+    assert l0.value == 0xD800u32
+    assert l0.units == 1
+    assert l0.is_lone_surrogate()
+    let l1 = lone.decode_code_point(1) ?? Utf16CodePoint { value: 0, units: 0 }
+    assert l1.value == 0x41u32
+    assert l1.units == 1
+    assert !l1.is_lone_surrogate()
+    let l2 = lone.decode_code_point(2) ?? Utf16CodePoint { value: 0, units: 0 }
+    assert l2.value == 0xDC00u32
+    assert l2.units == 1
+    assert l2.is_lone_surrogate()
+    let l3 = lone.decode_code_point(3) ?? Utf16CodePoint { value: 0, units: 0 }
+    assert l3.value == 0x1F600u32
+    assert l3.units == 2
+    assert !l3.is_lone_surrogate()
+    assert lone.decode_code_point(5).is_none()
+    assert_u32s(collect_code_points(lone), [0xD800u32, 0x41u32, 0xDC00u32, 0x1F600u32])
+
+    // Empty iterator.
+    assert_u32s(collect_code_points(Utf16.new()), [])
+}
+
+test "UTF-16 length and column mapping count code units around surrogate pairs" {
+    let m = "A\u{10437}\u{1F600}\u{00E9}"
+    assert m.len() == 11
+    assert utf16_len_of_utf8(m) == 6
+
+    assert utf16_col_of_byte_offset(m, 0) == 0
+    assert utf16_col_of_byte_offset(m, 1) == 1
+    assert utf16_col_of_byte_offset(m, 2) == 1
+    assert utf16_col_of_byte_offset(m, 3) == 1
+    assert utf16_col_of_byte_offset(m, 4) == 1
+    assert utf16_col_of_byte_offset(m, 5) == 3
+    assert utf16_col_of_byte_offset(m, 6) == 3
+    assert utf16_col_of_byte_offset(m, 7) == 3
+    assert utf16_col_of_byte_offset(m, 8) == 3
+    assert utf16_col_of_byte_offset(m, 9) == 5
+    assert utf16_col_of_byte_offset(m, 10) == 5
+    assert utf16_col_of_byte_offset(m, 11) == 6
+    assert utf16_col_of_byte_offset(m, 12) == 6
+    assert utf16_col_of_byte_offset(m, 100) == 6
+
+    assert try_utf16_col_of_byte_offset(m, 0) == .Some(0)
+    assert try_utf16_col_of_byte_offset(m, 1) == .Some(1)
+    assert try_utf16_col_of_byte_offset(m, 2).is_none()
+    assert try_utf16_col_of_byte_offset(m, 3).is_none()
+    assert try_utf16_col_of_byte_offset(m, 4).is_none()
+    assert try_utf16_col_of_byte_offset(m, 5) == .Some(3)
+    assert try_utf16_col_of_byte_offset(m, 6).is_none()
+    assert try_utf16_col_of_byte_offset(m, 8).is_none()
+    assert try_utf16_col_of_byte_offset(m, 9) == .Some(5)
+    assert try_utf16_col_of_byte_offset(m, 10).is_none()
+    assert try_utf16_col_of_byte_offset(m, 11) == .Some(6)
+    assert try_utf16_col_of_byte_offset(m, 12).is_none()
+    assert try_utf16_col_of_byte_offset(m, 100).is_none()
+
+    assert byte_offset_of_utf16_col(m, 0) == 0
+    assert byte_offset_of_utf16_col(m, 1) == 1
+    assert byte_offset_of_utf16_col(m, 2) == 1 // floors to the pair start
+    assert byte_offset_of_utf16_col(m, 3) == 5
+    assert byte_offset_of_utf16_col(m, 4) == 5 // floors to the pair start
+    assert byte_offset_of_utf16_col(m, 5) == 9
+    assert byte_offset_of_utf16_col(m, 6) == 11
+    assert byte_offset_of_utf16_col(m, 7) == 11
+    assert byte_offset_of_utf16_col(m, 100) == 11
+
+    assert try_byte_offset_of_utf16_col(m, 0) == .Some(0)
+    assert try_byte_offset_of_utf16_col(m, 1) == .Some(1)
+    assert try_byte_offset_of_utf16_col(m, 2).is_none()
+    assert try_byte_offset_of_utf16_col(m, 3) == .Some(5)
+    assert try_byte_offset_of_utf16_col(m, 4).is_none()
+    assert try_byte_offset_of_utf16_col(m, 5) == .Some(9)
+    assert try_byte_offset_of_utf16_col(m, 6) == .Some(11)
+    assert try_byte_offset_of_utf16_col(m, 7).is_none()
+    assert try_byte_offset_of_utf16_col(m, 100).is_none()
+
+    // Combining marks count as one unit each, and mid-scalar byte offsets floor.
+    let comb = "e\u{0301}"
+    assert comb.len() == 3
+    assert utf16_len_of_utf8(comb) == 2
+    assert utf16_col_of_byte_offset(comb, 0) == 0
+    assert utf16_col_of_byte_offset(comb, 1) == 1
+    assert utf16_col_of_byte_offset(comb, 2) == 1
+    assert utf16_col_of_byte_offset(comb, 3) == 2
+    assert try_utf16_col_of_byte_offset(comb, 1) == .Some(1)
+    assert try_utf16_col_of_byte_offset(comb, 2).is_none()
+    assert try_utf16_col_of_byte_offset(comb, 3) == .Some(2)
+    assert byte_offset_of_utf16_col(comb, 0) == 0
+    assert byte_offset_of_utf16_col(comb, 1) == 1
+    assert byte_offset_of_utf16_col(comb, 2) == 3
+    assert try_byte_offset_of_utf16_col(comb, 1) == .Some(1)
+    assert try_byte_offset_of_utf16_col(comb, 2) == .Some(3)
+}
+
+test "equality, ordering, hashing and UTF-16 ordinal string comparison" {
+    let a = Utf16.from_str("héllo\u{1F600}")
+    let b = Utf16.from_utf8(std.bytes.of_str("héllo\u{1F600}"))?
+    assert a == b
+    assert std.Ord.cmp(a, b) is .Equal
+    assert std.Ord.cmp(Utf16.from_str("a"), Utf16.from_str("ab")) is .Less
+    assert std.Ord.cmp(Utf16.from_str("ab"), Utf16.from_str("a")) is .Greater
+    assert std.Ord.cmp(Utf16.from_str("a"), Utf16.from_str("b")) is .Less
+    assert std.Ord.cmp(Utf16.from_str("A"), Utf16.from_str("a")) is .Less
+    // Code-unit order: U+E000 (E000) > U+FFFF (FFFF) > supplementary (D800..).
+    assert std.Ord.cmp(Utf16.from_str("\u{10000}"), Utf16.from_str("\u{E000}")) is .Less
+    assert std.Ord.cmp(Utf16.from_str("\u{E000}"), Utf16.from_str("\u{10000}")) is .Greater
+    assert std.Ord.cmp(Utf16.from_str("\u{10000}"), Utf16.from_str("\u{FFFF}")) is .Less
+    assert std.Ord.cmp(Utf16.from_str("\u{10000}"), Utf16.from_str("\u{D7FF}")) is .Greater
+
+    let set = Set.new<Utf16>()
+    assert set.insert(Utf16.from_str("key"))
+    assert !set.insert(Utf16.from_str("key"))
+    assert set.insert(Utf16.from_str("other"))
+    assert set.len() == 2
+
+    assert std.text.show(Utf16.from_str("A")) == "Utf16[65]"
+    assert compare_str_utf16("a", "b") is .Less
+    assert compare_str_utf16("a", "a") is .Equal
+    assert compare_str_utf16("ab", "a") is .Greater
+    assert compare_str_utf16("a", "ab") is .Less
+    assert compare_str_utf16("é", "z") is .Greater
+    // UTF-16 ordinal order differs from code-point/UTF-8 byte order here.
+    assert compare_str_utf16("\u{10000}", "\u{E000}") is .Less
+    assert compare_str_utf16("\u{E000}", "\u{10000}") is .Greater
+    assert compare_str_utf16("\u{D7FF}", "\u{10000}") is .Less
+    assert compare_str_utf16("\u{FFFF}", "\u{10000}") is .Greater
+}
+
+test "every scalar boundary round-trips through UTF-8 and UTF-16" {
+    let scalars: [u32; 11] = [
+        0, 0x7F, 0x80, 0x7FF, 0x800, 0xD7FF, 0xE000, 0xFFFF, 0x10000, 0x1F600, 0x10FFFF,
+    ]
+    for cp in scalars {
+        let u = Utf16.new()
+        u.push_code_point(cp)
+        assert u.validate()
+        let want_units: u64 = if cp <= 0xFFFFu32 { 1 } else { 2 }
+        assert u.unit_len() == want_units
+        let s = u.to_utf8()?
+        assert utf16_len_of_utf8(s) == want_units
+        let want_bytes: u64 = if cp < 0x80u32 {
+            1
+        } else if cp < 0x800u32 {
+            2
+        } else if cp < 0x10000u32 {
+            3
+        } else {
+            4
+        }
+        assert s.len() == want_bytes
+        let bytes = std.bytes.of_str(s)
+        let back = Utf16.from_utf8(bytes)?
+        assert back == u
+        let back_lossy = Utf16.from_utf8_lossy(bytes)
+        assert back_lossy == u
+        assert u.to_utf8_lossy() == s
+        let le = Utf16.from_le_bytes(u.to_le_bytes())?
+        assert le == u
+    }
+}

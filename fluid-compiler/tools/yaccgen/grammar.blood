@@ -1,0 +1,641 @@
+/// Robust reader for fsyacc `.fsy` grammar files (the reference `pars.fsy` format).
+namespace yaccgen
+
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 128u8
+}
+
+priv fn is_ident_cont(b: u8) -> bool {
+    is_ident_start(b) || (b >= '0' && b <= '9') || b == '\''
+}
+
+priv fn is_space_byte(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+priv fn starts_with_at(text: str, at: u64, needle: str) -> bool {
+    let nl = needle.len()
+    if at + nl > text.len() { return false }
+    let i = 0u64
+    while i < nl {
+        if text.byte(at + i) != needle.byte(i) { return false }
+        i += 1
+    }
+    true
+}
+
+/// Skip whitespace and grammar comments in the rules section, returning the new position and line.
+priv fn skip_rule_ws(text: str, start_i: u64, start_line: u32) -> (u64, u32) {
+    let i = start_i
+    let line = start_line
+    let n = text.len()
+    let running = true
+    while i < n && running {
+        let b = text.byte(i)
+        if b == '\n' {
+            line += 1
+            i += 1
+        } else if b == ' ' || b == '\t' || b == '\r' {
+            i += 1
+        } else if b == '/' && i + 1 < n && text.byte(i + 1) == '/' {
+            while i < n && text.byte(i) != '\n' {
+                i += 1
+            }
+        } else if b == '/' && i + 1 < n && text.byte(i + 1) == '*' {
+            i += 2
+            let done = false
+            while i < n && !done {
+                if text.byte(i) == '\n' {
+                    line += 1
+                    i += 1
+                } else if text.byte(i) == '*' && i + 1 < n && text.byte(i + 1) == '/' {
+                    i += 2
+                    done = true
+                } else {
+                    i += 1
+                }
+            }
+        } else if b == '(' && i + 1 < n && text.byte(i + 1) == '*' {
+            // F# block comments nest.
+            let depth = 1u32
+            i += 2
+            while i < n && depth > 0 {
+                if text.byte(i) == '\n' {
+                    line += 1
+                    i += 1
+                } else if text.byte(i) == '(' && i + 1 < n && text.byte(i + 1) == '*' {
+                    depth += 1
+                    i += 2
+                } else if text.byte(i) == '*' && i + 1 < n && text.byte(i + 1) == ')' {
+                    depth -= 1
+                    i += 2
+                } else {
+                    i += 1
+                }
+            }
+        } else if b == '%' && i + 1 < n && text.byte(i + 1) == '%' {
+            // Epilogue after the second %% is ignored.
+            i = n
+        } else {
+            return (i, line)
+        }
+    }
+    (i, line)
+}
+
+priv fn read_ident(text: str, start_i: u64) -> (u64, u64) {
+    let n = text.len()
+    let i = start_i
+    while i < n && is_ident_cont(text.byte(i)) {
+        i += 1
+    }
+    (start_i, i)
+}
+
+/// Parse one balanced `<...>` type annotation from `rest` at `at`. Returns (type, next_pos).
+priv fn parse_angle_type(rest: str, at: u64) -> (str, u64) {
+    let n = rest.len()
+    let i = at
+    if i >= n || rest.byte(i) != '<' {
+        return ("", at)
+    }
+    let start = i + 1
+    let depth = 1u32
+    i += 1
+    while i < n && depth > 0 {
+        let b = rest.byte(i)
+        if b == '<' {
+            depth += 1
+        } else if b == '>' {
+            depth -= 1
+            if depth == 0 {
+                let typ = rest[start..i].trim().clone()
+                return (typ, i + 1)
+            }
+        }
+        i += 1
+    }
+    ("", at)
+}
+
+/// Split a declaration's remaining text into symbol names, allowing quoted literal names.
+priv fn parse_names(text: str, start_i: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    let n = text.len()
+    let i = start_i
+    while i < n {
+        while i < n && is_space_byte(text.byte(i)) {
+            i += 1
+        }
+        if i >= n { break }
+        let start = i
+        if text.byte(i) == '"' {
+            i += 1
+            while i < n {
+                if text.byte(i) == '\\' && i + 1 < n {
+                    i += 2
+                } else if text.byte(i) == '"' {
+                    i += 1
+                    break
+                } else {
+                    i += 1
+                }
+            }
+        } else {
+            while i < n && !is_space_byte(text.byte(i)) {
+                i += 1
+            }
+        }
+        if i > start {
+            out.push(text[start..i].clone())
+        }
+    }
+    out
+}
+
+/// Scan a balanced `{ ... }` semantic action. `start_i` points at the opening brace.
+/// Handles strings (normal, triple, verbatim, interpolated), char literals, line comments,
+/// C-style blocks and nested F# `(* *)` comments, so braces in those do not unbalance it.
+/// Returns (position after closing brace, line after closing brace, inner text, open line, close line).
+priv fn scan_action(text: str, start_i: u64, start_line: u32) -> (u64, u32, str, u32, u32, bool) {
+    let n = text.len()
+    let i = start_i
+    let line = start_line
+    let depth = 0u32
+    let closed = false
+    while i < n {
+        let b = text.byte(i)
+        if b == '\n' {
+            line += 1
+            i += 1
+        } else if b == '/' && i + 1 < n && text.byte(i + 1) == '/' {
+            while i < n && text.byte(i) != '\n' {
+                i += 1
+            }
+        } else if b == '/' && i + 1 < n && text.byte(i + 1) == '*' {
+            i += 2
+            while i < n {
+                if text.byte(i) == '\n' {
+                    line += 1
+                    i += 1
+                } else if text.byte(i) == '*' && i + 1 < n && text.byte(i + 1) == '/' {
+                    i += 2
+                    break
+                } else {
+                    i += 1
+                }
+            }
+        } else if b == '(' && i + 1 < n && text.byte(i + 1) == '*' {
+            let cdepth = 1u32
+            i += 2
+            while i < n && cdepth > 0 {
+                if text.byte(i) == '\n' {
+                    line += 1
+                    i += 1
+                } else if text.byte(i) == '(' && i + 1 < n && text.byte(i + 1) == '*' {
+                    cdepth += 1
+                    i += 2
+                } else if text.byte(i) == '*' && i + 1 < n && text.byte(i + 1) == ')' {
+                    cdepth -= 1
+                    i += 2
+                } else {
+                    i += 1
+                }
+            }
+        } else if b == '"' {
+            let triple = starts_with_at(text, i, "\"\"\"")
+            let verbatim = i > start_i && text.byte(i - 1) == '@'
+            if triple {
+                i += 3
+                let ended = false
+                while i < n && !ended {
+                    if starts_with_at(text, i, "\"\"\"") {
+                        i += 3
+                        ended = true
+                    } else {
+                        if text.byte(i) == '\n' { line += 1 }
+                        i += 1
+                    }
+                }
+            } else if verbatim {
+                i += 1
+                let ended = false
+                while i < n && !ended {
+                    if text.byte(i) == '"' {
+                        if i + 1 < n && text.byte(i + 1) == '"' {
+                            i += 2
+                        } else {
+                            i += 1
+                            ended = true
+                        }
+                    } else {
+                        if text.byte(i) == '\n' { line += 1 }
+                        i += 1
+                    }
+                }
+            } else {
+                i += 1
+                let ended = false
+                while i < n && !ended {
+                    let sb = text.byte(i)
+                    if sb == '\\' && i + 1 < n {
+                        if text.byte(i + 1) == '\n' { line += 1 }
+                        i += 2
+                    } else if sb == '"' {
+                        i += 1
+                        ended = true
+                    } else {
+                        if sb == '\n' { line += 1 }
+                        i += 1
+                    }
+                }
+            }
+        } else if b == '\'' {
+            // Char literal, but leave F# type variables like 'a alone.
+            if i + 2 < n && text.byte(i + 2) == '\'' && text.byte(i + 1) != '\\' {
+                i += 3
+            } else if i + 1 < n && text.byte(i + 2 - 1) == '\\' {
+                let mut_i = i + 1
+                if mut_i < n && text.byte(mut_i) == '\\' {
+                    mut_i += 2
+                }
+                let found = false
+                while mut_i < n && text.byte(mut_i) != '\n' {
+                    if text.byte(mut_i) == '\'' {
+                        mut_i += 1
+                        found = true
+                        break
+                    }
+                    mut_i += 1
+                }
+                if found {
+                    i = mut_i
+                } else {
+                    i += 1
+                }
+            } else {
+                i += 1
+            }
+        } else if b == '{' {
+            depth += 1
+            i += 1
+        } else if b == '}' {
+            if depth == 0 {
+                break
+            }
+            depth -= 1
+            i += 1
+            if depth == 0 {
+                closed = true
+                break
+            }
+        } else {
+            i += 1
+        }
+    }
+    let end_i = if closed && i > start_i + 1 { i - 1 } else { i }
+    let body = if start_i + 1 <= end_i { text[start_i + 1 .. end_i].clone() } else { "" }
+    (i, line, body, start_line, line, closed)
+}
+
+/// Parse a complete `.fsy` grammar text. Fails with a line-numbered `GrammarError` on malformed input.
+pub fn parse_grammar(text: str) -> Grammar fails { GrammarError } {
+    let n = text.len()
+    let i = 0u64
+    let line = 1u32
+    if n >= 3 && text.byte(0) == 0xEF && text.byte(1) == 0xBB && text.byte(2) == 0xBF {
+        i = 3
+    }
+    let header = ""
+    let cleaned = std.bytes.Bytes.new()
+    let in_decls = true
+    while i < n && in_decls {
+        let b = text.byte(i)
+        if b == '/' && i + 1 < n && text.byte(i + 1) == '/' {
+            while i < n && text.byte(i) != '\n' {
+                i += 1
+            }
+        } else if b == '/' && i + 1 < n && text.byte(i + 1) == '*' {
+            i += 2
+            cleaned.push_byte(' ')
+            let done = false
+            while i < n && !done {
+                if text.byte(i) == '\n' {
+                    cleaned.push_byte('\n')
+                    line += 1
+                    i += 1
+                } else if text.byte(i) == '*' && i + 1 < n && text.byte(i + 1) == '/' {
+                    i += 2
+                    done = true
+                } else {
+                    i += 1
+                }
+            }
+        } else if b == '%' && i + 1 < n && text.byte(i + 1) == '{' {
+            let j = i + 2
+            let found = false
+            while j < n {
+                if text.byte(j) == '%' && j + 1 < n && text.byte(j + 1) == '}' {
+                    found = true
+                    break
+                }
+                j += 1
+            }
+            if !found {
+                fail GrammarError { line, message: "unterminated %{ ... %} header" }
+            }
+            header = text[i + 2 .. j].clone()
+            // Preserve original line numbering for later declarations and rules.
+            let k = i
+            while k < j + 2 {
+                if text.byte(k) == '\n' {
+                    cleaned.push_byte('\n')
+                    line += 1
+                }
+                k += 1
+            }
+            i = j + 2
+        } else if b == '%' && i + 1 < n && text.byte(i + 1) == '%' {
+            i += 2
+            in_decls = false
+        } else {
+            if b == '\n' {
+                line += 1
+            }
+            cleaned.push_byte(b)
+            i += 1
+        }
+    }
+    if in_decls {
+        fail GrammarError { line, message: "missing %% separator before rules" }
+    }
+    let decl_text = cleaned.to_str() ?? ""
+    let decl_lines = decl_text.split("\n")
+    let tokens = Vec.new<TokenDecl>()
+    let token_blocks = Vec.new<Vec<u32>>()
+    let token_block_of = Vec.new<u32>()
+    let types = Vec.new<TypeDecl>()
+    let starts = Vec.new<str>()
+    let precedences = Vec.new<Precedence>()
+    let seen_tokens = Map.new<str, bool>()
+    let seen_prec = Map.new<str, bool>()
+    let li = 0u64
+    while li < decl_lines.len() {
+        let raw = decl_lines[li]
+        let s = raw.trim()
+        let line_no = (li + 1).to_u32()
+        if !s.is_empty() {
+            if s.byte(0) != '%' {
+                fail GrammarError { line: line_no, message: "expected a % directive in declarations" }
+            }
+            let k = 1u64
+            while k < s.len() && is_ident_cont(s.byte(k)) {
+                k += 1
+            }
+            let kw = s[1..k].clone()
+            if kw == "token" {
+                let rest = s[k..]
+                let p0 = 0u64
+                while p0 < rest.len() && is_space_byte(rest.byte(p0)) {
+                    p0 += 1
+                }
+                let t = parse_angle_type(rest, p0)
+                let typ = t.0
+                let names = parse_names(rest, t.1)
+                if names.len() == 0 {
+                    fail GrammarError { line: line_no, message: "%token declaration has no token names" }
+                }
+                let block = Vec.new<u32>()
+                for nm in names {
+                    if seen_tokens.contains(nm) {
+                        let msg = "duplicate token declaration: "
+                        msg.push(nm)
+                        fail GrammarError { line: line_no, message: msg }
+                    }
+                    seen_tokens.insert(nm.clone(), true)
+                    let idx = tokens.len().to_u32()
+                    block.push(idx)
+                    token_block_of.push(token_blocks.len().to_u32())
+                    tokens.push(TokenDecl { name: nm.clone(), typ: typ.clone(), line: line_no })
+                }
+                token_blocks.push(move block)
+            } else if kw == "type" {
+                let rest = s[k..]
+                let p0 = 0u64
+                while p0 < rest.len() && is_space_byte(rest.byte(p0)) {
+                    p0 += 1
+                }
+                let t = parse_angle_type(rest, p0)
+                let typ = t.0
+                let names = parse_names(rest, t.1)
+                if names.len() == 0 {
+                    fail GrammarError { line: line_no, message: "%type declaration has no symbol names" }
+                }
+                for nm in names {
+                    types.push(TypeDecl { typ: typ.clone(), name: nm.clone(), line: line_no })
+                }
+            } else if kw == "start" {
+                let names = parse_names(s, k)
+                if names.len() == 0 {
+                    fail GrammarError { line: line_no, message: "%start declaration has no symbols" }
+                }
+                for nm in names {
+                    starts.push(nm.clone())
+                }
+            } else if kw == "left" || kw == "right" || kw == "nonassoc" {
+                let assoc = if kw == "left" { Assoc.Left } else if kw == "right" { Assoc.Right } else { Assoc.Nonassoc }
+                let names = parse_names(s, k)
+                if names.len() == 0 {
+                    fail GrammarError { line: line_no, message: "precedence declaration has no symbols" }
+                }
+                for nm in names {
+                    if seen_prec.contains(nm) {
+                        let msg = "symbol appears in more than one precedence declaration: "
+                        msg.push(nm)
+                        fail GrammarError { line: line_no, message: msg }
+                    }
+                    seen_prec.insert(nm.clone(), true)
+                }
+                precedences.push(Precedence { assoc, symbols: names, line: line_no })
+            } else {
+                let msg = "unsupported declaration: %"
+                msg.push(kw)
+                fail GrammarError { line: line_no, message: msg }
+            }
+        }
+        li += 1
+    }
+    // Terminal tags follow fsyacc: blocks are prepended by each %token directive,
+    // so blocks appear in reverse source order while names within a line keep their order.
+    let token_order = Vec.new<u32>()
+    let bi = token_blocks.len()
+    while bi > 0 {
+        bi -= 1
+        for idx in token_blocks[bi] {
+            token_order.push(idx)
+        }
+    }
+
+    // Rules section.
+    let pos = i
+    let cur_line = line
+    let rules = Vec.new<Rule>()
+    let productions = Vec.new<SourceProduction>()
+    let seen_rules = Map.new<str, bool>()
+    let running = true
+    while running {
+        let r = skip_rule_ws(text, pos, cur_line)
+        pos = r.0
+        cur_line = r.1
+        if pos >= n {
+            break
+        }
+        if !is_ident_start(text.byte(pos)) {
+            fail GrammarError { line: cur_line, message: "expected rule lhs identifier" }
+        }
+        let ne = read_ident(text, pos)
+        let lhs = text[ne.0..ne.1].clone()
+        let lhs_line = cur_line
+        pos = ne.1
+        let r2 = skip_rule_ws(text, pos, cur_line)
+        pos = r2.0
+        cur_line = r2.1
+        if pos >= n || text.byte(pos) != ':' {
+            let msg = "expected ':' after rule lhs "
+            msg.push(lhs)
+            fail GrammarError { line: cur_line, message: msg }
+        }
+        pos += 1
+        if seen_rules.contains(lhs) {
+            let msg = "duplicate rule definition for "
+            msg.push(lhs)
+            fail GrammarError { line: lhs_line, message: msg }
+        }
+        seen_rules.insert(lhs.clone(), true)
+        let alts = Vec.new<Alternative>()
+        let first_r = skip_rule_ws(text, pos, cur_line)
+        pos = first_r.0
+        cur_line = first_r.1
+        if pos < n && text.byte(pos) == '|' {
+            pos += 1
+        }
+        let more_alts = true
+        while more_alts {
+            let ar = skip_rule_ws(text, pos, cur_line)
+            pos = ar.0
+            cur_line = ar.1
+            let alt_line = cur_line
+            let syms = Vec.new<str>()
+            let prec = Option<str>.None
+            let action = ""
+            let action_start_line = alt_line
+            let action_end_line = alt_line
+            let have_action = false
+            let sym_done = false
+            while !sym_done {
+                let sr = skip_rule_ws(text, pos, cur_line)
+                pos = sr.0
+                cur_line = sr.1
+                if pos >= n {
+                    break
+                }
+                let c = text.byte(pos)
+                if c == '{' {
+                    let a = scan_action(text, pos, cur_line)
+                    if !a.5 {
+                        fail GrammarError { line: a.3, message: "unterminated semantic action" }
+                    }
+                    action = a.2
+                    action_start_line = a.3
+                    action_end_line = a.4
+                    have_action = true
+                    pos = a.0
+                    cur_line = a.1
+                    sym_done = true
+                } else if c == '|' {
+                    sym_done = true
+                } else if c == '%' && starts_with_at(text, pos, "%prec") {
+                    pos += 5
+                    let pr = skip_rule_ws(text, pos, cur_line)
+                    pos = pr.0
+                    cur_line = pr.1
+                    if pos >= n || !is_ident_start(text.byte(pos)) {
+                        fail GrammarError { line: cur_line, message: "expected precedence symbol after %prec" }
+                    }
+                    let pe = read_ident(text, pos)
+                    prec = Option<str>.Some(text[pe.0..pe.1].clone())
+                    pos = pe.1
+                } else if is_ident_start(c) {
+                    let se = read_ident(text, pos)
+                    syms.push(text[se.0..se.1].clone())
+                    pos = se.1
+                } else if c == '"' {
+                    // Quoted literal token name, kept with its quotes as declared in %token.
+                    let start = pos
+                    pos += 1
+                    let qdone = false
+                    while pos < n && !qdone {
+                        let qb = text.byte(pos)
+                        if qb == '\\' && pos + 1 < n {
+                            pos += 2
+                        } else if qb == '"' {
+                            pos += 1
+                            qdone = true
+                        } else {
+                            if qb == '\n' { cur_line += 1 }
+                            pos += 1
+                        }
+                    }
+                    syms.push(text[start..pos].clone())
+                } else {
+                    fail GrammarError { line: cur_line, message: "unexpected character in rule alternative" }
+                }
+            }
+            let _ = have_action
+            let alt = Alternative {
+                symbols: syms.clone()
+                prec: prec.clone()
+                action: action.clone()
+                line: alt_line
+                action_start_line
+                action_end_line
+            }
+            alts.push(move alt)
+            productions.push(SourceProduction {
+                lhs: lhs.clone()
+                symbols: syms
+                prec
+                action
+                line: alt_line
+                action_start_line
+                action_end_line
+            })
+            let after = skip_rule_ws(text, pos, cur_line)
+            pos = after.0
+            cur_line = after.1
+            if pos < n && text.byte(pos) == '|' {
+                pos += 1
+            } else {
+                more_alts = false
+            }
+        }
+        rules.push(Rule { lhs, line: lhs_line, alternatives: alts })
+    }
+    if rules.len() == 0 {
+        fail GrammarError { line: cur_line, message: "grammar has no rules" }
+    }
+    if starts.len() == 0 {
+        // Standard yacc defaults to the first rule when %start is omitted.
+        starts.push(rules[0].lhs.clone())
+    }
+    Grammar {
+        header
+        tokens
+        token_order
+        types
+        starts
+        precedences
+        rules
+        productions
+    }
+}

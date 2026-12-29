@@ -1,0 +1,70 @@
+namespace project
+
+test "fixture multi-project solution evaluates, schedules and lays out both projects" {
+    provide { std.sys.Host } {
+        let se = load_solution_projects("project/fixtures/multiproj/App.sln", EvalOptions.default())
+        assert se.solution.errors.len() == 0u64
+        assert se.projects.len() == 2u64
+        let app = se.projects[0u64].clone()
+        let lib = se.projects[1u64].clone()
+        assert app.ok()
+        assert lib.ok()
+        assert app.name == "App"
+        assert lib.name == "Lib"
+        assert app.property("AssemblyName") == "Fixture.App"
+        assert app.property("DefineConstants") == "APP;EXTRA;RELEASE"
+        assert app.property("Version") == "3.2.1-alpha.1"
+        assert app.property("TargetsMarker") == "Contoso-release-on"
+        assert app.property("SeenTargetsOutputPath") == "bin\\Release/net10.0/"
+        assert app.property("SeenTargetsTfi") == ".NETCoreApp"
+        assert app.property("SeenTargetsDefines") == "APP;EXTRA;RELEASE"
+        assert app.property("SeenTargetsTargetPath") == app.property("TargetPath")
+        assert app.property("OutputPath") == "bin\\Release/net10.0/"
+        assert lib.property("GenerateDocumentationFile") == "true"
+        let app_compiles = app.items_of_kind("Compile")
+        assert app_compiles.len() == 1u64
+        assert app_compiles[0u64].identity == "Program.fs"
+        let lib_compiles = lib.items_of_kind("Compile")
+        assert lib_compiles.len() == 2u64
+        assert lib_compiles[0u64].identity == "B.fs"
+        assert lib_compiles[1u64].identity == "A.fs"
+        assert se.project_refs(0u32) == [1u32]
+        let app_layout = compute_layout(app)
+        assert app_layout.output_dir.ends_with("/src/App/bin/Release/net10.0/")
+        assert app_layout.assembly_path.ends_with("/src/App/bin/Release/net10.0/Fixture.App.dll")
+        assert app_layout.runtime_config_path == .Some("${app_layout.output_dir}Fixture.App.runtimeconfig.json")
+        assert app_layout.copies.len() == 1u64
+        assert app_layout.copies[0u64].target_rel == "assets/site.css"
+        let lib_layout = compute_layout(lib)
+        assert lib_layout.assembly_path.ends_with("/src/Lib/bin/Release/net10.0/Fixture.Lib.dll")
+        assert lib_layout.xml_doc_path == .Some("${lib_layout.output_dir}Fixture.Lib.xml")
+        assert lib_layout.runtime_config_path.is_none()
+        let sl = compute_solution_layout(se.clone())
+        assert sl.projects.len() == 2u64
+        assert sl.ref_copies[0u64].len() == 3u64
+        let has_asm = false
+        let has_xml = false
+        let has_data = false
+        for c in sl.ref_copies[0u64] {
+            if c.target_rel == "Fixture.Lib.dll" { has_asm = true }
+            if c.target_rel == "Fixture.Lib.xml" { has_xml = true }
+            if c.target_rel == "data.txt" { has_data = true }
+        }
+        assert has_asm
+        assert has_xml
+        assert has_data
+        assert sl.ref_copies[1u64].len() == 0u64
+        let plan = build_plan(se)
+        assert plan.ok()
+        assert plan.projects[0u64].files.len() == 1u64
+        assert plan.projects[1u64].files.len() == 2u64
+        assert plan.graph.has_edge(plan.projects[1u64].check_barrier, plan.projects[0u64].files[0u64].check)
+        assert plan.graph.has_edge(plan.projects[1u64].assemble, plan.projects[0u64].assemble)
+
+        let se2 = load_solution_projects("project/fixtures/multiproj/App.slnx", EvalOptions.default())
+        assert se2.solution.errors.len() == 0u64
+        assert se2.projects.len() == 2u64
+        assert se2.projects[0u64].name == "App"
+        assert se2.projects[1u64].name == "Lib"
+    }
+}

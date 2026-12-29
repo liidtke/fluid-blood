@@ -1,0 +1,4 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/unicode/kanji-unicode-utf7-codepage-65000.fs(3,5): error FS0010: Unexpected prefix operator in binding
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/unicode/kanji-unicode-utf7-codepage-65000.fs(5,1): error FS0058: Unexpected syntax or possible incorrect indentation: this token is offside of context started at position (4:5). Try indenting this further.

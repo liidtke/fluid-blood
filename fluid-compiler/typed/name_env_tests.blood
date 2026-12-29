@@ -1,0 +1,173 @@
+/// Tests for the name-resolution environment foundation.
+namespace typed.tt
+
+fn ne_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn ne_test_field(name: str) -> RecdField {
+    RecdField {
+        mutable_: false
+        volatile: false
+        ty: TType.Measure { measure: Measure.One }
+        static_: false
+        secret: false
+        const_: Option.None
+        id: PIdent { text: name.clone(), range: PRange.dummy() }
+        pattribs: Vec.new<Attrib>()
+        fattribs: Vec.new<Attrib>()
+        xmldocsig: "".clone()
+        access: Vec.new<CompilationPath>()
+        xmldoc: PXmlDoc.empty()
+    }
+}
+
+fn ne_test_add_module(mut w: ImportWorld, name: str, entities: Vec<u32>, vals: Vec<u32>) -> EntityRef {
+    let e = default_entity()
+    e.logical_name = name.clone()
+    e.flags = 1u64
+    e.modul_type = ModuleOrNamespaceType { kind: .Namespace, vals: vals.clone(), entities: entities.clone() }
+    EntityRef.Local { id: add_entity_raw(mut w, e) }
+}
+
+fn ne_test_add_type(mut w: ImportWorld, name: str, nested: Vec<u32>) -> EntityRef {
+    let e = default_entity()
+    e.logical_name = name.clone()
+    e.flags = 0u64
+    e.modul_type = ModuleOrNamespaceType { kind: .ModuleOrType, vals: Vec.new<u32>(), entities: nested.clone() }
+    EntityRef.Local { id: add_entity_raw(mut w, e) }
+}
+
+fn ne_test_add_val(mut w: ImportWorld, name: str) -> u32 {
+    let id = w.model.vals.len().to_u32()
+    let v = default_val()
+    v.logical_name = name.clone()
+    w.model.set_val(id, v)
+    id
+}
+
+test "name resolution env add, open, lookup, long ident and field labels" {
+    let w = ImportWorld.new_empty()
+    let nested_ref = ne_test_add_type(mut w, "Nested", Vec.new<u32>())
+    let foo_ref = ne_test_add_type(mut w, "Foo`1", ne_test_vec1(match nested_ref.clone() {
+        .Local { id } => id
+        _ => 0u32
+    }))
+    let val_f = ne_test_add_val(mut w, "f")
+    let val_g = ne_test_add_val(mut w, "g")
+    let ns_ref = ne_test_add_module(
+        mut w,
+        "NS".clone(),
+        ne_test_vec1(match foo_ref.clone() { .Local { id } => id, _ => 0u32 }),
+        Vec.new<u32>()
+    )
+    let mod_ref = ne_test_add_module(
+        mut w,
+        "A".clone(),
+        ne_test_vec1(match ns_ref.clone() { .Local { id } => id, _ => 0u32 }),
+        ne_test_vec1(val_f)
+    )
+    let other_mod_ref = ne_test_add_module(mut w, "B".clone(), Vec.new<u32>(), ne_test_vec1(val_g))
+
+    // Record entity with fields for field labels.
+    let rec_e = default_entity()
+    rec_e.logical_name = "Rec".clone()
+    let rfields = Vec.with_capacity<RecdField>(2u64)
+    rfields.push(ne_test_field("X".clone()))
+    rfields.push(ne_test_field("Y".clone()))
+    rec_e.tycon_repr = .FSharp { kind: .Record, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields }
+    let rec_ref = EntityRef.Local { id: add_entity_raw(mut w, rec_e) }
+
+    let env = NameResolutionEnv.empty()
+    // Add via add_entity/add_val directly.
+    NameResolutionEnv.add_entity(mut env, w, ns_ref.clone())
+    NameResolutionEnv.add_entity(mut env, w, foo_ref.clone())
+    NameResolutionEnv.add_val(mut env, "f".clone(), ValRef.Local { id: val_f })
+    NameResolutionEnv.add_val(mut env, "f".clone(), ValRef.Local { id: val_f })
+    assert NameResolutionEnv.lookup_entities(env.clone(), "NS".clone()).len() == 1u64
+    assert NameResolutionEnv.lookup_entities(env.clone(), "Foo`1".clone()).len() == 1u64
+    assert NameResolutionEnv.lookup_entities(env.clone(), "Foo".clone()).len() == 1u64
+    assert NameResolutionEnv.lookup_entities(env.clone(), "Missing".clone()).len() == 0u64
+    assert NameResolutionEnv.lookup_vals(env.clone(), "f".clone()).len() == 1u64
+
+    // Opening module A brings NS and its val f into unqualified scope; opening twice dedups.
+    NameResolutionEnv.add_open(mut env, w, mod_ref.clone())
+    NameResolutionEnv.add_open(mut env, w, mod_ref.clone())
+    assert NameResolutionEnv.lookup_entities(env.clone(), "NS".clone()).len() == 1u64
+    assert NameResolutionEnv.lookup_vals(env.clone(), "f".clone()).len() == 1u64
+
+    // Opening B adds its val too.
+    NameResolutionEnv.add_open(mut env, w, other_mod_ref.clone())
+    assert NameResolutionEnv.lookup_vals(env.clone(), "g".clone()).len() == 1u64
+
+    // Long identifier resolution from unqualified opened module and from fully-qualified module.
+    NameResolutionEnv.add_entity(mut env, w, mod_ref.clone())
+    let p1 = Vec.with_capacity<str>(3u64)
+    p1.push("NS".clone())
+    p1.push("Foo".clone())
+    p1.push("Nested".clone())
+    let r1 = NameResolutionEnv.resolve_long_ident(w, env.clone(), p1)
+    assert r1.len() == 1u64
+    assert remap_entity_ref_eq(r1[0u64].clone(), nested_ref.clone())
+    let p2 = Vec.with_capacity<str>(4u64)
+    p2.push("A".clone())
+    p2.push("NS".clone())
+    p2.push("Foo`1".clone())
+    p2.push("Nested".clone())
+    let r2 = NameResolutionEnv.resolve_long_ident(w, env.clone(), p2)
+    assert r2.len() == 1u64
+    assert remap_entity_ref_eq(r2[0u64].clone(), nested_ref.clone())
+    let p3 = Vec.with_capacity<str>(2u64)
+    p3.push("NS".clone())
+    p3.push("Missing".clone())
+    assert NameResolutionEnv.resolve_long_ident(w, env.clone(), p3).len() == 0u64
+
+    // Record field labels.
+    NameResolutionEnv.add_recd_field_labels(mut env, w, rec_ref.clone());
+    NameResolutionEnv.add_recd_field_labels(mut env, w, rec_ref.clone());
+    let xs = NameResolutionEnv.lookup_field_labels(env.clone(), "X".clone())
+    assert xs.len() == 1u64
+    assert xs[0u64].field_name == "X"
+    assert remap_entity_ref_eq(xs[0u64].tycon.clone(), rec_ref.clone())
+    assert NameResolutionEnv.lookup_field_labels(env, "Z".clone()).len() == 0u64
+}
+
+test "name resolution env from imported world resolves qualified entities" {
+    provide { std.sys.Host } {
+        let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+        let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+        let u = unpack_signature(res)?
+        let w = ImportWorld.from_fsharp_core(move u, res.scope)
+        let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+        let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+
+        let env = NameResolutionEnv.from_world(w)
+        let p_string = Vec.with_capacity<str>(2u64)
+        p_string.push("System".clone())
+        p_string.push("String".clone())
+        let r_string = NameResolutionEnv.resolve_long_ident(w, env.clone(), p_string)
+        assert r_string.len() == 1u64
+        match r_string[0u64].clone() {
+            .Local { id } => assert w.model.entity(id).logical_name == "String"
+            .NonLocal { .. } => assert false
+        }
+
+        let p_ilist = Vec.with_capacity<str>(4u64)
+        p_ilist.push("System".clone())
+        p_ilist.push("Collections".clone())
+        p_ilist.push("Generic".clone())
+        p_ilist.push("IList".clone())
+        let r_ilist = NameResolutionEnv.resolve_long_ident(w, env.clone(), p_ilist)
+        assert r_ilist.len() == 1u64
+        match r_ilist[0u64].clone() {
+            .Local { id } => assert w.model.entity(id).logical_name == "IList`1"
+            .NonLocal { .. } => assert false
+        }
+
+        // Fully-qualified lookup includes top-level namespaces.
+        let fq = NameResolutionEnv.lookup_fully_qualified_entities(env, "System".clone())
+        assert fq.len() >= 1u64
+    }
+}

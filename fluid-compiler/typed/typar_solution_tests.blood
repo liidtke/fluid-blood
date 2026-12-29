@@ -1,0 +1,189 @@
+/// Tests for inference typar solution selection.
+namespace typed.tt
+
+fn tso_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn tso_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn tso_test_ref_name(e: EntityRef) -> str {
+    match e {
+        .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone()
+        .Local { id } => "local:$id".clone()
+    }
+}
+
+fn tso_test_world() -> ImportWorld needs { std.sys.Host } fails { std.sys.IoError, PickleError, ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = unpack_signature(res)?
+    let w = ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    w
+}
+
+fn tso_test_core_ty(w: ImportWorld, name: str) -> TType {
+    let asm = match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    TType.App {
+        tcref: EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path } }
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+}
+
+fn tso_test_tp(flags: u32, constraints: Vec<TyparConstraint>) -> TyparData {
+    let tp = default_typar()
+    tp.id = PIdent { text: "'a".clone(), range: PRange.dummy() }
+    tp.flags = flags
+    tp.constraints = constraints.clone()
+    tp
+}
+
+test "choose typar solution from constraints" {
+    provide { std.sys.Host } {
+        let w = tso_test_world()?
+        let obj_ty = tso_test_core_ty(w, "obj")
+        let int_ty = tso_test_core_ty(w, "int")
+        let str_ty = tso_test_core_ty(w, "string")
+
+        // No constraints -> obj, not refined.
+        let tp0 = tso_test_tp(1028u32, Vec.new<TyparConstraint>())
+        let r0 = choose_typar_solution_and_range(w, tp0)?
+        assert is_obj_ty_any_nullness(w, r0.0.clone())
+        assert !r0.1
+
+        // CoercesTo string refines to string.
+        let cs_str = tso_test_vec1(TyparConstraint.CoercesTo { ty: str_ty.clone() })
+        let r1 = choose_typar_solution_and_range(w, tso_test_tp(1028u32, cs_str))?.clone()
+        assert type_equiv(w, r1.0.clone(), str_ty.clone())
+        assert r1.1
+        assert type_equiv(w, choose_typar_solution(w, tso_test_tp(1028u32, tso_test_vec1(TyparConstraint.CoercesTo { ty: str_ty.clone() })))?, str_ty.clone())
+
+        // SupportsNull adds WithNull to obj.
+        let cs_null = tso_test_vec1(TyparConstraint.SupportsNull)
+        let r2 = choose_typar_solution_and_range(w, tso_test_tp(1028u32, cs_null))?
+        assert is_obj_ty_any_nullness(w, r2.0.clone())
+        assert nullness_of_ty(w, r2.0.clone()) is .WithNull
+
+        // SupportsComparison -> System.IComparable.
+        let cs_cmp = tso_test_vec1(TyparConstraint.SupportsComparison)
+        let r3 = choose_typar_solution_and_range(w, tso_test_tp(1028u32, cs_cmp))?
+        match try_tcref_of_app_ty(w, r3.0.clone()) {
+            .Some(tref) => assert tso_test_ref_name(tref) == "IComparable"
+            .None => assert false
+        }
+
+        // IsNonNullableStruct -> int.
+        let cs_struct = tso_test_vec1(TyparConstraint.IsNonNullableStruct)
+        let r4 = choose_typar_solution_and_range(w, tso_test_tp(1028u32, cs_struct))?.clone()
+        assert type_equiv(w, r4.0.clone(), int_ty.clone())
+        assert r4.1
+
+        // CoercesTo string then SupportsNull -> string with nullness.
+        let cs_both = tso_test_vec2(TyparConstraint.CoercesTo { ty: str_ty.clone() }, TyparConstraint.SupportsNull)
+        let r5 = choose_typar_solution_and_range(w, tso_test_tp(1028u32, cs_both))?
+        assert type_equiv(w, r5.0.clone(), str_ty.clone())
+        assert nullness_of_ty(w, r5.0) is .WithNull
+
+        // Join picks the narrower constraint type.
+        let cs_join = tso_test_vec2(
+            TyparConstraint.CoercesTo { ty: str_ty.clone() },
+            TyparConstraint.CoercesTo { ty: TType.App { tcref: EntityRef.NonLocal { nlr: NonLocalName {
+                assembly: w.assemblies[1u64].name.clone()
+                path: {
+                    let p = Vec.with_capacity<str>(2u64)
+                    p.push("System".clone())
+                    p.push("Object".clone())
+                    p
+                }
+            } }, tinst: Vec.new<TType>(), nullness: .Ambivalent } }
+        )
+        let r6 = choose_typar_solution_and_range(w, tso_test_tp(1028u32, cs_join))?
+        assert type_equiv(w, r6.0.clone(), str_ty.clone())
+        assert r6.1
+
+        // Solved typar: reference stops consulting constraints, leaving initial choice.
+        let mut_tp = tso_test_tp(1028u32, tso_test_vec1(TyparConstraint.CoercesTo { ty: int_ty.clone() }))
+        mut_tp.solution = Option.Some(str_ty.clone())
+        let r7 = choose_typar_solution_and_range(w, mut_tp)?
+        assert is_obj_ty_any_nullness(w, r7.0)
+        assert !r7.1
+
+        // Measure typar chooses Measure.One.
+        let rm = choose_typar_solution_and_range(w, tso_test_tp(1028u32 | 0x100u32, Vec.new<TyparConstraint>()))?
+        match rm.0 {
+            .Measure { measure } => match measure {
+                .One => ()
+                _ => assert false
+            }
+            _ => assert false
+        }
+        assert !rm.1
+        let _unused_obj = obj_ty
+    }
+}
+
+test "iteratively substitute typar solutions" {
+    let w = ImportWorld.new_empty()
+    let int_ty = TType.App {
+        tcref: EntityRef.NonLocal { nlr: NonLocalName { assembly: "FSharp.Core".clone(), path: {
+            let p = Vec.with_capacity<str>(4u64)
+            p.push("Microsoft".clone())
+            p.push("FSharp".clone())
+            p.push("Core".clone())
+            p.push("int".clone())
+            p
+        } } }
+        tinst: Vec.new<TType>()
+        nullness: .WithoutNull
+    }
+    let str_ty = TType.App {
+        tcref: EntityRef.NonLocal { nlr: NonLocalName { assembly: "FSharp.Core".clone(), path: {
+            let p = Vec.with_capacity<str>(4u64)
+            p.push("Microsoft".clone())
+            p.push("FSharp".clone())
+            p.push("Core".clone())
+            p.push("string".clone())
+            p
+        } } }
+        tinst: Vec.new<TType>()
+        nullness: .WithoutNull
+    }
+    let tp_a = w.model.typars.len().to_u32()
+    let a = default_typar()
+    a.id = PIdent { text: "'a".clone(), range: PRange.dummy() }
+    w.model.set_typar(tp_a, a)
+    let tp_b = w.model.typars.len().to_u32()
+    let b = default_typar()
+    b.id = PIdent { text: "'b".clone(), range: PRange.dummy() }
+    w.model.set_typar(tp_b, b)
+
+    let sols = tso_test_vec2(TType.Var { typar: tp_b, nullness: .WithoutNull }, int_ty.clone())
+    let out = iteratively_substitute_typar_solutions(mut w, tso_test_vec2(tp_a, tp_b), sols)
+    assert out.len() == 2u64
+    assert type_equiv(w, out[0u64].clone(), int_ty.clone())
+    assert type_equiv(w, out[1u64].clone(), int_ty.clone())
+
+    let stable = tso_test_vec2(int_ty.clone(), str_ty.clone())
+    let out2 = iteratively_substitute_typar_solutions(mut w, tso_test_vec2(tp_a, tp_b), stable)
+    assert out2.len() == 2u64
+    assert type_equiv(w, out2[0u64].clone(), int_ty.clone())
+    assert type_equiv(w, out2[1u64].clone(), str_ty)
+}

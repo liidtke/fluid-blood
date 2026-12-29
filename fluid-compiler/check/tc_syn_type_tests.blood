@@ -1,0 +1,263 @@
+/// Tests for syntax type conversion.
+namespace check.m5
+
+fn tst_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn tst_ident(name: str) -> syntax.Ident {
+    syntax.Ident { id_text: name.clone(), id_range: util.Range.zero() }
+}
+
+fn tst_lid(parts: Vec<str>) -> syntax.SynLongIdent {
+    let id = Vec.with_capacity<syntax.Ident>(parts.len())
+    for p in parts { id.push(tst_ident(p.clone())) }
+    syntax.SynLongIdent.SynLongIdent { id, dot_ranges: Vec.new<util.Range>(), trivia: Vec.new<Option<syntax.IdentTrivia>>() }
+}
+
+fn tst_long(parts: Vec<str>) -> syntax.SynType {
+    syntax.SynType.LongIdent { long_dot_id: tst_lid(parts) }
+}
+
+fn tst_tref_name(w: typed.tt.ImportWorld, e: typed.tt.EntityRef) -> str {
+    match e {
+        .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone()
+        .Local { id } => match w.resolve_entity_id(typed.tt.EntityRef.Local { id }) {
+            .Some(_) => {
+                // EntityRef.Local is already an id in the same model; return logical name.
+                w.model.entity(id).logical_name
+            }
+            .None => "?".clone()
+        }
+    }
+}
+
+fn tst_world() -> typed.tt.ImportWorld needs { std.sys.Host } fails { std.sys.IoError, typed.tt.PickleError, typed.tt.ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = typed.tt.load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = typed.tt.unpack_signature(res)?
+    let w = typed.tt.ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = typed.tt.import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    w
+}
+
+test "type syntax converts named, generic, array, tuple and function types" {
+    provide { std.sys.Host } {
+        let w = tst_world()?
+        let env = typed.tt.NameResolutionEnv.from_world(w)
+        let ctx = TcTypeContext.empty()
+
+        // Qualified System.String.
+        let syn_str = tst_long({
+            let p = Vec.with_capacity<str>(2u64)
+            p.push("System".clone()); p.push("String".clone()); p
+        })
+        match tc_syn_type(mut w, env.clone(), mut ctx, syn_str)? {
+            .Some(.App { tcref, nullness, .. }) => {
+                assert tst_tref_name(w, tcref) == "String"
+                assert nullness is .Ambivalent
+            }
+            _ => assert false
+        }
+
+        // Unqualified core int.
+        match tc_syn_type(mut w, env.clone(), mut ctx, tst_long(tst_vec1("int".clone())))? {
+            .Some(.App { tcref, .. }) => {
+                let nm = tst_tref_name(w, tcref)
+                assert nm == "int" || nm == "Int32"
+            }
+            _ => assert false
+        }
+
+        // Generic List<int> (arity checked).
+        let list_lid = {
+            let p = Vec.with_capacity<str>(4u64)
+            p.push("System".clone()); p.push("Collections".clone()); p.push("Generic".clone()); p.push("IList".clone()); p
+        }
+        let syn_list = syntax.SynType.App {
+            type_name: tst_long(list_lid)
+            less_range: Option.None
+            type_args: tst_vec1(tst_long(tst_vec1("int".clone())))
+            comma_ranges: Vec.new<util.Range>()
+            greater_range: Option.None
+            is_postfix: false
+            range: util.Range.zero()
+        }
+        match tc_syn_type(mut w, env.clone(), mut ctx, syn_list)? {
+            .Some(.App { tcref, tinst, .. }) => {
+                assert tst_tref_name(w, tcref) == "IList`1"
+                assert tinst.len() == 1u64
+            }
+            _ => assert false
+        }
+
+        // Arity mismatch yields None.
+        let syn_bad_arity = syntax.SynType.App {
+            type_name: tst_long(list_lid)
+            less_range: Option.None
+            type_args: Vec.new<syntax.SynType>()
+            comma_ranges: Vec.new<util.Range>()
+            greater_range: Option.None
+            is_postfix: false
+            range: util.Range.zero()
+        }
+        assert tc_syn_type(mut w, env.clone(), mut ctx, syn_bad_arity)?.is_none()
+
+        // Function type int -> string.
+        let syn_fun = syntax.SynType.Fun {
+            arg_type: tst_long(tst_vec1("int".clone()))
+            return_type: tst_long(tst_vec1("string".clone()))
+            range: util.Range.zero()
+            trivia: syntax.SynTypeFunTrivia { arrow_range: util.Range.zero() }
+        }
+        match tc_syn_type(mut w, env.clone(), mut ctx, syn_fun)? {
+            .Some(.Fun { domain, range, .. }) => {
+                match domain.get().clone() {
+                    .App { tcref, .. } => {
+                        let nm = tst_tref_name(w, tcref)
+                        assert nm == "int" || nm == "Int32"
+                    }
+                    _ => assert false
+                }
+                match range.get().clone() {
+                    .App { tcref, .. } => assert tst_tref_name(w, tcref) == "string" || tst_tref_name(w, tcref) == "String"
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+
+        // Tuple int * string (reference tuple).
+        let segs = Vec.with_capacity<syntax.SynTupleTypeSegment>(3u64)
+        segs.push(syntax.SynTupleTypeSegment.Type { type_name: tst_long(tst_vec1("int".clone())) })
+        segs.push(syntax.SynTupleTypeSegment.Star { range: util.Range.zero() })
+        segs.push(syntax.SynTupleTypeSegment.Type { type_name: tst_long(tst_vec1("string".clone())) })
+        let syn_tup = syntax.SynType.Tuple { is_struct: false, path: segs, range: util.Range.zero() }
+        match tc_syn_type(mut w, env.clone(), mut ctx, syn_tup)? {
+            .Some(.Tuple { is_struct, tys }) => {
+                assert !is_struct
+                assert tys.len() == 2u64
+            }
+            _ => assert false
+        }
+        // Struct tuple with same segments.
+        let segs2 = Vec.with_capacity<syntax.SynTupleTypeSegment>(3u64)
+        segs2.push(syntax.SynTupleTypeSegment.Type { type_name: tst_long(tst_vec1("int".clone())) })
+        segs2.push(syntax.SynTupleTypeSegment.Star { range: util.Range.zero() })
+        segs2.push(syntax.SynTupleTypeSegment.Type { type_name: tst_long(tst_vec1("string".clone())) })
+        let syn_stup = syntax.SynType.Tuple { is_struct: true, path: segs2, range: util.Range.zero() }
+        match tc_syn_type(mut w, env.clone(), mut ctx, syn_stup)? {
+            .Some(.Tuple { is_struct, tys }) => assert is_struct && tys.len() == 2u64,
+            _ => assert false
+        }
+
+        // Arrays rank 1 and 2.
+        let syn_arr = syntax.SynType.Array { rank: 1i32, element_type: tst_long(tst_vec1("int".clone())), range: util.Range.zero() }
+        match tc_syn_type(mut w, env.clone(), mut ctx, syn_arr)? {
+            .Some(.App { tcref, tinst, .. }) => {
+                assert tst_tref_name(w, tcref) == "[]`1"
+                assert tinst.len() == 1u64
+            }
+            _ => assert false
+        }
+        let syn_arr2 = syntax.SynType.Array { rank: 2i32, element_type: tst_long(tst_vec1("int".clone())), range: util.Range.zero() }
+        match tc_syn_type(mut w, env.clone(), mut ctx, syn_arr2)? {
+            .Some(.App { tcref, .. }) => assert tst_tref_name(w, tcref) == "[,]`1",
+            _ => assert false
+        }
+
+        // Paren / hash / with-global-constraints are transparent.
+        let syn_paren = syntax.SynType.Paren { inner_type: tst_long(tst_vec1("int".clone())), range: util.Range.zero() }
+        assert tc_syn_type(mut w, env.clone(), mut ctx, syn_paren)?.is_some()
+        let syn_hash = syntax.SynType.HashConstraint { inner_type: tst_long(tst_vec1("int".clone())), range: util.Range.zero() }
+        assert tc_syn_type(mut w, env.clone(), mut ctx, syn_hash)?.is_some()
+        let syn_gc = syntax.SynType.WithGlobalConstraints {
+            type_name: tst_long(tst_vec1("int".clone()))
+            constraints: Vec.new<syntax.SynTypeConstraint>()
+            range: util.Range.zero()
+        }
+        assert tc_syn_type(mut w, env.clone(), mut ctx, syn_gc)?.is_some()
+
+        // WithNull applies nullness.
+        let syn_wn = syntax.SynType.WithNull {
+            inner_type: tst_long(tst_vec1("string".clone()))
+            ambivalent: false
+            range: util.Range.zero()
+            trivia: syntax.SynTypeWithNullTrivia { bar_range: util.Range.zero() }
+        }
+        match tc_syn_type(mut w, env.clone(), mut ctx, syn_wn)? {
+            .Some(.App { nullness, .. }) => assert nullness is .WithNull,
+            _ => assert false
+        }
+
+        // Unknown/unsupported forms return None.
+        assert tc_syn_type(mut w, env.clone(), mut ctx, syntax.SynType.StaticConstantNull { range: util.Range.zero() })?.is_none()
+    }
+}
+
+test "type syntax allocates and reuses typars and anon-record types" {
+    provide { std.sys.Host } {
+        let w = tst_world()?
+        let env = typed.tt.NameResolutionEnv.from_world(w)
+        let ctx = TcTypeContext.empty()
+
+        let tp = syntax.SynTypar.SynTypar {
+            ident: tst_ident("'a".clone())
+            static_req: .None
+            is_comp_gen: false
+        }
+        let syn_var = syntax.SynType.Var { typar: tp, range: util.Range.zero() }
+        let r1 = tc_syn_type(mut w, env.clone(), mut ctx, syn_var.clone())?
+        let id1 = match r1 {
+            .Some(.Var { typar, .. }) => typar
+            _ => 0u32
+        }
+        // Find the allocated typar in the context and confirm reuse.
+        let found1 = ctx.try_find("'a".clone())
+        match found1 {
+            .Some(id) => {
+                assert id == id1
+                let tp_data = w.model.typar(id)
+                assert tp_data.id.text == "'a"
+            }
+            .None => assert false
+        }
+        let r2 = tc_syn_type(mut w, env.clone(), mut ctx, syn_var)?
+        match r2 {
+            .Some(.Var { typar, .. }) => match ctx.try_find("'a".clone()) {
+                .Some(id) => assert typar == id,
+                .None => assert false
+            }
+            _ => assert false
+        }
+
+        // Anon `_` creates a fresh typar entry.
+        let before = w.model.typars.len()
+        match tc_syn_type(mut w, env.clone(), mut ctx, syntax.SynType.Anon { range: util.Range.zero() })? {
+            .Some(.Var { .. }) => assert w.model.typars.len() == before + 1u64,
+            _ => assert false
+        }
+
+        // Anonymous record creates an AnonInfo entry with field names/types.
+        let fields = Vec.with_capacity<(syntax.Ident, syntax.SynType)>(2u64)
+        fields.push((tst_ident("B".clone()), tst_long(tst_vec1("string".clone()))))
+        fields.push((tst_ident("A".clone()), tst_long(tst_vec1("int".clone()))))
+        let syn_anon = syntax.SynType.AnonRecd { is_struct: true, fields, range: util.Range.zero() }
+        let anon_before = w.model.anon_infos.len()
+        match tc_syn_type(mut w, env.clone(), mut ctx, syn_anon)? {
+            .Some(.Anon { anon_info, tys }) => {
+                assert anon_info.to_u64() == anon_before
+                assert tys.len() == 2u64
+                let info = w.model.anon(anon_info)
+                assert info.is_struct
+                assert info.names.len() == 2u64
+                assert info.names[0u64].text == "B"
+                assert info.names[1u64].text == "A"
+            }
+            _ => assert false
+        }
+    }
+}

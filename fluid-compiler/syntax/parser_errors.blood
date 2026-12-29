@@ -1,0 +1,395 @@
+/// Formatting of parser syntax-error diagnostics (port of the `SyntaxError`
+/// branch of `Driver/CompilerDiagnostics.fs` and the parser token display text).
+namespace syntax
+
+const TAG_ERROR_TERMINAL: u32 = 208u32
+const TAG_OBLOCKSEP_CONST: u32 = 22u32
+const TAG_EOF_TOKEN: u32 = 11u32
+
+/// Reference `tokenIdToText` mapped through `tokenTagToTokenId`.
+pub fn token_tag_text(tag: u32) -> str {
+    match tag {
+        0u32 => "directive".clone(),
+        1u32 => "directive".clone(),
+        2u32 => "directive".clone(),
+        3u32 => "directive".clone(),
+        5u32 => "comment".clone(),
+        6u32 => "whitespace".clone(),
+        7u32 => "directive".clone(),
+        8u32 => "inactive code".clone(),
+        9u32 => "line comment".clone(),
+        10u32 => "string text".clone(),
+        11u32 => "end of input".clone(),
+        12u32 => "lex failure".clone(),
+        13u32 => "internal dummy token".clone(),
+        14u32 => "keyword 'fixed'".clone(),
+        15u32 => "keyword 'interface'".clone(),
+        16u32 => "incomplete structured construct at or before this point".clone(),
+        17u32 => "incomplete structured construct at or before this point".clone(),
+        18u32 => "incomplete structured construct at or before this point".clone(),
+        19u32 => "incomplete structured construct at or before this point".clone(),
+        20u32 => "incomplete structured construct at or before this point".clone(),
+        21u32 => "incomplete structured construct at or before this point".clone(),
+        22u32 => "incomplete structured construct at or before this point".clone(),
+        23u32 => "start of structured construct".clone(),
+        24u32 => "end of input".clone(),
+        25u32 => "keyword 'fun'".clone(),
+        26u32 => "keyword 'function'".clone(),
+        27u32 => "keyword 'with'".clone(),
+        28u32 => "keyword 'else'".clone(),
+        29u32 => "keyword 'then'".clone(),
+        30u32 => "keyword 'do!'".clone(),
+        31u32 => "keyword 'do'".clone(),
+        32u32 => "keyword 'and!'".clone(),
+        33u32 => "binder keyword".clone(),
+        34u32 => "keyword 'let' or 'use'".clone(),
+        35u32 => "type application ".clone(),
+        36u32 => "symbol '('".clone(),
+        37u32 => "symbol'['".clone(),
+        38u32 => "keyword 'type'".clone(),
+        39u32 => "keyword 'type'".clone(),
+        40u32 => "keyword 'module'".clone(),
+        41u32 => "keyword 'module'".clone(),
+        42u32 => "symbol '|' (directly before 'null')".clone(),
+        43u32 => "keyword 'extern'".clone(),
+        44u32 => "keyword 'void'".clone(),
+        45u32 => "keyword 'public'".clone(),
+        46u32 => "keyword 'private'".clone(),
+        47u32 => "keyword 'internal'".clone(),
+        48u32 => "keyword 'global'".clone(),
+        49u32 => "keyword 'static'".clone(),
+        50u32 => "keyword 'member'".clone(),
+        51u32 => "keyword 'class'".clone(),
+        52u32 => "keyword 'abstract'".clone(),
+        53u32 => "keyword 'override'".clone(),
+        54u32 => "keyword 'default'".clone(),
+        55u32 => "keyword 'constructor'".clone(),
+        56u32 => "keyword 'inherit'".clone(),
+        57u32 => "symbol '>]'".clone(),
+        58u32 => "keyword 'struct'".clone(),
+        59u32 => "keyword 'sig'".clone(),
+        60u32 => "symbol '|'".clone(),
+        61u32 => "symbol ']'".clone(),
+        62u32 => "symbol '}'".clone(),
+        63u32 => "symbol '}'".clone(),
+        64u32 => "symbol '-'".clone(),
+        65u32 => "symbol '$$'".clone(),
+        66u32 => "symbol '|]'".clone(),
+        67u32 => "symbol '|}'".clone(),
+        68u32 => "symbol '_'".clone(),
+        69u32 => "symbol ';;'".clone(),
+        70u32 => "symbol '<-'".clone(),
+        71u32 => "symbol '='".clone(),
+        72u32 => "symbol '['".clone(),
+        73u32 => "symbol '[|'".clone(),
+        74u32 => "symbol '{|'".clone(),
+        75u32 => "symbol '[<'".clone(),
+        76u32 => "symbol '?'".clone(),
+        77u32 => "symbol '??'".clone(),
+        78u32 => "symbol '.'".clone(),
+        79u32 => "symbol ':'".clone(),
+        80u32 => "symbol '::'".clone(),
+        81u32 => "symbol ':>'".clone(),
+        82u32 => "symbol ':?>'".clone(),
+        83u32 => "symbol ':?'".clone(),
+        84u32 => "symbol ':='".clone(),
+        85u32 => "symbol ';'".clone(),
+        86u32 => "keyword 'when'".clone(),
+        87u32 => "keyword 'while'".clone(),
+        88u32 => "keyword 'while!'".clone(),
+        89u32 => "keyword 'with'".clone(),
+        90u32 => "symbol #".clone(),
+        91u32 => "symbol '&'".clone(),
+        92u32 => "symbol '&&'".clone(),
+        93u32 => "quote symbol".clone(),
+        94u32 => "symbol '('".clone(),
+        95u32 => "symbol ')'".clone(),
+        96u32 => "symbol ')'".clone(),
+        97u32 => "symbol ')'".clone(),
+        98u32 => "symbol '*'".clone(),
+        99u32 => "symbol ','".clone(),
+        100u32 => "symbol '->'".clone(),
+        101u32 => "symbol '>|]'".clone(),
+        102u32 => "symbol '>|}'".clone(),
+        103u32 => "symbol '(*)'".clone(),
+        104u32 => "keyword 'open'".clone(),
+        105u32 => "keyword 'or'".clone(),
+        106u32 => "keyword 'rec'".clone(),
+        107u32 => "keyword 'then'".clone(),
+        108u32 => "keyword 'to'".clone(),
+        109u32 => "keyword 'true'".clone(),
+        110u32 => "keyword 'try'".clone(),
+        111u32 => "keyword 'type'".clone(),
+        112u32 => "keyword 'val'".clone(),
+        113u32 => "keyword 'inline'".clone(),
+        114u32 => "keyword 'interface'".clone(),
+        115u32 => "keyword 'instance'".clone(),
+        116u32 => "keyword 'const'".clone(),
+        117u32 => "keyword 'lazy'".clone(),
+        118u32 => "keyword 'lazy'".clone(),
+        119u32 => "keyword 'match'".clone(),
+        120u32 => "keyword 'match!'".clone(),
+        121u32 => "keyword 'mutable'".clone(),
+        122u32 => "keyword 'new'".clone(),
+        123u32 => "keyword 'of'".clone(),
+        124u32 => "keyword 'exception'".clone(),
+        125u32 => "keyword 'false'".clone(),
+        126u32 => "keyword 'for'".clone(),
+        127u32 => "keyword 'fun'".clone(),
+        128u32 => "keyword 'function'".clone(),
+        129u32 => "keyword 'if'".clone(),
+        130u32 => "keyword 'in'".clone(),
+        131u32 => "keyword 'in'".clone(),
+        132u32 => "keyword 'finally'".clone(),
+        133u32 => "keyword 'do!'".clone(),
+        134u32 => "keyword 'and'".clone(),
+        135u32 => "keyword 'as'".clone(),
+        136u32 => "keyword 'assert'".clone(),
+        137u32 => "keyword 'assert'".clone(),
+        138u32 => "keyword 'asr'".clone(),
+        139u32 => "keyword 'begin'".clone(),
+        140u32 => "keyword 'do'".clone(),
+        141u32 => "keyword 'done'".clone(),
+        142u32 => "keyword 'downto'".clone(),
+        143u32 => "keyword 'else'".clone(),
+        144u32 => "keyword 'elif'".clone(),
+        145u32 => "keyword 'end'".clone(),
+        146u32 => "symbol '...'".clone(),
+        147u32 => "symbol '..'".clone(),
+        148u32 => "symbol '..^'".clone(),
+        149u32 => "symbol '||'".clone(),
+        150u32 => "keyword 'upcast'".clone(),
+        151u32 => "keyword 'downcast'".clone(),
+        152u32 => "keyword 'null'".clone(),
+        153u32 => "reserved keyword".clone(),
+        154u32 => "keyword 'module'".clone(),
+        155u32 => "keyword 'namespace'".clone(),
+        156u32 => "keyword 'delegate'".clone(),
+        157u32 => "keyword 'constraint'".clone(),
+        158u32 => "keyword 'base'".clone(),
+        159u32 => "start of quotation".clone(),
+        160u32 => "end of quotation".clone(),
+        161u32 => "end of quotation".clone(),
+        162u32 => "symbol '@>|}' or '@@>|}'".clone(),
+        163u32 => "symbol '{0}".clone(),
+        164u32 => "binder keyword".clone(),
+        165u32 => "symbol '<'".clone(),
+        166u32 => "symbol '>'".clone(),
+        167u32 => "keyword 'let' or 'use'".clone(),
+        168u32 => "yield".clone(),
+        169u32 => "yield!".clone(),
+        170u32 => "keyword 'and!'".clone(),
+        171u32 => "integer literal".clone(),
+        172u32 => "decimal literal".clone(),
+        173u32 => "character literal".clone(),
+        174u32 => "floating point literal".clone(),
+        175u32 => "floating point literal".clone(),
+        176u32 => "integer literal".clone(),
+        177u32 => "integer literal".clone(),
+        178u32 => "integer literal".clone(),
+        179u32 => "integer literal".clone(),
+        180u32 => "integer literal".clone(),
+        181u32 => "integer literal".clone(),
+        182u32 => "integer literal".clone(),
+        183u32 => "integer literal".clone(),
+        184u32 => "integer..".clone(),
+        185u32 => "integer literal".clone(),
+        186u32 => "integer literal".clone(),
+        187u32 => "operator name".clone(),
+        188u32 => "prefix operator".clone(),
+        189u32 => "infix operator".clone(),
+        190u32 => "infix operator".clone(),
+        191u32 => "infix operator".clone(),
+        192u32 => "prefix operator".clone(),
+        193u32 => "infix operator".clone(),
+        194u32 => "infix operator".clone(),
+        195u32 => "infix operator".clone(),
+        196u32 => "infix operator".clone(),
+        198u32 => "identifier".clone(),
+        199u32 => "compiler generated literal".clone(),
+        200u32 => "symbol '{'".clone(),
+        201u32 => "symbol '}'".clone(),
+        202u32 => "interpolated string (final part)".clone(),
+        203u32 => "interpolated string (part)".clone(),
+        204u32 => "interpolated string (first part)".clone(),
+        205u32 => "interpolated string".clone(),
+        206u32 => "string literal".clone(),
+        207u32 => "byte array literal".clone(),
+        _ => {
+            let s = "unknown token tag ".clone()
+            s.push_u64(tag.to_u64())
+            s
+        }
+    }
+}
+
+pub fn is_end_of_structured_construct_tag(tag: u32) -> bool {
+    tag == 16u32 || tag == 17u32 || tag == 18u32 || tag == 19u32
+        || tag == 20u32 || tag == 21u32 || tag == 22u32
+}
+
+fn canonical_nonterminal(name: str) -> str {
+    match name {
+        "typ" | "tupleType" => "typ".clone(),
+        "argExpr" | "minusExpr" | "parenExpr" | "atomicExpr" | "appExpr" | "tupleExpr"
+        | "declExpr" | "braceExpr" | "braceBarExpr" | "typedSequentialExprBlock"
+        | "interactiveExpr" => "declExpr".clone(),
+        "constrPattern" | "parenPattern" | "atomicPattern" => "atomicPattern".clone(),
+        "ifExprThen" | "ifExprElifs" | "ifExprCases" => "ifExprThen".clone(),
+        "signatureFile" | "moduleSpfn" | "moduleSpfns" => "signatureFile".clone(),
+        "implementationFile" | "fileNamespaceImpl" | "fileNamespaceImpls" => "implementationFile".clone(),
+        "fileModuleImpl" | "moduleDefn" | "interactiveDefns" | "moduleDefns"
+        | "moduleDefnsOrExpr" => "moduleDefn".clone(),
+        "interactiveItemsTerminator" | "interaction" | "_startinteraction" => "interaction".clone(),
+        _ => name.clone(),
+    }
+}
+
+fn suffix_for_nonterminal(name: str) -> str {
+    match name {
+        "interaction" => " in interaction".clone(),
+        "hashDirective" => " in directive".clone(),
+        "fieldDecl" => " in field declaration".clone(),
+        "unionCaseRepr" => " in discriminated union case declaration".clone(),
+        "localBinding" => " in binding".clone(),
+        "hardwhiteLetBindings" => " in binding".clone(),
+        "classDefnMember" => " in member definition".clone(),
+        "defnBindings" => " in definitions".clone(),
+        "classMemberSpfn" => " in member signature".clone(),
+        "classMemberSpfnGetSetElements" => " in property definition".clone(),
+        "autoPropsDefnDecl" => " in auto property definition".clone(),
+        "valSpfn" => " in value signature".clone(),
+        "tyconSpfn" => " in type signature".clone(),
+        "anonLambdaExpr" => " in lambda expression".clone(),
+        "attrUnionCaseDecl" => " in union case".clone(),
+        "cPrototype" => " in extern declaration".clone(),
+        "objExpr" | "objectImplementationMembers" => " in object expression".clone(),
+        "ifExprThen" | "ifExprElifs" | "ifExprCases" => " in if/then/else expression".clone(),
+        "openDecl" => " in open declaration".clone(),
+        "fileModuleSpec" => " in module or namespace signature".clone(),
+        "patternClauses" => " in pattern matching".clone(),
+        "beginEndExpr" => " in begin/end expression".clone(),
+        "recdExpr" => " in record expression".clone(),
+        "tyconDefn" => " in type definition".clone(),
+        "exconCore" => " in exception definition".clone(),
+        "typeNameInfo" => " in type name".clone(),
+        "attributeList" => " in attribute list".clone(),
+        "quoteExpr" => " in quotation literal".clone(),
+        "typeConstraint" => " in type constraint".clone(),
+        "implementationFile" => " in implementation file".clone(),
+        "moduleDefn" => " in definition".clone(),
+        "signatureFile" => " in signature file".clone(),
+        "atomicPattern" => " in pattern".clone(),
+        "declExpr" => " in expression".clone(),
+        "typ" => " in type".clone(),
+        "typeArgsActual" => " in type arguments".clone(),
+        _ => "".clone(),
+    }
+}
+
+fn vec_has_str(xs: Vec<str>, s: str) -> bool {
+    for x in xs {
+        if x == s { return true }
+    }
+    false
+}
+
+fn context_suffix(mut env: ParseEnv, ctxt: ParseErrorContext) -> str {
+    let meta = syntax.pars_tables.production_meta()
+    for group in ctxt.reducible_productions {
+        let names = Vec.new<str>()
+        for p in group {
+            let idx = p.to_u64()
+            if idx < meta.len() {
+                let c = canonical_nonterminal(meta[idx].lhs.clone())
+                if !vec_has_str(names, c.clone()) {
+                    names.push(c)
+                }
+            }
+        }
+        if names.len() == 1u64 {
+            let sfx = suffix_for_nonterminal(names[0u64].clone())
+            if sfx.len() > 0u64 {
+                return sfx
+            }
+        }
+    }
+    "".clone()
+}
+
+/// `fix` in CompilerDiagnostics: strip classification words for the expected-token list.
+fn fix_token_name(s: str) -> str {
+    let a = s.replace("keyword ", "")
+    let b = a.replace("symbol ", "")
+    b.replace(" (due to indentation-aware syntax)", "")
+}
+
+fn append_expected_tokens(mut out: str, ctxt: ParseErrorContext) {
+    let names = Vec.new<str>()
+    for tag in ctxt.shift_tokens {
+        if tag == TAG_ERROR_TERMINAL || tag == TAG_OBLOCKSEP_CONST || tag == TAG_EOF_TOKEN {
+            continue
+        }
+        let t = token_tag_text(tag)
+        if !vec_has_str(names, t.clone()) {
+            names.push(t)
+        }
+    }
+    names.sort()
+    let sorted = names
+    if sorted.len() == 1u64 {
+        out.push(". Expected ")
+        out.push(fix_token_name(sorted[0u64].clone()))
+        out.push(" or other token.")
+    } else if sorted.len() == 2u64 {
+        out.push(". Expected ")
+        out.push(fix_token_name(sorted[0u64].clone()))
+        out.push(", ")
+        out.push(fix_token_name(sorted[1u64].clone()))
+        out.push(" or other token.")
+    } else if sorted.len() == 3u64 {
+        out.push(". Expected ")
+        out.push(fix_token_name(sorted[0u64].clone()))
+        out.push(", ")
+        out.push(fix_token_name(sorted[1u64].clone()))
+        out.push(", ")
+        out.push(fix_token_name(sorted[2u64].clone()))
+        out.push(" or other token.")
+    }
+}
+
+/// Port of the `SyntaxError` message rendering in `CompilerDiagnostics.fs`.
+pub fn format_syntax_error(mut env: ParseEnv, ctxt: ParseErrorContext) -> str {
+    let out = match ctxt.current_token {
+        .None => "Unexpected end of input".clone(),
+        .Some(tag) => {
+            if is_end_of_structured_construct_tag(tag) {
+                "Incomplete structured construct at or before this point".clone()
+            } else if tag == syntax.pars_tables.TAG_LEX_FAILURE {
+                match ctxt.current_token_message {
+                    .Some(msg) => msg.clone(),
+                    .None => "Unexpected lex failure".clone(),
+                }
+            } else {
+                let m = "Unexpected ".clone()
+                m.push(token_tag_text(tag))
+                m
+            }
+        }
+    }
+    out.push(context_suffix(mut env, ctxt))
+    append_expected_tokens(mut out, ctxt)
+    out
+}
+
+/// Report diagnostic FS0010 for a parse error (`parse_error_rich` in generated pars.fs).
+pub fn report_syntax_error(mut env: ParseEnv, move ctxt: ParseErrorContext) {
+    let msg = format_syntax_error(mut env, ctxt)
+    env.diagnostics.push(ParseDiag {
+        number: 10u32
+        severity: util.DiagnosticSeverity.Error
+        message: msg
+        range: ctxt.range
+    })
+    env.syntax_error = .Some(ctxt)
+}

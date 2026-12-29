@@ -1,0 +1,931 @@
+namespace syntax
+
+// ---------------------------------------------------------------------------
+// Local helpers for g10 (productions 641..681)
+// ---------------------------------------------------------------------------
+
+priv fn g10_pop(mut xs: Vec<ParseValue>) -> ParseValue {
+    match xs.try_pop() {
+        .Some(x) => x
+        .None => { assert false }
+    }
+}
+
+priv fn g10_rev_tuple(mut ctx: ReduceCtx, i: u64) -> Vec<ParseValue> {
+    let xs = ctx.arg_tuple(i)
+    std.Vec.reverse(mut xs)
+    xs
+}
+
+priv fn g10_as_debug_point_in_or_to(move v: ParseValue) -> DebugPointAtInOrTo {
+    match move v {
+        ParseValue.Range(r) => DebugPointAtInOrTo.Yes { range: r }
+        ParseValue.OptSome(b) => g10_as_debug_point_in_or_to(b.take())
+        ParseValue.Unit => DebugPointAtInOrTo.No
+        ParseValue.Tuple(b) => {
+            let xs = plist_to_vec(b.take())
+            let found = false
+            let found_range = range0()
+            for x in move xs {
+                match move x {
+                    ParseValue.Range(r) => {
+                        found = true
+                        found_range = r
+                    }
+                    ParseValue.Bool(_) => ()
+                    ParseValue.Unit => ()
+                    _ => { assert false }
+                }
+            }
+            if found {
+                DebugPointAtInOrTo.Yes { range: found_range }
+            } else {
+                DebugPointAtInOrTo.No
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+priv fn g10_unpack_for_loop_binder(mut ctx: ReduceCtx, i: u64) -> (SynPat, SynExpr, bool, DebugPointAtInOrTo) {
+    let parts = g10_rev_tuple(mut ctx, i)
+    let p0 = g10_pop(mut parts)
+    let p1 = g10_pop(mut parts)
+    let p2 = g10_pop(mut parts)
+    let p3 = g10_pop(mut parts)
+    (as_pat(p0), as_expr(p1), as_bool(p2), g10_as_debug_point_in_or_to(p3))
+}
+
+priv fn g10_unpack_for_loop_range(
+    mut ctx: ReduceCtx,
+    i: u64,
+) -> (Ident, Option<util.Range>, SynExpr, bool, SynExpr, DebugPointAtInOrTo) {
+    let parts = g10_rev_tuple(mut ctx, i)
+    let p0 = g10_pop(mut parts)
+    let p1 = g10_pop(mut parts)
+    let p2 = g10_pop(mut parts)
+    let p3 = g10_pop(mut parts)
+    let p4 = g10_pop(mut parts)
+    let p5 = g10_pop(mut parts)
+    (
+        as_ident(p0),
+        as_opt_range(p1),
+        as_expr(p2),
+        as_bool(p3),
+        as_expr(p4),
+        g10_as_debug_point_in_or_to(p5),
+    )
+}
+
+priv fn g10_unpack_with_clauses(mut ctx: ReduceCtx, i: u64) -> (util.Range, Vec<SynMatchClause>, util.Range) {
+    let parts = g10_rev_tuple(mut ctx, i)
+    let n = parts.len()
+    if n == 2u64 {
+        let p0 = g10_pop(mut parts)
+        let p1 = g10_pop(mut parts)
+        let inner = as_tuple_vec(p1)
+        std.Vec.reverse(mut inner)
+        let q0 = g10_pop(mut inner)
+        let q1 = g10_pop(mut inner)
+        (as_range(p0), as_match_clause_list(q0), as_range(q1))
+    } else {
+        let p0 = g10_pop(mut parts)
+        let p1 = g10_pop(mut parts)
+        let p2 = g10_pop(mut parts)
+        (as_range(p0), as_match_clause_list(p1), as_range(p2))
+    }
+}
+
+priv fn g10_unpack_opt_return_info(mut ctx: ReduceCtx, i: u64) -> Option<(Option<util.Range>, SynReturnInfo)> {
+    match ctx.arg_opt_any(i) {
+        POpt.None => .None,
+        POpt.Some(v) => {
+            let parts = as_tuple_vec(v)
+            std.Vec.reverse(mut parts)
+            let p0 = g10_pop(mut parts)
+            let p1 = g10_pop(mut parts)
+            .Some((as_opt_range(p0), as_return_info(p1)))
+        }
+    }
+}
+
+pub fn reduce_g10(prod: u32, mut ctx: ReduceCtx, mut env: ParseEnv) -> ParseValue fails { ParseAbort } {
+    match prod {
+        641u32 => {
+            // declExpr: MATCH typedSequentialExpr recover
+            let ok = ctx.arg_bool(3)
+            if !ok {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(1),
+                    util.fscomp.pars_unexpected_end_of_file_match(),
+                )
+            }
+            let expr = ctx.arg_expr(2)
+            pv_expr(expr_from_parse_error(expr))
+        }
+        642u32 => {
+            // declExpr: MATCH_BANG typedSequentialExpr withClauses
+            let m_match = ctx.rhs_range(1)
+            let (m_with, clauses, m_last) = g10_unpack_with_clauses(mut ctx, 3)
+            let expr = ctx.arg_expr(2)
+            let sp_bind = DebugPointAtBinding.Yes { range: util.union_ranges(m_match, m_with) }
+            let trivia = SynExprMatchBangTrivia {
+                match_bang_keyword: m_match
+                with_keyword: m_with
+            }
+            pv_expr(SynExpr.MatchBang {
+                match_debug_point: sp_bind
+                expr
+                clauses
+                range: util.union_ranges(m_match, m_last)
+                trivia
+            })
+        }
+        643u32 => {
+            // declExpr: MATCH_BANG typedSequentialExpr recover
+            let ok = ctx.arg_bool(3)
+            if !ok {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(1),
+                    util.fscomp.pars_unexpected_end_of_file_match(),
+                )
+            }
+            let expr = ctx.arg_expr(2)
+            pv_expr(expr_from_parse_error(expr))
+        }
+        644u32 => {
+            // declExpr: TRY typedSequentialExprBlockR withClauses
+            let m_try = ctx.rhs_range(1)
+            let block_fn = ctx.arg_fn(2)
+            let expr = apply_expr_from_range(block_fn, m_try)
+            let (m_with, clauses, m_last) = g10_unpack_with_clauses(mut ctx, 3)
+            let sp_try = DebugPointAtTry.Yes { range: m_try }
+            let sp_with = DebugPointAtWith.Yes { range: m_with }
+            let m_try_to_with = util.union_ranges(m_try, m_with)
+            let m_with_to_last = util.union_ranges(m_with, m_last)
+            let m_try_to_last = util.union_ranges(m_try, m_last)
+            let trivia = SynExprTryWithTrivia {
+                try_keyword: m_try
+                try_to_with_range: m_try_to_with
+                with_keyword: m_with
+                with_to_end_range: m_with_to_last
+            }
+            pv_expr(SynExpr.TryWith {
+                try_expr: expr
+                with_cases: clauses
+                range: m_try_to_last
+                try_debug_point: sp_try
+                with_debug_point: sp_with
+                trivia
+            })
+        }
+        645u32 => {
+            // declExpr: TRY typedSequentialExprBlockR recover
+            let m_try = ctx.rhs_range(1)
+            let ok = ctx.arg_bool(3)
+            if !ok {
+                report_parse_error_at(
+                    mut env,
+                    m_try,
+                    util.fscomp.pars_unexpected_end_of_file_try(),
+                )
+            }
+            let block_fn = ctx.arg_fn(2)
+            let expr = apply_expr_from_range(block_fn, m_try)
+            let m_expr = SynExpr.range(expr)
+            let m_end = util.Range.end_range(m_expr)
+            let m_whole = util.union_ranges(m_try, m_end)
+            let sp_try = DebugPointAtTry.Yes { range: m_try }
+            let sp_with = DebugPointAtWith.Yes { range: m_end }
+            let trivia = SynExprTryWithTrivia {
+                try_keyword: m_try
+                try_to_with_range: m_whole
+                with_keyword: m_end
+                with_to_end_range: m_whole
+            }
+            pv_expr(SynExpr.TryWith {
+                try_expr: expr
+                with_cases: Vec.new<SynMatchClause>()
+                range: m_whole
+                try_debug_point: sp_try
+                with_debug_point: sp_with
+                trivia
+            })
+        }
+        646u32 => {
+            // declExpr: TRY ORIGHT_BLOCK_END
+            let m_try = ctx.rhs_range(1)
+            let m_expr = util.Range.end_range(m_try)
+            let expr = arb_expr("try1", m_expr)
+            let sp_try = DebugPointAtTry.Yes { range: m_try }
+            let m_with = m_expr
+            let m_last = m_expr
+            report_parse_error_at(
+                mut env,
+                ctx.rhs_range(2),
+                util.fscomp.pars_expecting_expression(),
+            )
+            let sp_with = DebugPointAtWith.Yes { range: m_with }
+            let m_try_to_with = util.union_ranges(m_try, m_with)
+            let m_with_to_last = util.union_ranges(m_with, m_last)
+            let m_try_to_last = util.union_ranges(m_try, m_last)
+            let trivia = SynExprTryWithTrivia {
+                try_keyword: m_try
+                try_to_with_range: m_try_to_with
+                with_keyword: m_with
+                with_to_end_range: m_with_to_last
+            }
+            pv_expr(SynExpr.TryWith {
+                try_expr: expr
+                with_cases: Vec.new<SynMatchClause>()
+                range: m_try_to_last
+                try_debug_point: sp_try
+                with_debug_point: sp_with
+                trivia
+            })
+        }
+        647u32 => {
+            // declExpr: TRY ORIGHT_BLOCK_END withClauses
+            let m_try = ctx.rhs_range(1)
+            let m_expr = util.Range.end_range(m_try)
+            let expr = arb_expr("try2", m_expr)
+            let sp_try = DebugPointAtTry.Yes { range: m_try }
+            let (m_with, clauses, m_last) = g10_unpack_with_clauses(mut ctx, 3)
+            report_parse_error_at(
+                mut env,
+                ctx.rhs_range(2),
+                util.fscomp.pars_expecting_expression(),
+            )
+            let sp_with = DebugPointAtWith.Yes { range: m_with }
+            let m_try_to_with = util.union_ranges(m_try, m_with)
+            let m_with_to_last = util.union_ranges(m_with, m_last)
+            let m_try_to_last = util.union_ranges(m_try, m_last)
+            let trivia = SynExprTryWithTrivia {
+                try_keyword: m_try
+                try_to_with_range: m_try_to_with
+                with_keyword: m_with
+                with_to_end_range: m_with_to_last
+            }
+            pv_expr(SynExpr.TryWith {
+                try_expr: expr
+                with_cases: clauses
+                range: m_try_to_last
+                try_debug_point: sp_try
+                with_debug_point: sp_with
+                trivia
+            })
+        }
+        648u32 => {
+            // declExpr: TRY typedSequentialExprBlockR FINALLY typedSequentialExprBlock
+            let m_try = ctx.rhs_range(1)
+            let block_fn = ctx.arg_fn(2)
+            let try_expr = apply_expr_from_range(block_fn, m_try)
+            let sp_try = DebugPointAtTry.Yes { range: m_try }
+            let m_finally = ctx.rhs_range(3)
+            let finally_expr = ctx.arg_expr(4)
+            let sp_finally = DebugPointAtFinally.Yes { range: m_finally }
+            let m_try_to_last = util.union_ranges(m_try, SynExpr.range(finally_expr))
+            let trivia = SynExprTryFinallyTrivia {
+                try_keyword: m_try
+                finally_keyword: m_finally
+            }
+            pv_expr(SynExpr.TryFinally {
+                try_expr
+                finally_expr
+                range: m_try_to_last
+                try_debug_point: sp_try
+                finally_debug_point: sp_finally
+                trivia
+            })
+        }
+        649u32 => {
+            // declExpr: IF declExpr ifExprCases
+            let m_if = ctx.rhs_range(1)
+            let expr = ctx.arg_expr(2)
+            let block_fn = ctx.arg_fn(3)
+            pv_expr(apply_if_expr_cases(block_fn, expr, m_if, false))
+        }
+        650u32 => {
+            // declExpr: IF declExpr recover
+            let m_if = ctx.rhs_range(1)
+            report_error_r(mut env, m_if, util.fscomp.pars_incomplete_if())
+            let if_expr = ctx.arg_expr(2)
+            let if_range = SynExpr.range(if_expr)
+            let m_then = util.Range.end_range(if_range)
+            let m = util.union_ranges(m_if, m_then)
+            let sp_if_to_then = DebugPointAtBinding.Yes { range: m }
+            let trivia = SynExprIfThenElseTrivia {
+                if_keyword: m_if
+                is_elif: false
+                then_keyword: m_then
+                else_keyword: .None
+                if_to_then_range: m
+            }
+            pv_expr(SynExpr.IfThenElse {
+                if_expr
+                then_expr: arb_expr("if1", m_then)
+                else_expr: .None
+                sp_if_to_then
+                is_from_error_recovery: true
+                range: m
+                trivia
+            })
+        }
+        651u32 => {
+            // declExpr: IF declExpr
+            let m_if = ctx.rhs_range(1)
+            report_error_r(mut env, m_if, util.fscomp.pars_incomplete_if())
+            let if_expr = ctx.arg_expr(2)
+            let if_range = SynExpr.range(if_expr)
+            let m_then = util.Range.end_range(if_range)
+            let m = util.union_ranges(m_if, m_then)
+            let sp_if_to_then = DebugPointAtBinding.Yes { range: m }
+            let trivia = SynExprIfThenElseTrivia {
+                if_keyword: m_if
+                is_elif: false
+                then_keyword: m_then
+                else_keyword: .None
+                if_to_then_range: m
+            }
+            pv_expr(SynExpr.IfThenElse {
+                if_expr
+                then_expr: arb_expr("if4", m_then)
+                else_expr: .None
+                sp_if_to_then
+                is_from_error_recovery: true
+                range: m
+                trivia
+            })
+        }
+        652u32 => {
+            // declExpr: IF recover
+            let m = ctx.rhs_range(1)
+            report_error_r(mut env, m, util.fscomp.pars_incomplete_if())
+            let m_end = util.Range.end_range(m)
+            let sp_if_to_then = DebugPointAtBinding.Yes { range: m_end }
+            let trivia = SynExprIfThenElseTrivia {
+                if_keyword: m
+                is_elif: false
+                then_keyword: m
+                else_keyword: .None
+                if_to_then_range: m
+            }
+            pv_expr(SynExpr.IfThenElse {
+                if_expr: arb_expr("if2", m_end)
+                then_expr: arb_expr("if3", m_end)
+                else_expr: .None
+                sp_if_to_then
+                is_from_error_recovery: true
+                range: m
+                trivia
+            })
+        }
+        653u32 => {
+            // declExpr: LAZY declExpr
+            let m = ctx.rhs_range(1)
+            let expr = ctx.arg_expr(2)
+            let range = util.union_ranges(m, SynExpr.range(expr))
+            pv_expr(SynExpr.Lazy { expr, range })
+        }
+        654u32 => {
+            // declExpr: ASSERT declExpr
+            let m = ctx.rhs_range(1)
+            let expr = ctx.arg_expr(2)
+            let range = util.union_ranges(m, SynExpr.range(expr))
+            pv_expr(SynExpr.Assert { expr, range })
+        }
+        655u32 => {
+            // declExpr: ASSERT
+            let _: () = raise_parse_error_at(
+                mut env,
+                ctx.rhs_range(1),
+                util.fscomp.pars_assert_is_not_first_class_value(),
+            )?
+            pv_unit()
+        }
+        656u32 => {
+            // declExpr: OLAZY declExprBlock
+            let m = ctx.rhs_range(1)
+            let expr = ctx.arg_expr(2)
+            let range = util.union_ranges(m, SynExpr.range(expr))
+            pv_expr(SynExpr.Lazy { expr, range })
+        }
+        657u32 => {
+            // declExpr: OASSERT declExprBlock
+            let m = ctx.rhs_range(1)
+            let expr = ctx.arg_expr(2)
+            let range = util.union_ranges(m, SynExpr.range(expr))
+            pv_expr(SynExpr.Assert { expr, range })
+        }
+        658u32 => {
+            // declExpr: OASSERT
+            let _: () = raise_parse_error_at(
+                mut env,
+                ctx.rhs_range(1),
+                util.fscomp.pars_assert_is_not_first_class_value(),
+            )?
+            pv_unit()
+        }
+        659u32 => {
+            // declExpr: WHILE whileExprCore
+            let m_while = ctx.rhs_range(1)
+            let block_fn = ctx.arg_fn(2)
+            let (sp_while, guard, body, range) = apply_while_expr_core(mut env, block_fn, m_while)
+            pv_expr(SynExpr.While {
+                while_debug_point: sp_while
+                while_expr: guard
+                do_expr: body
+                range
+            })
+        }
+        660u32 => {
+            // declExpr: WHILE_BANG whileExprCore
+            let m_while = ctx.rhs_range(1)
+            let block_fn = ctx.arg_fn(2)
+            let (sp_while, guard, body, range) = apply_while_expr_core(mut env, block_fn, m_while)
+            pv_expr(SynExpr.WhileBang {
+                while_debug_point: sp_while
+                while_expr: guard
+                do_expr: body
+                range
+            })
+        }
+        661u32 => {
+            // declExpr: FOR forLoopBinder doToken typedSequentialExprBlock doneDeclEnd
+            let m_for = ctx.rhs_range(1)
+            let (pat, expr, _, sp_in) = g10_unpack_for_loop_binder(mut ctx, 2)
+            let sp_for = DebugPointAtFor.Yes { range: m_for }
+            let body = ctx.arg_expr(4)
+            let m_end = ctx.arg_range(5)
+            pv_expr(SynExpr.ForEach {
+                for_debug_point: sp_for
+                in_debug_point: sp_in
+                seq_expr_only: SeqExprOnly.SeqExprOnly(false)
+                is_from_source: true
+                pat
+                enum_expr: expr
+                body_expr: body
+                range: util.union_ranges(m_for, m_end)
+            })
+        }
+        662u32 => {
+            // declExpr: FOR forLoopBinder doToken typedSequentialExprBlock ends_coming_soon_or_recover
+            let m_for = ctx.rhs_range(1)
+            let ok = ctx.arg_bool(5)
+            if !ok {
+                report_parse_error_at(
+                    mut env,
+                    m_for,
+                    util.fscomp.pars_unexpected_end_of_file_for(),
+                )
+            }
+            let sp_for = DebugPointAtFor.Yes { range: m_for }
+            let (pat, expr, _, sp_in) = g10_unpack_for_loop_binder(mut ctx, 2)
+            let body = ctx.arg_expr(4)
+            let body_range = SynExpr.range(body)
+            pv_expr(SynExpr.ForEach {
+                for_debug_point: sp_for
+                in_debug_point: sp_in
+                seq_expr_only: SeqExprOnly.SeqExprOnly(false)
+                is_from_source: true
+                pat
+                enum_expr: expr
+                body_expr: body
+                range: util.union_ranges(m_for, body_range)
+            })
+        }
+        663u32 => {
+            // declExpr: FOR forLoopBinder doToken error doneDeclEnd
+            let m_for = ctx.rhs_range(1)
+            let sp_for = DebugPointAtFor.Yes { range: m_for }
+            let (pat, expr, _, sp_in) = g10_unpack_for_loop_binder(mut ctx, 2)
+            let body = arb_expr("forLoopBody2a", ctx.rhs_range(4))
+            let m_end = ctx.arg_range(5)
+            pv_expr(SynExpr.ForEach {
+                for_debug_point: sp_for
+                in_debug_point: sp_in
+                seq_expr_only: SeqExprOnly.SeqExprOnly(false)
+                is_from_source: true
+                pat
+                enum_expr: expr
+                body_expr: body
+                range: util.union_ranges(m_for, m_end)
+            })
+        }
+        664u32 => {
+            // declExpr: FOR forLoopBinder doToken ends_coming_soon_or_recover
+            let m_for = ctx.rhs_range(1)
+            let ok = ctx.arg_bool(4)
+            if !ok {
+                report_parse_error_at(
+                    mut env,
+                    m_for,
+                    util.fscomp.pars_expected_expression_after_token(),
+                )
+            }
+            let sp_for = DebugPointAtFor.Yes { range: m_for }
+            let (pat, expr, _, sp_in) = g10_unpack_for_loop_binder(mut ctx, 2)
+            let m_do = ctx.rhs_range(3)
+            let body = arb_expr("forLoopBody2", util.Range.end_range(m_do))
+            pv_expr(SynExpr.ForEach {
+                for_debug_point: sp_for
+                in_debug_point: sp_in
+                seq_expr_only: SeqExprOnly.SeqExprOnly(false)
+                is_from_source: true
+                pat
+                enum_expr: expr
+                body_expr: body
+                range: util.union_ranges(m_for, m_do)
+            })
+        }
+        665u32 => {
+            // declExpr: FOR forLoopBinder ends_coming_soon_or_recover
+            let m_for = ctx.rhs_range(1)
+            let (pat, expr, _, sp_in) = g10_unpack_for_loop_binder(mut ctx, 2)
+            let ok = ctx.arg_bool(3)
+            if !ok {
+                report_parse_error_at(
+                    mut env,
+                    m_for,
+                    util.fscomp.pars_for_do_expected(),
+                )
+            }
+            let sp_for = DebugPointAtFor.Yes { range: m_for }
+            let m_expr = SynExpr.range(expr)
+            let m_body = util.Range.end_range(m_expr)
+            let body = arb_expr("forLoopBody1", m_body)
+            pv_expr(SynExpr.ForEach {
+                for_debug_point: sp_for
+                in_debug_point: sp_in
+                seq_expr_only: SeqExprOnly.SeqExprOnly(false)
+                is_from_source: true
+                pat
+                enum_expr: expr
+                body_expr: body
+                range: util.union_ranges(m_for, m_body)
+            })
+        }
+        666u32 => {
+            // declExpr: FOR forLoopBinder opt_OBLOCKSEP arrowThenExprR
+            let m_for = ctx.rhs_range(1)
+            let sp_for = DebugPointAtFor.Yes { range: m_for }
+            let (pat, expr, _, sp_in) = g10_unpack_for_loop_binder(mut ctx, 2)
+            let body = ctx.arg_expr(4)
+            let body_range = SynExpr.range(body)
+            pv_expr(SynExpr.ForEach {
+                for_debug_point: sp_for
+                in_debug_point: sp_in
+                seq_expr_only: SeqExprOnly.SeqExprOnly(true)
+                is_from_source: true
+                pat
+                enum_expr: expr
+                body_expr: body
+                range: util.union_ranges(m_for, body_range)
+            })
+        }
+        667u32 => {
+            // declExpr: FOR forLoopRange doToken typedSequentialExprBlock doneDeclEnd
+            let m_for = ctx.rhs_range(1)
+            let sp_for = DebugPointAtFor.Yes { range: m_for }
+            let (a, b, c, d, expr_to, sp_to) = g10_unpack_for_loop_range(mut ctx, 2)
+            let body = ctx.arg_expr(4)
+            let m_end = ctx.arg_range(5)
+            pv_expr(SynExpr.For {
+                for_debug_point: sp_for
+                to_debug_point: sp_to
+                ident: a
+                equals_range: b
+                ident_body: c
+                direction: d
+                to_body: expr_to
+                do_body: body
+                range: util.union_ranges(m_for, m_end)
+            })
+        }
+        668u32 => {
+            // declExpr: FOR forLoopRange doToken typedSequentialExprBlock recover
+            let m_for = ctx.rhs_range(1)
+            let ok = ctx.arg_bool(5)
+            if !ok {
+                report_parse_error_at(
+                    mut env,
+                    m_for,
+                    util.fscomp.pars_unexpected_end_of_file_for(),
+                )
+            }
+            let sp_for = DebugPointAtFor.Yes { range: m_for }
+            let (a, b, c, d, expr_to, sp_to) = g10_unpack_for_loop_range(mut ctx, 2)
+            let body = ctx.arg_expr(4)
+            let body_range = SynExpr.range(body)
+            pv_expr(SynExpr.For {
+                for_debug_point: sp_for
+                to_debug_point: sp_to
+                ident: a
+                equals_range: b
+                ident_body: c
+                direction: d
+                to_body: expr_to
+                do_body: body
+                range: util.union_ranges(m_for, body_range)
+            })
+        }
+        669u32 => {
+            // declExpr: FOR forLoopRange doToken error doneDeclEnd
+            let m_for = ctx.rhs_range(1)
+            let sp_for = DebugPointAtFor.Yes { range: m_for }
+            let (a, b, c, d, expr_to, sp_to) = g10_unpack_for_loop_range(mut ctx, 2)
+            let m_body = ctx.rhs_range(4)
+            let body = arb_expr("declExpr11", m_body)
+            let m_end = ctx.arg_range(5)
+            pv_expr(SynExpr.For {
+                for_debug_point: sp_for
+                to_debug_point: sp_to
+                ident: a
+                equals_range: b
+                ident_body: c
+                direction: d
+                to_body: expr_to
+                do_body: body
+                range: util.union_ranges(m_for, m_end)
+            })
+        }
+        670u32 => {
+            // declExpr: FOR forLoopRange doToken recover
+            let m_for = ctx.rhs_range(1)
+            let ok = ctx.arg_bool(4)
+            if !ok {
+                report_parse_error_at(
+                    mut env,
+                    m_for,
+                    util.fscomp.pars_unexpected_end_of_file_for(),
+                )
+            }
+            let sp_for = DebugPointAtFor.Yes { range: m_for }
+            let (a, b, c, d, expr_to, sp_to) = g10_unpack_for_loop_range(mut ctx, 2)
+            let m_do = ctx.rhs_range(3)
+            let body = arb_expr("declExpr11", util.Range.end_range(m_do))
+            let range = ctx.rhs2_range(1, 3)
+            pv_expr(SynExpr.For {
+                for_debug_point: sp_for
+                to_debug_point: sp_to
+                ident: a
+                equals_range: b
+                ident_body: c
+                direction: d
+                to_body: expr_to
+                do_body: body
+                range
+            })
+        }
+        671u32 => {
+            // declExpr: FOR forLoopRange recover
+            let m_for = ctx.rhs_range(1)
+            let ok = ctx.arg_bool(3)
+            if !ok {
+                report_parse_error_at(
+                    mut env,
+                    m_for,
+                    util.fscomp.pars_unexpected_end_of_file_for(),
+                )
+            }
+            let sp_for = DebugPointAtFor.Yes { range: m_for }
+            let (a, b, c, d, expr_to, sp_to) = g10_unpack_for_loop_range(mut ctx, 2)
+            let m_expr = SynExpr.range(expr_to)
+            let body = arb_expr("declExpr11", util.Range.end_range(m_expr))
+            pv_expr(SynExpr.For {
+                for_debug_point: sp_for
+                to_debug_point: sp_to
+                ident: a
+                equals_range: b
+                ident_body: c
+                direction: d
+                to_body: expr_to
+                do_body: body
+                range: util.union_ranges(m_for, m_expr)
+            })
+        }
+        672u32 => {
+            // declExpr: FOR error doToken typedSequentialExprBlock doneDeclEnd
+            let m_for = ctx.rhs_range(1)
+            let sp_to_fake = DebugPointAtInOrTo.Yes { range: m_for }
+            let sp_for = DebugPointAtFor.Yes { range: m_for }
+            let expr1 = arb_expr("startLoopRange1", m_for)
+            let expr2 = arb_expr("endLoopRange1", ctx.rhs_range(3))
+            let body = ctx.arg_expr(4)
+            let body_range = SynExpr.range(body)
+            pv_expr(SynExpr.For {
+                for_debug_point: sp_for
+                to_debug_point: sp_to_fake
+                ident: mk_syn_id(m_for, "_loopVar")
+                equals_range: .None
+                ident_body: expr1
+                direction: true
+                to_body: expr2
+                do_body: body
+                range: util.union_ranges(m_for, body_range)
+            })
+        }
+        673u32 => {
+            // declExpr: FOR ends_coming_soon_or_recover
+            report_parse_error_at(
+                mut env,
+                ctx.rhs_range(2),
+                util.fscomp.pars_identifier_expected(),
+            )
+            pv_expr(arb_expr("declExpr12", ctx.rhs_range(1)))
+        }
+        674u32 => {
+            // declExpr: FOR parenPattern error doneDeclEnd
+            report_parse_error_at(
+                mut env,
+                ctx.rhs_range(3),
+                util.fscomp.pars_in_or_equal_expected(),
+            )
+            let m_for = ctx.rhs_range(1)
+            let sp_for = DebugPointAtFor.Yes { range: m_for }
+            let sp_in_fake = DebugPointAtInOrTo.Yes { range: m_for }
+            let m_body = ctx.rhs_range(4)
+            let m_all = ctx.rhs2_range(1, 4)
+            let pat = ctx.arg_pat(2)
+            pv_expr(SynExpr.ForEach {
+                for_debug_point: sp_for
+                in_debug_point: sp_in_fake
+                seq_expr_only: SeqExprOnly.SeqExprOnly(false)
+                is_from_source: true
+                pat
+                enum_expr: arb_expr("forLoopCollection", m_for)
+                body_expr: arb_expr("forLoopBody3", m_body)
+                range: m_all
+            })
+        }
+        675u32 => {
+            // declExpr: FOR parenPattern recover
+            let ok = ctx.arg_bool(3)
+            if !ok {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(1),
+                    util.fscomp.pars_unexpected_end_of_file_for(),
+                )
+            }
+            let m_for = ctx.rhs_range(1)
+            let m_in = ctx.rhs_range(1)
+            let sp_for = DebugPointAtFor.Yes { range: m_for }
+            let sp_in = DebugPointAtInOrTo.Yes { range: m_in }
+            let m_body = util.Range.end_range(ctx.rhs_range(2))
+            let m_all = ctx.rhs2_range(1, 2)
+            let pat = ctx.arg_pat(2)
+            let e = SynExpr.ForEach {
+                for_debug_point: sp_for
+                in_debug_point: sp_in
+                seq_expr_only: SeqExprOnly.SeqExprOnly(false)
+                is_from_source: true
+                pat
+                enum_expr: arb_expr("forLoopCollection", m_for)
+                body_expr: arb_expr("forLoopBody3", m_body)
+                range: m_all
+            }
+            pv_expr(expr_from_parse_error(e))
+        }
+        676u32 => {
+            // declExpr: YIELD declExpr COLON typ
+            let b = ctx.arg_bool(1)
+            let m_yield = ctx.rhs_range(1)
+            let expr = ctx.arg_expr(2)
+            let ty = ctx.arg_type(4)
+            let expr_range = SynExpr.range(expr)
+            let ty_range = SynType.range(ty)
+            let typed_range = util.union_ranges(expr_range, ty_range)
+            let typed_expr = SynExpr.Typed {
+                expr
+                target_type: ty
+                range: typed_range
+            }
+            env_check_language_feature_and_recover(mut env, "AllowTypedLetUseAndBang", typed_range)
+            let trivia = SynExprYieldOrReturnTrivia { yield_or_return_keyword: m_yield }
+            pv_expr(SynExpr.YieldOrReturn {
+                flags: (b, !b)
+                expr: typed_expr
+                range: util.union_ranges(m_yield, ty_range)
+                trivia
+            })
+        }
+        677u32 => {
+            // declExpr: YIELD declExpr opt_topReturnTypeWithTypeConstraints
+            let b = ctx.arg_bool(1)
+            let m_yield = ctx.rhs_range(1)
+            let expr = ctx.arg_expr(2)
+            let opt_ret = g10_unpack_opt_return_info(mut ctx, 3)
+            let expr_range = SynExpr.range(expr)
+            let result = match opt_ret {
+                .None => expr
+                .Some(ri) => {
+                    let (_m_colon, sri) = ri
+                    match move sri {
+                        SynReturnInfo.SynReturnInfo { return_type, range: m_ret } => {
+                            let (ty, _arg_info) = return_type
+                            let m = util.union_ranges(expr_range, m_ret)
+                            env_check_language_feature_and_recover(mut env, "AllowTypedLetUseAndBang", m)
+                            SynExpr.Typed {
+                                expr
+                                target_type: ty
+                                range: m
+                            }
+                        }
+                    }
+                }
+            }
+            let result_range = SynExpr.range(result)
+            let trivia = SynExprYieldOrReturnTrivia { yield_or_return_keyword: m_yield }
+            pv_expr(SynExpr.YieldOrReturn {
+                flags: (b, !b)
+                expr: result
+                range: util.union_ranges(m_yield, result_range)
+                trivia
+            })
+        }
+        678u32 => {
+            // declExpr: YIELD recover
+            let b = ctx.arg_bool(1)
+            let m_yield_all = ctx.rhs_range(1)
+            let trivia = SynExprYieldOrReturnTrivia { yield_or_return_keyword: m_yield_all }
+            pv_expr(SynExpr.YieldOrReturn {
+                flags: (b, !b)
+                expr: arb_expr("yield", m_yield_all)
+                range: m_yield_all
+                trivia
+            })
+        }
+        679u32 => {
+            // declExpr: YIELD_BANG recover
+            let b = ctx.arg_bool(1)
+            let m_yield_all = ctx.rhs_range(1)
+            let trivia = SynExprYieldOrReturnFromTrivia { yield_or_return_from_keyword: m_yield_all }
+            pv_expr(SynExpr.YieldOrReturnFrom {
+                flags: (b, !b)
+                expr: arb_expr("yield!", m_yield_all)
+                range: m_yield_all
+                trivia
+            })
+        }
+        680u32 => {
+            // declExpr: YIELD_BANG declExpr COLON typ
+            let b = ctx.arg_bool(1)
+            let m_yield = ctx.rhs_range(1)
+            let expr = ctx.arg_expr(2)
+            let ty = ctx.arg_type(4)
+            let expr_range = SynExpr.range(expr)
+            let ty_range = SynType.range(ty)
+            let typed_range = util.union_ranges(expr_range, ty_range)
+            let typed_expr = SynExpr.Typed {
+                expr
+                target_type: ty
+                range: typed_range
+            }
+            env_check_language_feature_and_recover(mut env, "AllowTypedLetUseAndBang", typed_range)
+            let trivia = SynExprYieldOrReturnFromTrivia { yield_or_return_from_keyword: m_yield }
+            pv_expr(SynExpr.YieldOrReturnFrom {
+                flags: (b, !b)
+                expr: typed_expr
+                range: util.union_ranges(m_yield, expr_range)
+                trivia
+            })
+        }
+        681u32 => {
+            // declExpr: YIELD_BANG declExpr opt_topReturnTypeWithTypeConstraints
+            let b = ctx.arg_bool(1)
+            let m_yield = ctx.rhs_range(1)
+            let expr = ctx.arg_expr(2)
+            let opt_ret = g10_unpack_opt_return_info(mut ctx, 3)
+            let expr_range = SynExpr.range(expr)
+            let result = match opt_ret {
+                .None => expr
+                .Some(ri) => {
+                    let (_m_colon, sri) = ri
+                    match move sri {
+                        SynReturnInfo.SynReturnInfo { return_type, range: m_ret } => {
+                            let (ty, _arg_info) = return_type
+                            let m = util.union_ranges(expr_range, m_ret)
+                            env_check_language_feature_and_recover(mut env, "AllowTypedLetUseAndBang", m)
+                            SynExpr.Typed {
+                                expr
+                                target_type: ty
+                                range: m
+                            }
+                        }
+                    }
+                }
+            }
+            let trivia = SynExprYieldOrReturnFromTrivia { yield_or_return_from_keyword: m_yield }
+            pv_expr(SynExpr.YieldOrReturnFrom {
+                flags: (b, !b)
+                expr: result
+                range: util.union_ranges(m_yield, expr_range)
+                trivia
+            })
+        }
+        _ => { assert false }
+    }
+}

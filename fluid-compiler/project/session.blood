@@ -1,0 +1,96 @@
+/// Prepared build session: evaluate a solution/project, collect all diagnostics and
+/// compute the whole-solution build graph and output layouts before any work starts.
+namespace project
+
+pub struct PreparedBuild {
+    pub target: str
+    pub solution: SolutionEval
+    pub plan: BuildPlan
+    pub layouts: SolutionLayout
+    pub config: DirConfig
+    pub errors: Vec<ProjectError>
+}
+
+pub fn PreparedBuild.ok(p: PreparedBuild) -> bool {
+    p.errors.len() == 0u64
+}
+
+pub fn PreparedBuild.format_errors(p: PreparedBuild) -> str {
+    let out = ""
+    for e in p.errors {
+        if !out.is_empty() { out.push("\n") }
+        out.push(ProjectError.format(e))
+    }
+    out
+}
+
+fn sess_has_extension(path: str, ext: str) -> bool {
+    let low = std.text.ascii_lower_str(x_basename(path))
+    low.ends_with(ext)
+}
+
+/// Prepare a build from a `.sln`, `.slnx` or `.fsproj`. Unsupported projects and
+/// cycles produce errors collected together (no project is built when errors exist).
+pub fn prepare_build(target: str, options: EvalOptions) -> PreparedBuild needs { std.sys.Fs } {
+    let target_clean = x_slashes(target.clone())
+    let se: SolutionEval = if sess_has_extension(target_clean.clone(), ".sln") || sess_has_extension(target_clean.clone(), ".slnx") {
+        load_solution_projects(target_clean.clone(), options)
+    } else if sess_has_extension(target_clean.clone(), ".fsproj") {
+        load_project_eval(target_clean.clone(), options)
+    } else {
+        let empty = SolutionEval {
+            solution: Solution {
+                path: target_clean.clone()
+                dir: x_dirname(target_clean.clone())
+                projects: Vec.new<SolutionProject>()
+                errors: Vec.new<ProjectError>()
+            }
+            projects: Vec.new<ProjectEval>()
+        }
+        empty.solution.errors.push(ProjectError.make(target_clean.clone(), 0u32, 0u32, "".clone(), "build target must be a .sln, .slnx or .fsproj file"))
+        empty
+    }
+
+    let config = load_dir_config(x_dirname(target_clean.clone()))
+    let errors = Vec.new<ProjectError>()
+    for e in se.solution.errors { errors.push(e.clone()) }
+    for e in config.errors() { errors.push(e.clone()) }
+    for p in se.projects {
+        for e in p.errors { errors.push(e.clone()) }
+    }
+
+    let plan = build_plan(se.clone())
+    if plan.ok() == false {
+        errors.push(ProjectError.make(se.solution.path.clone(), 0u32, 0u32, "ProjectReference".clone(), "project reference graph contains a cycle"))
+    }
+    let layouts = compute_solution_layout(se.clone())
+    PreparedBuild { target: target_clean, solution: se, plan, layouts, config, errors }
+}
+
+/// Materialize generated sources/artifacts, deps.json, and copied content/project outputs
+/// for a prepared build. Compiler products (assemblies, pdb, XML docs) are produced by the
+/// M6/M7 stages; this writes everything the build tool itself owns.
+pub fn materialize_prepared(p: PreparedBuild, packs_root: Option<str>) -> Result<Vec<str>, str> needs { std.sys.Env, std.sys.Fs } {
+    if !p.ok() { return Result.Err("cannot materialize a build with project errors".clone()) }
+    let written = Vec.new<str>()
+    for i in 0..p.solution.projects.len() {
+        let ev = p.solution.projects[i].clone()
+        let layout = p.layouts.projects[i].clone()
+        let art = try {
+            materialize_artifacts(ev, layout.clone(), packs_root.clone())?
+        } catch {
+            std.sys.IoError { .. } => return Result.Err("failed to write generated artifacts for ${ev.path}")
+        }
+        for w in move art { written.push(w) }
+        try {
+            materialize_copies(layout.clone())?
+        } catch {
+            std.sys.IoError { .. } => return Result.Err("failed to copy project content files for ${ev.path}")
+        }
+        match write_deps_json(p.solution.clone(), i.to_u32(), layout, packs_root.clone()) {
+            .Ok(paths) => for w in move paths { written.push(w) }
+            .Err(e) => return Result.Err(e)
+        }
+    }
+    Result.Ok(written)
+}

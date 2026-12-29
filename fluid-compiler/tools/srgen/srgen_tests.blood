@@ -1,0 +1,25 @@
+/// Tests for the FSComp.txt parser/escaping used by srgen.
+namespace srgen
+
+test "unescape handles reference post-processing" {
+    assert unescape_text("a\\nb\\tc\\rd\\\"e") == "a\nb\tc\rd\"e"
+    assert unescape_text("x={{y}}") == "x={y}"
+    assert unescape_text("keep \\U and \\D") == "keep \\U and \\D"
+    assert unescape_text("percent %%s") == "percent %%s"
+}
+
+test "parse_fscomp reads numbered and unnumbered entries and skips comments" {
+    let sample = "# comment\n203,foo,\"Invalid '%s' of %d\"\nbar,\"plain {{text}}\"\n\n"
+    let entries = parse_fscomp(sample)
+    assert entries.len() == 2
+    let e0 = entries[0].clone()
+    assert e0.number == 203
+    assert e0.name == "foo"
+    assert e0.text == "Invalid '%s' of %d"
+    assert e0.args.len() == 2
+    let e1 = entries[1].clone()
+    assert e1.number == 0
+    assert e1.name == "bar"
+    assert e1.text == "plain {text}"
+    assert e1.args.len() == 0
+}

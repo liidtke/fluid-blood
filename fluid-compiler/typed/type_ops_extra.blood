@@ -1,0 +1,748 @@
+/// Additional type constructors, decomposition helpers and erasure operations from
+/// `TypedTreeOps.Remap.fs` (`TypeAbbreviations`, `TypeDecomposition`, `TypeModifications`).
+namespace typed.tt
+
+// ---------------------------------------------------------------------------
+// Core reference helpers
+// ---------------------------------------------------------------------------
+
+fn extra_core_assembly_name(w: ImportWorld) -> str {
+    match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+}
+
+fn extra_primary_assembly_name(w: ImportWorld) -> str {
+    match w.primary_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => {
+            let i = 0u64
+            while i < w.assemblies.len() {
+                if !w.assemblies[i].is_fsharp {
+                    return w.assemblies[i].name.clone()
+                }
+                i += 1u64
+            }
+            "System.Runtime".clone()
+        }
+    }
+}
+
+fn extra_core_ref(w: ImportWorld, path: Vec<str>) -> EntityRef {
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: extra_core_assembly_name(w), path: path.clone() } }
+}
+
+fn extra_core_name(w: ImportWorld, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    extra_core_ref(w, path)
+}
+
+fn extra_collections_name(w: ImportWorld, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Collections".clone())
+    path.push(name.clone())
+    extra_core_ref(w, path)
+}
+
+fn extra_control_name(w: ImportWorld, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Control".clone())
+    path.push(name.clone())
+    extra_core_ref(w, path)
+}
+
+fn extra_quotations_name(w: ImportWorld, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Quotations".clone())
+    path.push(name.clone())
+    extra_core_ref(w, path)
+}
+
+fn extra_sys_name(w: ImportWorld, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(2u64)
+    path.push("System".clone())
+    path.push(name.clone())
+    let asm = extra_primary_assembly_name(w)
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path } }
+}
+
+fn extra_sys_generics_name(w: ImportWorld, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("System".clone())
+    path.push("Collections".clone())
+    path.push("Generic".clone())
+    path.push(name.clone())
+    let asm = extra_primary_assembly_name(w)
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path } }
+}
+
+fn extra_core_exists(w: ImportWorld, name: str) -> bool {
+    resolve_entity_ref_id(w, extra_core_name(w, name.clone()), 0i64).is_some()
+}
+
+fn extra_one_vec<T>(move x: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(x)
+    v
+}
+
+fn extra_two_vec<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Basic constructors
+// ---------------------------------------------------------------------------
+
+pub fn mk_forall_ty(typars: Vec<u32>, body: TType) -> TType {
+    TType.Forall { typars: typars.clone(), body: Box.new(body.clone()) }
+}
+
+pub fn mk_forall_ty_if_needed(typars: Vec<u32>, body: TType) -> TType {
+    if typars.len() == 0u64 { body.clone() } else { mk_forall_ty(typars, body) }
+}
+
+pub fn mk_iterated_fun_ty(w: ImportWorld, domains: Vec<TType>, rng: TType) -> TType {
+    let cur = rng.clone()
+    let i = domains.len()
+    while i > 0u64 {
+        i -= 1u64
+        cur = mk_fun_ty(w, domains[i].clone(), cur)
+    }
+    cur
+}
+
+pub fn mk_byref2_ty(w: ImportWorld, ty1: TType, ty2: TType) -> TType {
+    TType.App {
+        tcref: extra_core_name(w, "byref`2")
+        tinst: extra_two_vec(ty1.clone(), ty2.clone())
+        nullness: known_without_null(w)
+    }
+}
+
+pub fn mk_byref_ty_with_inference(w: ImportWorld, ty1: TType, ty2: TType) -> TType {
+    if extra_core_exists(w, "byref`2".clone()) {
+        mk_byref2_ty(w, ty1, ty2)
+    } else {
+        let tinst = extra_one_vec(ty1.clone())
+        TType.App { tcref: extra_core_name(w, "byref`1"), tinst, nullness: known_without_null(w) }
+    }
+}
+
+pub fn mk_in_byref_ty(w: ImportWorld, ty: TType) -> TType {
+    if extra_core_exists(w, "inref`1".clone()) {
+        let tinst = extra_one_vec(ty.clone())
+        TType.App { tcref: extra_core_name(w, "inref`1"), tinst, nullness: known_without_null(w) }
+    } else {
+        mk_byref_type(w, ty)
+    }
+}
+
+pub fn mk_out_byref_ty(w: ImportWorld, ty: TType) -> TType {
+    if extra_core_exists(w, "outref`1".clone()) {
+        let tinst = extra_one_vec(ty.clone())
+        TType.App { tcref: extra_core_name(w, "outref`1"), tinst, nullness: known_without_null(w) }
+    } else {
+        mk_byref_type(w, ty)
+    }
+}
+
+pub fn mk_byref_ty_with_flag(w: ImportWorld, readonly: bool, ty: TType) -> TType {
+    if readonly { mk_in_byref_ty(w, ty) } else { mk_byref_type(w, ty) }
+}
+
+fn extra_tuple_name(prefix: str, n: u64) -> str {
+    let out = prefix.clone()
+    out.push("`")
+    std.text.push_u64(mut out, n)
+    out
+}
+
+pub fn mk_compiled_tuple_tycon_ref(w: ImportWorld, is_struct: bool, n: u64) -> EntityRef {
+    let prefix = if is_struct { "ValueTuple".clone() } else { "Tuple".clone() }
+    extra_sys_name(w, extra_tuple_name(prefix, n))
+}
+
+fn extra_split_after(xs: Vec<TType>, n: u64) -> (Vec<TType>, Vec<TType>) {
+    let left = Vec.with_capacity<TType>(n)
+    let right = Vec.new<TType>()
+    let i = 0u64
+    while i < xs.len() {
+        if i < n { left.push(xs[i].clone()) } else { right.push(xs[i].clone()) }
+        i += 1u64
+    }
+    (left, right)
+}
+
+/// Convert F# tuple types to compiled .NET `Tuple`/`ValueTuple` types.
+pub fn mk_compiled_tuple_ty(w: ImportWorld, is_struct: bool, tys: Vec<TType>) -> TType {
+    let n = tys.len()
+    if n < 8u64 {
+        return TType.App {
+            tcref: mk_compiled_tuple_tycon_ref(w, is_struct, n)
+            tinst: tys.clone()
+            nullness: known_without_null(w)
+        }
+    }
+    let (tys_a, tys_b) = extra_split_after(tys.clone(), 7u64)
+    let nested = mk_compiled_tuple_ty(w, is_struct, tys_b)
+    let args = Vec.with_capacity<TType>(8u64)
+    for t in tys_a { args.push(t.clone()) }
+    args.push(nested)
+    TType.App {
+        tcref: mk_compiled_tuple_tycon_ref(w, is_struct, 8u64)
+        tinst: args
+        nullness: known_without_null(w)
+    }
+}
+
+/// Convert F# tuple types to .NET tuple types, only at the outermost level.
+pub fn mk_outer_compiled_tuple_ty(w: ImportWorld, is_struct: bool, tys: Vec<TType>) -> TType {
+    let n = tys.len()
+    if n < 8u64 {
+        return TType.App {
+            tcref: mk_compiled_tuple_tycon_ref(w, is_struct, n)
+            tinst: tys.clone()
+            nullness: known_without_null(w)
+        }
+    }
+    let (tys_a, tys_b) = extra_split_after(tys.clone(), 7u64)
+    let marker = if tys_b.len() == 1u64 {
+        TType.App {
+            tcref: mk_compiled_tuple_tycon_ref(w, is_struct, 1u64)
+            tinst: extra_one_vec(tys_b[0u64].clone())
+            nullness: known_without_null(w)
+        }
+    } else {
+        TType.Tuple { is_struct, tys: tys_b.clone() }
+    }
+    let args = Vec.with_capacity<TType>(8u64)
+    for t in tys_a { args.push(t.clone()) }
+    args.push(marker)
+    TType.App {
+        tcref: mk_compiled_tuple_tycon_ref(w, is_struct, 8u64)
+        tinst: args
+        nullness: known_without_null(w)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Erasure and equation stripping
+// ---------------------------------------------------------------------------
+
+pub enum Erasure {
+    EraseAll
+    EraseMeasures
+    EraseNone
+}
+
+fn extra_is_measureable_repr(w: ImportWorld, tcref: EntityRef) -> Option<TType> {
+    match resolve_entity_ref_id(w, tcref, 0i64) {
+        .Some(id) => match w.model.entity(id).tycon_repr.clone() {
+            .MeasureableRepr { ty } => Option.Some(ty)
+            _ => Option.None
+        }
+        .None => Option.None
+    }
+}
+
+fn extra_reduce_measureable(w: ImportWorld, tcref: EntityRef, tyargs: Vec<TType>, repr: TType) -> TType {
+    if tyargs.len() == 0u64 { return repr.clone() }
+    match resolve_entity_ref_id(w, tcref, 0i64) {
+        .Some(id) => {
+            let tps = w.model.entity(id).typars
+            let inst = mk_typar_inst(tps, tyargs)
+            instantiate_type(w, inst, repr)
+        }
+        .None => repr.clone()
+    }
+}
+
+/// Strip equations, abbreviations, erasable measure types and (optionally)
+/// function/tuple compilation representations and nativeptr.
+pub fn strip_ty_eqns_and_erase(w: ImportWorld, erase_func_and_tuple: bool, ty: TType) -> TType {
+    strip_ty_eqns_and_erase_aux(w, erase_func_and_tuple, ty, 0i64)
+}
+
+fn strip_ty_eqns_and_erase_aux(
+    w: ImportWorld,
+    erase_func_and_tuple: bool,
+    ty: TType,
+    depth: i64,
+) -> TType {
+    if depth > 128i64 { return ty.clone() }
+    let ty = strip_ty_eqns(w, ty)
+    match ty.clone() {
+        .App { tcref, tinst: args, nullness } => {
+            match extra_is_measureable_repr(w, tcref.clone()) {
+                .Some(repr) => {
+                    let reduced = extra_reduce_measureable(w, tcref.clone(), args.clone(), repr)
+                    let reduced2 = add_nullness_to_ty(w, reduced, nullness)
+                    strip_ty_eqns_and_erase_aux(w, erase_func_and_tuple, reduced2, depth + 1i64)
+                }
+                .None => {
+                    if erase_func_and_tuple && tycon_ref_eq(w, tcref.clone(), extra_core_name(w, "nativeptr`1")) {
+                        let sigptr = TType.App {
+                            tcref: extra_core_name(w, "ilsigptr`1")
+                            tinst: args
+                            nullness
+                        }
+                        strip_ty_eqns_and_erase_aux(w, erase_func_and_tuple, sigptr, depth + 1i64)
+                    } else {
+                        ty
+                    }
+                }
+            }
+        }
+        .Fun { domain, range, nullness } if erase_func_and_tuple => {
+            let args = extra_two_vec(domain.get().clone(), range.get().clone())
+            TType.App { tcref: extra_core_name(w, "FSharpFunc`2"), tinst: args, nullness }
+        }
+        .Tuple { is_struct, tys } if erase_func_and_tuple => {
+            mk_compiled_tuple_ty(w, is_struct, tys)
+        }
+        other => other
+    }
+}
+
+pub fn strip_ty_eqns_and_measure_eqns(w: ImportWorld, ty: TType) -> TType {
+    strip_ty_eqns_and_erase(w, false, ty)
+}
+
+pub fn strip_ty_eqns_wrt_erasure(w: ImportWorld, erasure: Erasure, ty: TType) -> TType {
+    match erasure {
+        .EraseAll => strip_ty_eqns_and_erase(w, true, ty)
+        .EraseMeasures => strip_ty_eqns_and_erase(w, false, ty)
+        .EraseNone => strip_ty_eqns(w, ty)
+    }
+}
+
+pub fn strip_exn_eqns(w: ImportWorld, eref: EntityRef) -> EntityRef {
+    strip_exn_eqns_aux(w, eref, 0i64)
+}
+
+fn strip_exn_eqns_aux(w: ImportWorld, eref: EntityRef, depth: i64) -> EntityRef {
+    if depth > 64i64 { return eref.clone() }
+    match resolve_entity_ref_id(w, eref.clone(), 0i64) {
+        .Some(id) => match w.model.entity(id).exn_info.clone() {
+            .TExnAbbrevRepr { entity } => strip_exn_eqns_aux(w, entity, depth + 1i64)
+            _ => eref.clone()
+        }
+        .None => eref.clone()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Type decomposition
+// ---------------------------------------------------------------------------
+
+pub fn try_app_ty(w: ImportWorld, ty: TType) -> Option<(EntityRef, Vec<TType>)> {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, tinst, .. } => Option.Some((tcref, tinst))
+        _ => Option.None
+    }
+}
+
+pub fn dest_app_ty(w: ImportWorld, ty: TType) -> Option<(EntityRef, Vec<TType>)> {
+    try_app_ty(w, ty)
+}
+
+pub fn try_tcref_of_app_ty(w: ImportWorld, ty: TType) -> Option<EntityRef> {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, .. } => Option.Some(tcref)
+        _ => Option.None
+    }
+}
+
+pub fn args_of_app_ty(w: ImportWorld, ty: TType) -> Vec<TType> {
+    match strip_ty_eqns(w, ty) {
+        .App { tinst, .. } => tinst
+        _ => Vec.new<TType>()
+    }
+}
+
+pub fn is_app_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { .. } => true
+        _ => false
+    }
+}
+
+pub fn try_dest_typar_ty(w: ImportWorld, ty: TType) -> Option<u32> {
+    match strip_ty_eqns(w, ty) {
+        .Var { typar, .. } => Option.Some(typar)
+        _ => Option.None
+    }
+}
+
+pub fn try_dest_fun_ty(w: ImportWorld, ty: TType) -> Option<(TType, TType)> {
+    match strip_ty_eqns(w, ty) {
+        .Fun { domain, range, .. } => Option.Some((domain.get().clone(), range.get().clone()))
+        _ => Option.None
+    }
+}
+
+pub fn try_dest_anon_rec_ty(w: ImportWorld, ty: TType) -> Option<(u32, Vec<TType>)> {
+    match strip_ty_eqns(w, ty) {
+        .Anon { anon_info, tys } => Option.Some((anon_info, tys))
+        _ => Option.None
+    }
+}
+
+pub fn dest_measure_ty(w: ImportWorld, ty: TType) -> Option<Measure> {
+    match strip_ty_eqns(w, ty) {
+        .Measure { measure } => Option.Some(measure)
+        _ => Option.None
+    }
+}
+
+pub fn dest_struct_anon_rec_ty(w: ImportWorld, ty: TType) -> Option<Vec<TType>> {
+    match strip_ty_eqns(w, ty) {
+        .Anon { anon_info, tys } => {
+            let info = w.model.anon(anon_info)
+            if info.is_struct { Option.Some(tys) } else { Option.None }
+        }
+        _ => Option.None
+    }
+}
+
+pub fn is_ref_tuple_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .Tuple { is_struct, .. } => !is_struct
+        _ => false
+    }
+}
+
+pub fn is_measure_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .Measure { .. } => true
+        _ => false
+    }
+}
+
+pub fn is_proven_union_case_ty(ty: TType) -> bool {
+    match ty {
+        .Ucase { .. } => true
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Entity-based type predicates
+// ---------------------------------------------------------------------------
+
+fn extra_entity_of(w: ImportWorld, tcref: EntityRef) -> Option<EntityData> {
+    match resolve_entity_ref_id(w, tcref, 0i64) {
+        .Some(id) => Option.Some(w.model.entity(id))
+        .None => Option.None
+    }
+}
+
+fn extra_is_struct_record_or_union(e: EntityData) -> bool {
+    (e.flags & 32u64) != 0u64
+}
+
+pub fn is_union_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, .. } => match extra_entity_of(w, tcref) {
+            .Some(e) => match e.tycon_repr {
+                .FSharp { kind: .Union, .. } => true
+                _ => false
+            }
+            .None => false
+        }
+        _ => false
+    }
+}
+
+pub fn is_struct_union_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, .. } => match extra_entity_of(w, tcref) {
+            .Some(e) => match e.tycon_repr {
+                .FSharp { kind: .Union, .. } => extra_is_struct_record_or_union(e),
+                _ => false
+            }
+            .None => false
+        }
+        _ => false
+    }
+}
+
+pub fn is_recd_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, .. } => match extra_entity_of(w, tcref) {
+            .Some(e) => match e.tycon_repr {
+                .FSharp { kind: .Record, .. } => true
+                _ => false
+            }
+            .None => false
+        }
+        _ => false
+    }
+}
+
+pub fn is_repr_hidden_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, .. } => match extra_entity_of(w, tcref) {
+            .Some(e) => e.type_abbrev.is_none() && match e.tycon_repr {
+                .NoRepr => true
+                _ => false
+            }
+            .None => false
+        }
+        _ => false
+    }
+}
+
+pub fn is_fsharp_obj_model_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, .. } => match extra_entity_of(w, tcref) {
+            .Some(e) => match e.tycon_repr {
+                .FSharp { kind, .. } => match kind {
+                    .Record | .Union => false
+                    .Class | .Interface | .Delegate { .. } | .Struct | .Enum => true
+                }
+                _ => false
+            }
+            .None => false
+        }
+        _ => false
+    }
+}
+
+pub fn is_fsharp_struct_or_enum_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, .. } => match extra_entity_of(w, tcref) {
+            .Some(e) => match e.tycon_repr {
+                .FSharp { kind, .. } => match kind {
+                    .Record | .Union => extra_is_struct_record_or_union(e)
+                    .Class | .Interface | .Delegate { .. } => false
+                    .Struct | .Enum => true
+                }
+                _ => false
+            }
+            .None => false
+        }
+        _ => false
+    }
+}
+
+pub fn is_fsharp_enum_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, .. } => match extra_entity_of(w, tcref) {
+            .Some(e) => match e.tycon_repr {
+                .FSharp { kind: .Enum, .. } => true
+                _ => false
+            }
+            .None => false
+        }
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Type modifications
+// ---------------------------------------------------------------------------
+
+pub fn try_nice_entity_ref_of_ty(w: ImportWorld, ty: TType) -> Option<EntityRef> {
+    let ty = strip_typar_eqns(w, ty)
+    match ty {
+        .App { tcref, .. } => Option.Some(tcref)
+        .Measure { measure } => match measure {
+            .Const { entity } => Option.Some(entity)
+            _ => Option.None
+        }
+        _ => Option.None
+    }
+}
+
+pub fn strip_measures_from_ty(w: ImportWorld, ty: TType) -> TType {
+    match ty.clone() {
+        .App { tcref, tinst, nullness } => {
+            let out = Vec.new<TType>()
+            for t in tinst {
+                if !is_measure_ty(w, t.clone()) { out.push(t.clone()) }
+            }
+            TType.App { tcref, tinst: out, nullness }
+        }
+        _ => ty
+    }
+}
+
+pub fn convert_to_type_with_metadata_if_possible(w: ImportWorld, ty: TType) -> TType {
+    match strip_ty_eqns(w, ty.clone()) {
+        .Tuple { is_struct, tys } => mk_outer_compiled_tuple_ty(w, is_struct, tys),
+        .Fun { domain, range, .. } => {
+            let args = extra_two_vec(domain.get().clone(), range.get().clone())
+            TType.App { tcref: extra_core_name(w, "FSharpFunc`2"), tinst: args, nullness: known_without_null(w) }
+        }
+        _ => ty.clone()
+    }
+}
+
+pub fn mk_any_tupled_ty(w: ImportWorld, is_struct: bool, tys: Vec<TType>) -> TType {
+    let n = tys.len()
+    if n == 0u64 {
+        let tinst = Vec.new<TType>()
+        return TType.App { tcref: extra_core_name(w, "unit"), tinst, nullness: known_without_null(w) }
+    }
+    if n == 1u64 {
+        return tys[0u64].clone()
+    }
+    TType.Tuple { is_struct, tys: tys.clone() }
+}
+
+pub fn mk_ref_tupled_ty(w: ImportWorld, tys: Vec<TType>) -> TType {
+    mk_any_tupled_ty(w, false, tys)
+}
+
+pub fn mk_method_ty(w: ImportWorld, arg_groups: Vec<Vec<TType>>, ret_ty: TType) -> TType {
+    let domains = Vec.with_capacity<TType>(arg_groups.len())
+    for group in arg_groups {
+        domains.push(mk_ref_tupled_ty(w, group))
+    }
+    mk_iterated_fun_ty(w, domains, ret_ty)
+}
+
+pub fn mk_array_type(w: ImportWorld, ty: TType) -> TType {
+    let tinst = extra_one_vec(ty.clone())
+    TType.App {
+        tcref: extra_core_name(w, "[]`1")
+        tinst
+        nullness: known_without_null(w)
+    }
+}
+
+pub fn mk_byte_array_ty(w: ImportWorld) -> TType {
+    let byte_ty = TType.App {
+        tcref: extra_core_name(w, "byte")
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+    mk_array_type(w, byte_ty)
+}
+
+pub fn is_quoted_expr_ty(w: ImportWorld, ty: TType) -> bool {
+    match try_app_ty(w, ty) {
+        .Some((tcref, _)) => tycon_ref_eq(w, tcref, extra_quotations_name(w, "Expr`1"))
+        .None => false
+    }
+}
+
+pub fn dest_quoted_expr_ty(w: ImportWorld, ty: TType) -> Option<TType> {
+    match try_app_ty(w, ty) {
+        .Some((_, tinst)) if tinst.len() == 1u64 => Option.Some(tinst[0u64].clone())
+        _ => Option.None
+    }
+}
+
+pub fn mk_quoted_expr_ty(w: ImportWorld, ty: TType) -> TType {
+    let tinst = extra_one_vec(ty.clone())
+    TType.App {
+        tcref: extra_quotations_name(w, "Expr`1")
+        tinst
+        nullness: known_without_null(w)
+    }
+}
+
+pub fn mk_raw_quoted_expr_ty(w: ImportWorld) -> TType {
+    TType.App {
+        tcref: extra_quotations_name(w, "Expr")
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+}
+
+pub fn mk_i_event_type(w: ImportWorld, ty1: TType, ty2: TType) -> TType {
+    TType.App {
+        tcref: extra_control_name(w, "IEvent`2")
+        tinst: extra_two_vec(ty1.clone(), ty2.clone())
+        nullness: known_without_null(w)
+    }
+}
+
+pub fn mk_i_observable_type(w: ImportWorld, ty: TType) -> TType {
+    let tinst = extra_one_vec(ty.clone())
+    TType.App { tcref: extra_sys_name(w, "IObservable`1"), tinst, nullness: known_without_null(w) }
+}
+
+pub fn mk_i_observer_type(w: ImportWorld, ty: TType) -> TType {
+    let tinst = extra_one_vec(ty.clone())
+    TType.App { tcref: extra_sys_name(w, "IObserver`1"), tinst, nullness: known_without_null(w) }
+}
+
+pub fn mk_seq_ty(w: ImportWorld, ty: TType) -> TType {
+    let tinst = extra_one_vec(ty.clone())
+    TType.App { tcref: extra_collections_name(w, "seq`1"), tinst, nullness: known_without_null(w) }
+}
+
+pub fn mk_i_enumerator_ty(w: ImportWorld, ty: TType) -> TType {
+    let tinst = extra_one_vec(ty.clone())
+    TType.App {
+        tcref: extra_sys_generics_name(w, "IEnumerator`1")
+        tinst
+        nullness: known_without_null(w)
+    }
+}
+
+pub fn mk_system_collections_generic_ilist_ty(w: ImportWorld, ty: TType) -> TType {
+    let tinst = extra_one_vec(ty.clone())
+    TType.App {
+        tcref: extra_sys_generics_name(w, "IList`1")
+        tinst
+        nullness: known_without_null(w)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Array decomposition
+// ---------------------------------------------------------------------------
+
+fn extra_array_rank_of_tcref(w: ImportWorld, tcref: EntityRef) -> Option<u64> {
+    let rank = 1u64
+    while rank <= 32u64 {
+        let name = array_tcr_name(rank)
+        if tycon_ref_eq(w, tcref.clone(), extra_core_name(w, name)) {
+            return Option.Some(rank)
+        }
+        rank += 1u64
+    }
+    Option.None
+}
+
+pub fn try_dest_array_ty(w: ImportWorld, ty: TType) -> Option<(u64, TType)> {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, tinst, .. } if tinst.len() == 1u64 => {
+            match extra_array_rank_of_tcref(w, tcref) {
+                .Some(rank) => Option.Some((rank, tinst[0u64].clone()))
+                .None => Option.None
+            }
+        }
+        _ => Option.None
+    }
+}
+
+pub fn is_array_ty(w: ImportWorld, ty: TType) -> bool {
+    try_dest_array_ty(w, ty).is_some()
+}
+
+pub fn is_array_1d_ty(w: ImportWorld, ty: TType) -> bool {
+    match try_dest_array_ty(w, ty) {
+        .Some((rank, _)) => rank == 1u64
+        .None => false
+    }
+}

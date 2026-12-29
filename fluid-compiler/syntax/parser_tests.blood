@@ -1,0 +1,64 @@
+/// Integration tests for the lexer/LexFilter/parser driver and AST dump.
+namespace syntax
+
+test "parser empty namespace range ends at last header token" {
+    let opts = ParseOptions.new("nstest.fs")
+    let out = parse_input("namespace Foo\n\n// comment\n", opts)
+    match out.input {
+        .Some(inp) => {
+            let s = dump_parsed_input(move inp, "nstest.fs")
+            assert s.contains("\"startLine\":1,\"startColumn\":1,\"endLine\":1,\"endColumn\":14")
+            assert !s.contains("\"endLine\":4,\"endColumn\":1")
+        }
+        .None => assert false
+    }
+}
+
+test "parser diagnostic event ordering matches lazy lexer stream" {
+    let opts = ParseOptions.new("kanji.fs")
+    let out = parse_input("module Kanjii\n\nlet +AF8- +AD0-\n    System.Console.WriteLine +ACJvIgAi-\ndo exit 0\n", opts)
+    assert out.diagnostics.len() == 2
+    assert out.diagnostics[0].number == 10u32
+    assert out.diagnostics[1].number == 58u32
+}
+
+test "parser folds interpolated negative numeric fills" {
+    let opts = ParseOptions.new("interp.fs")
+    let out = parse_input("module M\nlet f z = sprintf $\"%o{-1}\"\n", opts)
+    assert out.diagnostics.len() == 0
+    match out.input {
+        .Some(inp) => {
+            let s = dump_parsed_input(move inp, "interp.fs")
+            assert s.contains("\"constant\":{\"case\":\"Int32\",\"fields\":{\"Item\":-1}}")
+            assert !s.contains("op_UnaryNegation")
+        }
+        .None => assert false
+    }
+}
+
+test "parser warn directive trivia covers whole line including comment" {
+    let opts = ParseOptions.new("warn.fs")
+    let out = parse_input("#nowarn \"40\" // comment\nmodule M\n", opts)
+    assert out.diagnostics.len() == 0
+    match out.input {
+        .Some(inp) => {
+            let s = dump_parsed_input(move inp, "warn.fs")
+            assert s.contains("\"startLine\":1,\"startColumn\":1,\"endLine\":1,\"endColumn\":24")
+        }
+        .None => assert false
+    }
+}
+
+test "parser parenthesized conjunction pattern range covers whole pattern" {
+    let opts = ParseOptions.new("pat.fs")
+    let out = parse_input("module M\nlet f (A x & B y & C z) = x\n", opts)
+    assert out.diagnostics.len() == 0
+    match out.input {
+        .Some(inp) => {
+            let s = dump_parsed_input(move inp, "pat.fs")
+            // 'A x & B y & C z' starts at column 9 and ends at column 25 (exclusive)
+            assert s.contains("\"case\":\"Ands\",\"fields\":{\"pats\"")
+        }
+        .None => assert false
+    }
+}

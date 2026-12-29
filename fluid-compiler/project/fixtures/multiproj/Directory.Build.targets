@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <TargetsMarker>$(Company)-$(PropsMarker)</TargetsMarker>
+    <SeenTargetsOutputPath>$(OutputPath)</SeenTargetsOutputPath>
+    <SeenTargetsTfi>$(TargetFrameworkIdentifier)</SeenTargetsTfi>
+    <SeenTargetsTargetPath>$(TargetPath)</SeenTargetsTargetPath>
+    <SeenTargetsDefines>$(DefineConstants)</SeenTargetsDefines>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,366 @@
+/// Minimal name-resolution environment over imported entities, namespaces, values
+/// and record labels (foundation slice of Checking/NameResolution.fs).
+namespace typed.tt
+
+pub struct NameResolutionEnv {
+    /// Unqualified modules/namespaces accessible directly (opened modules and top-level aliases).
+    pub modules_and_namespaces: Vec<(str, EntityRef)>
+    /// Fully-qualified modules/namespaces (not affected by open).
+    pub fully_qualified_modules_and_namespaces: Vec<(str, EntityRef)>
+    /// Types indexed by accessible name (logical and demangled short names).
+    pub tycons_by_access_names: Vec<(str, EntityRef)>
+    /// Fully-qualified types indexed by accessible name.
+    pub fully_qualified_tycons_by_access_names: Vec<(str, EntityRef)>
+    /// Unqualified values.
+    pub unqualified_vals: Vec<(str, ValRef)>
+    /// Record field labels available by unqualified name.
+    pub field_labels: Vec<(str, RecdFieldRef)>
+    /// Entities opened into unqualified scope.
+    pub opened: Vec<EntityRef>
+}
+
+pub fn NameResolutionEnv.empty() -> NameResolutionEnv {
+    NameResolutionEnv {
+        modules_and_namespaces: Vec.new<(str, EntityRef)>()
+        fully_qualified_modules_and_namespaces: Vec.new<(str, EntityRef)>()
+        tycons_by_access_names: Vec.new<(str, EntityRef)>()
+        fully_qualified_tycons_by_access_names: Vec.new<(str, EntityRef)>()
+        unqualified_vals: Vec.new<(str, ValRef)>()
+        field_labels: Vec.new<(str, RecdFieldRef)>()
+        opened: Vec.new<EntityRef>()
+    }
+}
+
+fn ne_resolve(w: ImportWorld, eref: EntityRef) -> Option<EntityData> {
+    match resolve_entity_ref_id(w, eref, 0i64) {
+        .Some(id) => Option.Some(w.model.entity(id)),
+        .None => Option.None
+    }
+}
+
+fn ne_is_module_or_namespace(e: EntityData) -> bool {
+    (e.flags & 1u64) != 0u64
+}
+
+fn ne_add_unique_entity(mut xs: Vec<(str, EntityRef)>, name: str, eref: EntityRef) {
+    let i = 0u64
+    while i < xs.len() {
+        if xs[i].0 == name && remap_entity_ref_eq(xs[i].1.clone(), eref.clone()) {
+            return
+        }
+        i += 1u64
+    }
+    xs.push((name.clone(), eref.clone()))
+}
+
+fn ne_add_unique_val(mut xs: Vec<(str, ValRef)>, name: str, vref: ValRef) -> () {
+    let i = 0u64
+    while i < xs.len() {
+        if xs[i].0 == name {
+            match (xs[i].1.clone(), vref.clone()) {
+                (.Local { id: a }, .Local { id: b }) if a == b => return
+                _ => ()
+            }
+        }
+        i += 1u64
+    }
+    xs.push((name.clone(), vref.clone()))
+}
+
+fn ne_add_unique_field(mut xs: Vec<(str, RecdFieldRef)>, name: str, rfref: RecdFieldRef) -> () {
+    let i = 0u64
+    while i < xs.len() {
+        if xs[i].0 == name &&
+           xs[i].1.field_name == rfref.field_name &&
+           remap_entity_ref_eq(xs[i].1.tycon.clone(), rfref.tycon.clone()) {
+            return
+        }
+        i += 1u64
+    }
+    xs.push((name.clone(), rfref.clone()))
+}
+
+pub fn NameResolutionEnv.add_entity(mut nenv: NameResolutionEnv, w: ImportWorld, eref: EntityRef) {
+    match ne_resolve(w, eref.clone()) {
+        .Some(e) => {
+            let name = e.logical_name.clone()
+            if ne_is_module_or_namespace(e.clone()) {
+                ne_add_unique_entity(mut nenv.modules_and_namespaces, name.clone(), eref.clone())
+                ne_add_unique_entity(mut nenv.fully_qualified_modules_and_namespaces, name, eref)
+            } else {
+                ne_add_unique_entity(mut nenv.tycons_by_access_names, name.clone(), eref.clone())
+                ne_add_unique_entity(mut nenv.fully_qualified_tycons_by_access_names, name.clone(), eref.clone())
+                // Demangled/access name without generic arity suffix.
+                let access = ne_strip_arity(name.clone())
+                if access != name {
+                    ne_add_unique_entity(mut nenv.tycons_by_access_names, access.clone(), eref.clone())
+                    ne_add_unique_entity(mut nenv.fully_qualified_tycons_by_access_names, access, eref)
+                }
+            }
+        }
+        .None => ()
+    }
+}
+
+fn ne_strip_arity(name: str) -> str {
+    let n = name.len()
+    let i = n
+    while i > 0u64 {
+        let b = name.byte(i - 1u64)
+        if b == 96u8 {
+            return name[0u64..i - 1u64].clone()
+        }
+        if b < 48u8 || b > 57u8 {
+            return name.clone()
+        }
+        i -= 1u64
+    }
+    name.clone()
+}
+
+pub fn NameResolutionEnv.add_val(mut nenv: NameResolutionEnv, name: str, vref: ValRef) {
+    ne_add_unique_val(mut nenv.unqualified_vals, name, vref)
+}
+
+pub fn NameResolutionEnv.add_field_label(mut nenv: NameResolutionEnv, rfref: RecdFieldRef) {
+    ne_add_unique_field(mut nenv.field_labels, rfref.field_name.clone(), rfref)
+}
+
+fn ne_add_opened_module(mut nenv: NameResolutionEnv, w: ImportWorld, eref: EntityRef) {
+    let already = false
+    let i = 0u64
+    while i < nenv.opened.len() {
+        if remap_entity_ref_eq(nenv.opened[i].clone(), eref.clone()) {
+            already = true
+            break
+        }
+        i += 1u64
+    }
+    if !already {
+        nenv.opened.push(eref.clone())
+    }
+    // Add immediate child namespaces/modules/types and values from the opened entity.
+    match ne_resolve(w, eref) {
+        .Some(e) => {
+            for child_id in e.modul_type.entities.clone() {
+                let child = EntityRef.Local { id: child_id }
+                NameResolutionEnv.add_entity(mut nenv, w, child)
+            }
+            for val_id in e.modul_type.vals.clone() {
+                let vd = w.model.val_(val_id)
+                let vname = vd.logical_name.clone()
+                NameResolutionEnv.add_val(mut nenv, vname, ValRef.Local { id: val_id })
+            }
+        }
+        .None => ()
+    }
+}
+
+/// Open a module or namespace: adds its children to the unqualified environment.
+pub fn NameResolutionEnv.add_open(
+    mut nenv: NameResolutionEnv,
+    w: ImportWorld,
+    module_entity: EntityRef,
+) {
+    ne_add_opened_module(mut nenv, w, module_entity)
+}
+
+pub fn NameResolutionEnv.lookup_entities(nenv: NameResolutionEnv, name: str) -> Vec<EntityRef> {
+    let out = Vec.new<EntityRef>()
+    let i = 0u64
+    while i < nenv.modules_and_namespaces.len() {
+        if nenv.modules_and_namespaces[i].0 == name {
+            let r = nenv.modules_and_namespaces[i].1.clone()
+            let dup = false
+            for x in out.clone() {
+                if remap_entity_ref_eq(x.clone(), r.clone()) { dup = true }
+            }
+            if !dup { out.push(r) }
+        }
+        i += 1u64
+    }
+    let j = 0u64
+    while j < nenv.tycons_by_access_names.len() {
+        if nenv.tycons_by_access_names[j].0 == name {
+            let r = nenv.tycons_by_access_names[j].1.clone()
+            let dup = false
+            for x in out.clone() {
+                if remap_entity_ref_eq(x.clone(), r.clone()) { dup = true }
+            }
+            if !dup { out.push(r) }
+        }
+        j += 1u64
+    }
+    out
+}
+
+pub fn NameResolutionEnv.lookup_vals(nenv: NameResolutionEnv, name: str) -> Vec<ValRef> {
+    let out = Vec.new<ValRef>()
+    let mut_dedup = false
+    let i = 0u64
+    while i < nenv.unqualified_vals.len() {
+        if nenv.unqualified_vals[i].0 == name {
+            out.push(nenv.unqualified_vals[i].1.clone())
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn NameResolutionEnv.lookup_field_labels(nenv: NameResolutionEnv, name: str) -> Vec<RecdFieldRef> {
+    let out = Vec.new<RecdFieldRef>()
+    let i = 0u64
+    while i < nenv.field_labels.len() {
+        if nenv.field_labels[i].0 == name {
+            out.push(nenv.field_labels[i].1.clone())
+        }
+        i += 1u64
+    }
+    out
+}
+
+fn ne_child_entity(w: ImportWorld, parent: EntityRef, name: str) -> Vec<EntityRef> {
+    let out = Vec.new<EntityRef>()
+    match ne_resolve(w, parent) {
+        .Some(e) => {
+            for child_id in e.modul_type.entities.clone() {
+                let child = w.model.entity(child_id)
+                if child.logical_name == name || ne_strip_arity(child.logical_name.clone()) == name {
+                    out.push(EntityRef.Local { id: child_id })
+                }
+            }
+        }
+        .None => ()
+    }
+    out
+}
+
+pub fn NameResolutionEnv.lookup_fully_qualified_entities(nenv: NameResolutionEnv, name: str) -> Vec<EntityRef> {
+    let out = Vec.new<EntityRef>()
+    let i = 0u64
+    while i < nenv.fully_qualified_modules_and_namespaces.len() {
+        if nenv.fully_qualified_modules_and_namespaces[i].0 == name {
+            let r = nenv.fully_qualified_modules_and_namespaces[i].1.clone()
+            let dup = false
+            for x in out.clone() {
+                if remap_entity_ref_eq(x.clone(), r.clone()) { dup = true }
+            }
+            if !dup { out.push(r) }
+        }
+        i += 1u64
+    }
+    let j = 0u64
+    while j < nenv.fully_qualified_tycons_by_access_names.len() {
+        if nenv.fully_qualified_tycons_by_access_names[j].0 == name {
+            let r = nenv.fully_qualified_tycons_by_access_names[j].1.clone()
+            let dup = false
+            for x in out.clone() {
+                if remap_entity_ref_eq(x.clone(), r.clone()) { dup = true }
+            }
+            if !dup { out.push(r) }
+        }
+        j += 1u64
+    }
+    out
+}
+
+fn ne_add_fully_qualified_entity(mut nenv: NameResolutionEnv, w: ImportWorld, eref: EntityRef) {
+    match ne_resolve(w, eref.clone()) {
+        .Some(e) => {
+            let name = e.logical_name.clone()
+            if ne_is_module_or_namespace(e) {
+                ne_add_unique_entity(mut nenv.fully_qualified_modules_and_namespaces, name, eref)
+            } else {
+                ne_add_unique_entity(mut nenv.fully_qualified_tycons_by_access_names, name.clone(), eref.clone())
+                let access = ne_strip_arity(name.clone())
+                if access != name {
+                    ne_add_unique_entity(mut nenv.fully_qualified_tycons_by_access_names, access, eref)
+                }
+            }
+        }
+        .None => ()
+    }
+}
+
+fn ne_collect_world_entities(mut nenv: NameResolutionEnv, w: ImportWorld, child_ids: Vec<u32>) {
+    for id in child_ids {
+        let eref = EntityRef.Local { id }
+        ne_add_fully_qualified_entity(mut nenv, w, eref.clone())
+        match ne_resolve(w, eref) {
+            .Some(e) => {
+                let sub = e.modul_type.entities.clone()
+                ne_collect_world_entities(mut nenv, w, sub)
+            }
+            .None => ()
+        }
+    }
+}
+
+/// Build an environment with fully-qualified entity tables populated from all
+/// imported assemblies (unqualified tables remain empty until modules are opened).
+pub fn NameResolutionEnv.from_world(w: ImportWorld) -> NameResolutionEnv {
+    let nenv = NameResolutionEnv.empty()
+    for asm in w.assemblies.clone() {
+        let root = w.model.entity(asm.root)
+        ne_collect_world_entities(mut nenv, w, root.modul_type.entities.clone())
+    }
+    nenv
+}
+
+/// Resolve a long identifier to candidate entities by walking strict children.
+pub fn NameResolutionEnv.resolve_long_ident(
+    w: ImportWorld,
+    nenv: NameResolutionEnv,
+    segments: Vec<str>,
+) -> Vec<EntityRef> {
+    if segments.len() == 0u64 { return Vec.new<EntityRef>() }
+    let current = Vec.new<EntityRef>()
+    for e in nenv.lookup_entities(segments[0u64].clone()) {
+        let dup = false
+        for x in current.clone() { if remap_entity_ref_eq(x.clone(), e.clone()) { dup = true } }
+        if !dup { current.push(e.clone()) }
+    }
+    for e in nenv.lookup_fully_qualified_entities(segments[0u64].clone()) {
+        let dup = false
+        for x in current.clone() { if remap_entity_ref_eq(x.clone(), e.clone()) { dup = true } }
+        if !dup { current.push(e.clone()) }
+    }
+    let idx = 1u64
+    while idx < segments.len() {
+        if current.len() == 0u64 { return current }
+        let next = Vec.new<EntityRef>()
+        for e in current {
+            let found = ne_child_entity(w, e.clone(), segments[idx].clone())
+            for f in found {
+                let dup = false
+                for n in next.clone() {
+                    if remap_entity_ref_eq(n.clone(), f.clone()) { dup = true }
+                }
+                if !dup { next.push(f.clone()) }
+            }
+        }
+        current = next
+        idx += 1u64
+    }
+    current
+}
+
+/// Add a record type's field labels into the unqualified field-label map.
+pub fn NameResolutionEnv.add_recd_field_labels(
+    mut nenv: NameResolutionEnv,
+    w: ImportWorld,
+    tcref: EntityRef,
+) {
+    match ne_resolve(w, tcref.clone()) {
+        .Some(e) => match e.tycon_repr {
+            .FSharp { rfields, .. } => {
+                for f in rfields {
+                    let name = f.id.text.clone()
+                    NameResolutionEnv.add_field_label(mut nenv, RecdFieldRef { tycon: tcref.clone(), field_name: name })
+                }
+            }
+            _ => ()
+        },
+        .None => ()
+    }
+}

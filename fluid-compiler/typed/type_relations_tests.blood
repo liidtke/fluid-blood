@@ -1,0 +1,371 @@
+/// Tests for type relations over imported assemblies.
+namespace typed.tt
+
+fn tr_test_vec1<T>(move x: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(x)
+    v
+}
+
+fn tr_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn tr_test_ref_name(e: EntityRef) -> str {
+    match e {
+        .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone()
+        .Local { id } => "local:$id".clone()
+    }
+}
+
+fn tr_test_il_tref(asm: str, name: str) -> il.ILTypeRef {
+    il.ILTypeRef {
+        scope: il.ILScopeRef.Assembly {
+            assembly_ref: il.ILAssemblyRef {
+                name: asm.clone()
+                hash: Option.None
+                public_key: Option.None
+                retargetable: false
+                version: Option.None
+                locale: Option.None
+            }
+        }
+        enclosing: Vec.new<str>()
+        name: name.clone()
+    }
+}
+
+fn tr_test_world() -> ImportWorld needs { std.sys.Host } fails { std.sys.IoError, PickleError, ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = unpack_signature(res)?
+    let w = ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    w
+}
+
+fn tr_test_sys_ty(w: ImportWorld, name: str, nullness: NullnessInfo) -> TType fails { ImportError } {
+    let tref = import_il_type_ref(w, tr_test_il_tref("System.Runtime", name.clone()))?
+    TType.App { tcref: tref, tinst: Vec.new<TType>(), nullness }
+}
+
+fn tr_test_core_ref(w: ImportWorld, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: "FSharp.Core".clone(), path } }
+}
+
+fn tr_test_core_ty(w: ImportWorld, name: str, nullness: NullnessInfo) -> TType {
+    TType.App { tcref: tr_test_core_ref(w, name.clone()), tinst: Vec.new<TType>(), nullness }
+}
+
+fn tr_test_add_typar(mut w: ImportWorld, name: str) -> u32 {
+    let id = w.model.typars.len().to_u32()
+    let tp = default_typar()
+    tp.id = PIdent { text: name.clone(), range: PRange.dummy() }
+    tp.flags = 1028u32
+    tp.stamp = w.model.new_stamp()
+    w.model.set_typar(id, tp)
+    id
+}
+
+fn tr_test_add_tycon(
+    mut w: ImportWorld,
+    name: str,
+    kind: FSharpTyconKind,
+    flags: u64,
+) -> EntityRef {
+    let e = default_entity()
+    e.logical_name = name.clone()
+    e.flags = flags
+    e.tycon_repr = TyconRepresentation.FSharp {
+        kind: kind.clone()
+        cases: Vec.new<UnionCase>()
+        vslots: Vec.new<ValRef>()
+        rfields: Vec.new<RecdField>()
+    }
+    EntityRef.Local { id: add_entity_raw(mut w, e) }
+}
+
+fn tr_test_add_anon(
+    mut w: ImportWorld,
+    assembly: str,
+    is_struct: bool,
+    names: Vec<str>,
+) -> u32 {
+    let ids = Vec.with_capacity<PIdent>(names.len())
+    for nm in names {
+        ids.push(PIdent { text: nm.clone(), range: PRange.dummy() })
+    }
+    let id = w.model.anon_infos.len().to_u32()
+    w.model.set_anon(id, AnonInfoData {
+        assembly: assembly.clone()
+        is_struct
+        names: ids
+        stamp: w.model.new_stamp()
+    })
+    id
+}
+
+fn tr_test_app(tcref: EntityRef, tinst: Vec<TType>, nullness: NullnessInfo) -> TType {
+    TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness }
+}
+
+test "type relations: feasible equivalence and measure stripping" {
+    provide { std.sys.Host } {
+        let w = tr_test_world()?
+        let int_ty = tr_test_core_ty(w, "int", .WithoutNull)
+        let str_ty = tr_test_core_ty(w, "string", .WithoutNull)
+        let list_ref = tr_test_core_ref(w, "list`1")
+
+        let list_int = tr_test_app(list_ref.clone(), tr_test_vec1(int_ty.clone()), .Ambivalent)
+        let list_int2 = tr_test_app(list_ref.clone(), tr_test_vec1(int_ty.clone()), .WithNull)
+        let list_str = tr_test_app(list_ref.clone(), tr_test_vec1(str_ty.clone()), .Ambivalent)
+        assert type_equiv(w, list_int.clone(), list_int2.clone())
+        assert types_feasibly_equiv(0i64, w, list_int.clone(), list_int2.clone())
+        assert !types_feasibly_equiv(0i64, w, list_int.clone(), list_str.clone())
+
+        // Tuple structness and arguments are both structural.
+        let tup_ref = TType.Tuple { is_struct: false, tys: tr_test_vec2(int_ty.clone(), str_ty.clone()) }
+        let tup_ref2 = TType.Tuple { is_struct: false, tys: tr_test_vec2(int_ty.clone(), str_ty.clone()) }
+        let tup_struct = TType.Tuple { is_struct: true, tys: tr_test_vec2(int_ty.clone(), str_ty.clone()) }
+        let tup_swapped = TType.Tuple { is_struct: false, tys: tr_test_vec2(str_ty.clone(), int_ty.clone()) }
+        assert types_feasibly_equiv(0i64, w, tup_ref.clone(), tup_ref2)
+        assert !types_feasibly_equiv(0i64, w, tup_ref.clone(), tup_struct)
+        assert !types_feasibly_equiv(0i64, w, tup_ref.clone(), tup_swapped)
+
+        // Function nullness is ignored; domain/range are compared recursively.
+        let fun1 = TType.Fun {
+            domain: Box.new(int_ty.clone())
+            range: Box.new(str_ty.clone())
+            nullness: .Ambivalent
+        }
+        let fun2 = TType.Fun {
+            domain: Box.new(int_ty.clone())
+            range: Box.new(str_ty.clone())
+            nullness: .WithNull
+        }
+        let fun3 = TType.Fun {
+            domain: Box.new(str_ty.clone())
+            range: Box.new(int_ty.clone())
+            nullness: .Ambivalent
+        }
+        assert types_feasibly_equiv(0i64, w, fun1.clone(), fun2)
+        assert !types_feasibly_equiv(0i64, w, fun1, fun3)
+
+        // Anon records compare structness, assembly, names and args.
+        let anon_ref_a = tr_test_add_anon(mut w, "System.Runtime", false, Vec.new<str>())
+        let anon_ref_b = tr_test_add_anon(mut w, "System.Runtime", false, Vec.new<str>())
+        let anon_struct = tr_test_add_anon(mut w, "System.Runtime", true, Vec.new<str>())
+        let anon_named_a = tr_test_add_anon(mut w, "System.Runtime", false, tr_test_vec1("A".clone()))
+        let anon_named_b = tr_test_add_anon(mut w, "System.Runtime", false, tr_test_vec1("B".clone()))
+        let anon_other_asm = tr_test_add_anon(mut w, "Other.Runtime", false, Vec.new<str>())
+        let anon1 = TType.Anon { anon_info: anon_ref_a, tys: tr_test_vec1(int_ty.clone()) }
+        let anon2 = TType.Anon { anon_info: anon_ref_b, tys: tr_test_vec1(int_ty.clone()) }
+        let anon3 = TType.Anon { anon_info: anon_struct, tys: tr_test_vec1(int_ty.clone()) }
+        let anon4 = TType.Anon { anon_info: anon_named_a, tys: tr_test_vec1(int_ty.clone()) }
+        let anon5 = TType.Anon { anon_info: anon_named_b, tys: tr_test_vec1(int_ty.clone()) }
+        let anon6 = TType.Anon { anon_info: anon_other_asm, tys: tr_test_vec1(int_ty.clone()) }
+        assert types_feasibly_equiv(0i64, w, anon1.clone(), anon2)
+        assert !types_feasibly_equiv(0i64, w, anon1.clone(), anon3)
+        assert !types_feasibly_equiv(0i64, w, anon4, anon5)
+        assert !types_feasibly_equiv(0i64, w, anon1, anon6)
+
+        // Measure/var wildcards.
+        let tp = tr_test_add_typar(mut w, "'a")
+        let m_one = TType.Measure { measure: Measure.One }
+        let m_var = TType.Measure { measure: Measure.Var { typar: tp } }
+        assert types_feasibly_equiv(0i64, w, m_one.clone(), m_var)
+        assert types_feasibly_equiv(0i64, w, TType.Var { typar: tp, nullness: .Ambivalent }, int_ty.clone())
+        assert types_feasibly_equiv(0i64, w, int_ty.clone(), TType.Var { typar: tp, nullness: .WithoutNull })
+        assert !types_feasibly_equiv(0i64, w, int_ty.clone(), str_ty.clone())
+
+        // Measure arguments are filtered only by the strip-measures variant.
+        let app_with_measure = tr_test_app(
+            list_ref.clone(),
+            tr_test_vec2(int_ty.clone(), m_one.clone()),
+            .Ambivalent,
+        )
+        let app_plain = tr_test_app(list_ref, tr_test_vec1(int_ty.clone()), .Ambivalent)
+        assert !types_feasibly_equiv(0i64, w, app_with_measure.clone(), app_plain.clone())
+        assert types_feasibly_equivalent(true, 0i64, w, app_with_measure.clone(), app_plain.clone())
+        assert types_feasibly_equiv_strip_measures(w, app_with_measure, app_plain)
+    }
+}
+
+test "type relations: definite subsumption and reference predicates" {
+    provide { std.sys.Host } {
+        let w = tr_test_world()?
+        let obj_core = tr_test_core_ty(w, "obj", .Ambivalent)
+        let obj_raw = tr_test_sys_ty(w, "System.Object", .Ambivalent)?
+        let str_core = tr_test_core_ty(w, "string", .Ambivalent)
+        let str_raw = tr_test_sys_ty(w, "System.String", .Ambivalent)?
+        let int_core = tr_test_core_ty(w, "int", .Ambivalent)
+        let int_raw = tr_test_sys_ty(w, "System.Int32", .Ambivalent)?
+        let exc_raw = tr_test_sys_ty(w, "System.Exception", .Ambivalent)?
+
+        // obj predicate accepts both the F# core reference and System.Object.
+        assert is_obj_ty_any_nullness(w, obj_core.clone())
+        assert is_obj_ty_any_nullness(w, obj_raw.clone())
+        assert is_obj_ty_any_nullness(w, add_nullness_to_ty(w, obj_core.clone(), .WithNull))
+        assert !is_obj_ty_any_nullness(w, str_core.clone())
+        assert !is_obj_ty_any_nullness(w, int_core.clone())
+
+        // Definite subsumption: ref types under obj, value types not.
+        assert type_definitely_subsumes_type_no_coercion(0i64, w, obj_core.clone(), str_raw.clone())?
+        assert type_definitely_subsumes_type_no_coercion(0i64, w, obj_core.clone(), str_core.clone())?
+        assert type_definitely_subsumes_type_no_coercion(0i64, w, obj_raw.clone(), exc_raw.clone())?
+        assert !type_definitely_subsumes_type_no_coercion(0i64, w, obj_core.clone(), int_raw.clone())?
+        assert !type_definitely_subsumes_type_no_coercion(0i64, w, obj_core.clone(), int_core.clone())?
+        assert !type_definitely_subsumes_type_no_coercion(0i64, w, str_core.clone(), obj_core.clone())?
+        assert type_definitely_subsumes_type_no_coercion(0i64, w, str_core.clone(), str_core.clone())?
+
+        // IL interface hierarchy: String implements IComparable`1<String>.
+        let icomp_ref = import_il_type_ref(w, tr_test_il_tref("System.Runtime", "System.IComparable`1"))?
+        let icomp_str = tr_test_app(icomp_ref, tr_test_vec1(str_core.clone()), .WithoutNull)
+        assert type_definitely_subsumes_type_no_coercion(0i64, w, icomp_str.clone(), str_raw.clone())?
+
+        // Local F# interface hierarchy: DerivedIface implements BaseIface.
+        let base_ref = tr_test_add_tycon(mut w, "TRBaseIface".clone(), .Interface, 0u64)
+        let base_ty = tr_test_app(base_ref, Vec.new<TType>(), .WithoutNull)
+        let der_e = default_entity()
+        der_e.logical_name = "TRDerivedIface".clone()
+        der_e.tycon_repr = TyconRepresentation.FSharp {
+            kind: .Interface
+            cases: Vec.new<UnionCase>()
+            vslots: Vec.new<ValRef>()
+            rfields: Vec.new<RecdField>()
+        }
+        let der_ifs = Vec.with_capacity<(TType, bool)>(1u64)
+        der_ifs.push((base_ty.clone(), false))
+        der_e.tcaug.interfaces = der_ifs
+        let der_ref = EntityRef.Local { id: add_entity_raw(mut w, der_e) }
+        let der_ty = tr_test_app(der_ref, Vec.new<TType>(), .WithoutNull)
+        assert type_definitely_subsumes_type_no_coercion(0i64, w, base_ty.clone(), der_ty.clone())?
+
+        // Reference predicates.
+        assert is_ref_ty(w, str_core.clone())
+        assert is_ref_ty(w, str_raw.clone())
+        assert is_ref_ty(w, obj_core.clone())
+        assert !is_ref_ty(w, int_core.clone())
+        assert !is_ref_ty(w, int_raw.clone())
+        let tup_ref = TType.Tuple { is_struct: false, tys: tr_test_vec1(int_core.clone()) }
+        let tup_struct = TType.Tuple { is_struct: true, tys: tr_test_vec1(int_core.clone()) }
+        assert is_ref_ty(w, tup_ref)
+        assert !is_ref_ty(w, tup_struct)
+        let arr1 = mk_array_ty(w, 1u64, .Ambivalent, int_core.clone())
+        assert is_ref_ty(w, arr1)
+        let fun_ty = mk_fun_ty(w, int_core.clone(), str_core.clone())
+        assert is_ref_ty(w, fun_ty)
+        let unit_ty = tr_test_core_ty(w, "unit", .WithoutNull)
+        assert is_ref_ty(w, unit_ty)
+
+        let anon_ref_id = tr_test_add_anon(mut w, "System.Runtime", false, Vec.new<str>())
+        let anon_struct_id = tr_test_add_anon(mut w, "System.Runtime", true, Vec.new<str>())
+        let anon_ref = TType.Anon { anon_info: anon_ref_id, tys: tr_test_vec1(int_core.clone()) }
+        let anon_struct = TType.Anon { anon_info: anon_struct_id, tys: tr_test_vec1(int_core.clone()) }
+        assert is_ref_ty(w, anon_ref)
+        assert !is_ref_ty(w, anon_struct)
+
+        let union_ref = tr_test_add_tycon(mut w, "TRUnion".clone(), .Union, 0u64)
+        let union_struct = tr_test_add_tycon(mut w, "TRStructUnion".clone(), .Union, 32u64)
+        let recd_ref = tr_test_add_tycon(mut w, "TRRecd".clone(), .Record, 0u64)
+        let recd_struct = tr_test_add_tycon(mut w, "TRStructRecd".clone(), .Record, 32u64)
+        let class_ref = tr_test_add_tycon(mut w, "TRClass".clone(), .Class, 0u64)
+        let iface_ref2 = tr_test_add_tycon(mut w, "TRIface".clone(), .Interface, 0u64)
+        let struct_ref = tr_test_add_tycon(mut w, "TRStruct".clone(), .Struct, 0u64)
+        let enum_ref = tr_test_add_tycon(mut w, "TREnum".clone(), .Enum, 0u64)
+        assert is_ref_ty(w, tr_test_app(union_ref, Vec.new<TType>(), .Ambivalent))
+        assert !is_ref_ty(w, tr_test_app(union_struct, Vec.new<TType>(), .Ambivalent))
+        assert is_ref_ty(w, tr_test_app(recd_ref, Vec.new<TType>(), .Ambivalent))
+        assert !is_ref_ty(w, tr_test_app(recd_struct, Vec.new<TType>(), .Ambivalent))
+        assert is_ref_ty(w, tr_test_app(class_ref, Vec.new<TType>(), .Ambivalent))
+        assert is_ref_ty(w, tr_test_app(iface_ref2, Vec.new<TType>(), .Ambivalent))
+        assert !is_ref_ty(w, tr_test_app(struct_ref, Vec.new<TType>(), .Ambivalent))
+        assert !is_ref_ty(w, tr_test_app(enum_ref, Vec.new<TType>(), .Ambivalent))
+    }
+}
+
+test "type relations: feasible subsumption and unique supertypes" {
+    provide { std.sys.Host } {
+        let w = tr_test_world()?
+        let obj_core = tr_test_core_ty(w, "obj", .Ambivalent)
+        let obj_raw = tr_test_sys_ty(w, "System.Object", .Ambivalent)?
+        let str_core = tr_test_core_ty(w, "string", .Ambivalent)
+        let str_raw = tr_test_sys_ty(w, "System.String", .Ambivalent)?
+        let int_core = tr_test_core_ty(w, "int", .Ambivalent)
+        let int_raw = tr_test_sys_ty(w, "System.Int32", .Ambivalent)?
+
+        // Coercion allows value types under obj; no-coercion does not.
+        assert type_feasibly_subsumes_type(0i64, w, obj_core.clone(), .CanCoerce, int_core.clone())?
+        assert !type_feasibly_subsumes_type(0i64, w, obj_core.clone(), .NoCoerce, int_core.clone())?
+        assert type_feasibly_subsumes_type(0i64, w, obj_core.clone(), .NoCoerce, str_core.clone())?
+        assert type_feasibly_subsumes_type(0i64, w, obj_raw.clone(), .CanCoerce, int_raw.clone())?
+        assert !type_feasibly_subsumes_type(0i64, w, int_core.clone(), .NoCoerce, str_core.clone())?
+        assert !type_feasibly_subsumes_type(0i64, w, int_core.clone(), .CanCoerce, str_core.clone())?
+        // A value struct without interfaces needs coercion to flow to obj.
+        let struct_ref = tr_test_add_tycon(mut w, "TRValueStruct".clone(), .Struct, 0u64)
+        let struct_ty = tr_test_app(struct_ref, Vec.new<TType>(), .Ambivalent)
+        assert type_feasibly_subsumes_type(0i64, w, obj_core.clone(), .CanCoerce, struct_ty.clone())?
+        assert !type_feasibly_subsumes_type(0i64, w, obj_core.clone(), .NoCoerce, struct_ty.clone())?
+
+        // Interfaces of a value type and of a reference type.
+        let icomp_ref = import_il_type_ref(w, tr_test_il_tref("System.Runtime", "System.IComparable`1"))?
+        let icomp_int = tr_test_app(icomp_ref.clone(), tr_test_vec1(int_core.clone()), .WithoutNull)
+        assert type_feasibly_subsumes_type(0i64, w, icomp_int.clone(), .NoCoerce, int_raw.clone())?
+        let icomp_str = tr_test_app(icomp_ref, tr_test_vec1(str_core.clone()), .WithoutNull)
+        assert type_feasibly_subsumes_type(0i64, w, icomp_str.clone(), .NoCoerce, str_raw.clone())?
+
+        // Supertype check for a local F# class.
+        let base_ref = tr_test_add_tycon(mut w, "TRBaseClass".clone(), .Class, 0u64)
+        let base_ty = tr_test_app(base_ref, Vec.new<TType>(), .WithoutNull)
+        let der_e = default_entity()
+        der_e.logical_name = "TRDerivedClass".clone()
+        der_e.tycon_repr = TyconRepresentation.FSharp {
+            kind: .Class
+            cases: Vec.new<UnionCase>()
+            vslots: Vec.new<ValRef>()
+            rfields: Vec.new<RecdField>()
+        }
+        der_e.tcaug.super = Option.Some(base_ty.clone())
+        let der_ref = EntityRef.Local { id: add_entity_raw(mut w, der_e) }
+        let der_ty = tr_test_app(der_ref, Vec.new<TType>(), .WithoutNull)
+        assert type_feasibly_subsumes_type(0i64, w, base_ty.clone(), .NoCoerce, der_ty.clone())?
+        assert type_definitely_subsumes_type_no_coercion(0i64, w, base_ty.clone(), der_ty.clone())?
+        assert !type_feasibly_subsumes_type(0i64, w, der_ty.clone(), .NoCoerce, base_ty.clone())?
+
+        // Tuples use feasible equivalence.
+        let tup_ref = TType.Tuple { is_struct: false, tys: tr_test_vec1(int_core.clone()) }
+        let tup_ref2 = TType.Tuple { is_struct: false, tys: tr_test_vec1(int_core.clone()) }
+        let tup_struct = TType.Tuple { is_struct: true, tys: tr_test_vec1(int_core.clone()) }
+        assert type_feasibly_subsumes_type(0i64, w, tup_ref.clone(), .NoCoerce, tup_ref2)?
+        assert !type_feasibly_subsumes_type(0i64, w, tup_ref, .NoCoerce, tup_struct)?
+
+        // Unique feasible supertype: first supertype satisfying the target.
+        let str_null = tr_test_sys_ty(w, "System.String", .WithNull)?
+        match find_unique_feasible_supertype(w, obj_core.clone(), str_null)? {
+            .Some(sup) => {
+                assert type_equiv(w, sup.clone(), obj_core.clone())
+                match sup {
+                    .App { nullness, .. } => assert nullness is .WithNull
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        let iclone_ref = import_il_type_ref(w, tr_test_il_tref("System.Runtime", "System.ICloneable"))?
+        let iclone_ty = tr_test_app(iclone_ref, Vec.new<TType>(), .WithoutNull)
+        match find_unique_feasible_supertype(w, iclone_ty.clone(), str_raw.clone())? {
+            .Some(sup) => assert type_equiv(w, sup, iclone_ty.clone())
+            .None => assert false
+        }
+        assert find_unique_feasible_supertype(w, int_core.clone(), str_raw)?.is_none()
+    }
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "projdump"
+    entry: "projdump.main"
+    deps: [
+        Dep { name: "project" }
+    ]
+}

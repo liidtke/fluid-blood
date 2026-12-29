@@ -1,0 +1,7 @@
+id=conformance/inference/E_LeftToRightOverloadResolution01.fsx
+compile_exit=1
+accepted=false
+error_codes=FS0041,FS0041
+error_count=2
+ran=false
+run_exit=

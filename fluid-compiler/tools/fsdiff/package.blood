@@ -1,0 +1,4 @@
+Package {
+    name: "fsdiff"
+    entry: "fsdiff.main"
+}

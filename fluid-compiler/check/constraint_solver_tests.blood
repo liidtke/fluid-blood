@@ -1,0 +1,318 @@
+/// Tests for the ConstraintSolver spike slice (M0.5).
+namespace check
+
+fn rng(line: u32) -> typed.Range {
+    typed.Range.make(typed.FileId { raw: 0 }, line, 0, line, 4)
+}
+
+fn int_ty() -> typed.TType {
+    typed.TType.App(typed.EntityRef { scope: typed.ScopeId { raw: 9 }, id: typed.EntityId { raw: 1 } }, Vec.new<typed.TType>())
+}
+
+fn string_ty() -> typed.TType {
+    typed.TType.App(typed.EntityRef { scope: typed.ScopeId { raw: 9 }, id: typed.EntityId { raw: 2 } }, Vec.new<typed.TType>())
+}
+
+fn app1(scope: u32, id: u32, move arg: typed.TType) -> typed.TType {
+    let args = Vec.with_capacity<typed.TType>(1)
+    args.push(arg)
+    typed.TType.App(typed.EntityRef { scope: typed.ScopeId { raw: scope }, id: typed.EntityId { raw: id } }, args)
+}
+
+fn app2(scope: u32, id: u32, move a: typed.TType, move b: typed.TType) -> typed.TType {
+    let args = Vec.with_capacity<typed.TType>(2)
+    args.push(a)
+    args.push(b)
+    typed.TType.App(typed.EntityRef { scope: typed.ScopeId { raw: scope }, id: typed.EntityId { raw: id } }, args)
+}
+
+fn capture_attempt(mut s: Solver, move a: typed.TType, move b: typed.TType, r: typed.Range) -> Option<typed.CompileError> fails { typed.Stop } {
+    s.attempt_unify(move a, move b, r, .NoContext)?
+}
+
+test "unify solves inference variables and strips chains" {
+    let s = Solver.new()
+    let r = rng(1)
+    let v1 = s.fresh_compgen(r)
+    let v2 = s.fresh_compgen(r)
+    assert s.store.solution(v1).is_none()
+    assert strip_ty_eqns(s, typed.TType.Var(v1)) == typed.TType.Var(v1)
+
+    // ?v1 = ?v2, then ?v1 = int follows the chain and solves ?v2.
+    s.unify_types(typed.TType.Var(v1), typed.TType.Var(v2), r, .NoContext)?
+    assert s.store.solution(v1) == .Some(typed.TType.Var(v2))
+    s.unify_types(typed.TType.Var(v1), int_ty(), r, .NoContext)?
+    assert s.store.solution(v2) == .Some(int_ty())
+    assert strip_ty_eqns(s, typed.TType.Var(v1)) == int_ty()
+    assert s.store.count() == 2
+}
+
+test "application unification matches head and arguments in order" {
+    let s = Solver.new()
+    let r = rng(2)
+    let a = s.fresh_compgen(r)
+    let b = s.fresh_compgen(r)
+    let lhs = app2(4, 7, typed.TType.Var(a), int_ty())
+    let rhs = app2(4, 7, string_ty(), typed.TType.Var(b))
+    s.unify_types(move lhs, move rhs, r, .NoContext)?
+    assert s.store.solution(a) == .Some(string_ty())
+    assert s.store.solution(b) == .Some(int_ty())
+
+    // Head mismatch reports FS0001 and the equation range.
+    let err = capture_attempt(mut s, app1(4, 7, int_ty()), app1(4, 8, int_ty()), rng(3))? ?? {
+        typed.CompileError { number: typed.ErrorNumber { raw: 0 }, range: rng(0), message: "", detail: "" }
+    }
+    assert err.number.raw == 1
+    assert err.range == rng(3)
+    assert err.detail.contains("do not match") == false
+    assert err.detail.contains("is not compatible with")
+
+    // Arity mismatch is a type error too, not a trap.
+    let arity_err = capture_attempt(mut s, app1(4, 7, int_ty()), app2(4, 7, int_ty(), int_ty()), rng(4))?
+    assert arity_err.is_some()
+    assert (arity_err ?? {
+        typed.CompileError { number: typed.ErrorNumber { raw: 0 }, range: rng(0), message: "", detail: "" }
+    }).number.raw == 1
+}
+
+test "function, tuple and anonymous record unification are structural" {
+    let s = Solver.new()
+    let r = rng(5)
+    let a = s.fresh_compgen(r)
+    s.unify_types(
+        typed.TType.Fun(typed.TType.Var(a), int_ty()),
+        typed.TType.Fun(string_ty(), int_ty()),
+        r,
+        .NoContext,
+    )?
+    assert s.store.solution(a) == .Some(string_ty())
+
+    let t1 = Vec.with_capacity<typed.TType>(2)
+    t1.push(int_ty())
+    t1.push(string_ty())
+    let t2 = Vec.with_capacity<typed.TType>(2)
+    t2.push(int_ty())
+    t2.push(string_ty())
+    s.unify_types(typed.TType.Tuple(false, t1), typed.TType.Tuple(false, t2), r, .NoContext)?
+
+    // Tuple structness is part of the type.
+    let t3 = Vec.with_capacity<typed.TType>(2)
+    t3.push(int_ty())
+    t3.push(string_ty())
+    let t4 = Vec.with_capacity<typed.TType>(2)
+    t4.push(int_ty())
+    t4.push(string_ty())
+    assert capture_attempt(mut s, typed.TType.Tuple(true, t3), typed.TType.Tuple(false, t4), rng(6))?.is_some()
+
+    let f1 = Vec.with_capacity<(str, typed.TType)>(1)
+    f1.push(("x", int_ty()))
+    let f2 = Vec.with_capacity<(str, typed.TType)>(1)
+    f2.push(("x", int_ty()))
+    s.unify_types(typed.TType.Anon(f1), typed.TType.Anon(f2), r, .NoContext)?
+    let f3 = Vec.with_capacity<(str, typed.TType)>(1)
+    f3.push(("y", int_ty()))
+    let f4 = Vec.with_capacity<(str, typed.TType)>(1)
+    f4.push(("x", int_ty()))
+    assert capture_attempt(mut s, typed.TType.Anon(f3), typed.TType.Anon(f4), rng(7))?.is_some()
+}
+
+test "occurs check and rigid variables fail without mutating the store" {
+    let s = Solver.new()
+    let r = rng(8)
+    let v = s.fresh_compgen(r)
+    let cyclic = typed.TType.Fun(typed.TType.Var(v), int_ty())
+    let err = capture_attempt(mut s, typed.TType.Var(v), cyclic.clone(), r)? ?? {
+        typed.CompileError { number: typed.ErrorNumber { raw: 0 }, range: rng(0), message: "", detail: "" }
+    }
+    assert err.number.raw == 1
+    assert err.detail.contains("occurs")
+    assert s.store.solution(v).is_none()
+
+    let rigid = s.fresh_typar("'T", typed.TyparFlags.rigid(), r)
+    let rerr = capture_attempt(mut s, typed.TType.Var(rigid), int_ty(), r)? ?? {
+        typed.CompileError { number: typed.ErrorNumber { raw: 0 }, range: rng(0), message: "", detail: "" }
+    }
+    assert rerr.detail.contains("rigid")
+    assert s.store.solution(rigid).is_none()
+
+    // The store still accepts unrelated successful work.
+    s.unify_types(typed.TType.Var(v), string_ty(), r, .NoContext)?
+    assert s.store.solution(v) == .Some(string_ty())
+}
+
+test "subsumption handles function variance and deferred coercion constraints" {
+    let s = Solver.new()
+    let r = rng(9)
+
+    // (fp -> string) <: (int -> string) solves fp = int (domain is contravariant).
+    let fp = s.fresh_compgen(r)
+    s.subsume_type(
+        typed.TType.Fun(typed.TType.Var(fp), string_ty()),
+        typed.TType.Fun(int_ty(), string_ty()),
+        r,
+    )?
+    assert s.store.solution(fp) == .Some(int_ty())
+
+    // A coercion constraint added before the variable is solved is discharged when solved.
+    let v = s.fresh_compgen(r)
+    s.add_coerces_to(v, typed.TType.Fun(int_ty(), string_ty()), r)?
+    let fp2 = s.fresh_compgen(r)
+    s.unify_types(
+        typed.TType.Var(v),
+        typed.TType.Fun(typed.TType.Var(fp2), string_ty()),
+        r,
+        .NoContext,
+    )?
+    assert s.store.solution(v) == .Some(typed.TType.Fun(typed.TType.Var(fp2), string_ty()))
+    assert s.store.solution(fp2) == .Some(int_ty())
+    assert s.store.constraint_count(v) == 1
+
+    // A definite coercion mismatch fails.
+    let err = try {
+        s.subsume_type(int_ty(), string_ty(), rng(10))?
+        false
+    } catch {
+        typed.CompileError { .. } => true
+        _ => ?
+    }
+    assert err
+}
+
+test "try_unify rolls back partial solutions and records nothing" {
+    let s = Solver.new()
+    let r = rng(11)
+    let v = s.fresh_compgen(r)
+    let good_app = app2(4, 7, typed.TType.Var(v), int_ty())
+    let bad_app = app2(4, 7, string_ty(), string_ty())
+    let ok = s.try_unify(good_app, bad_app, r)?
+    assert !ok
+    // ?v = string was attempted before the second argument failed; it must be undone.
+    assert s.store.solution(v).is_none()
+    assert s.error_count() == 0
+
+    let good_app2 = app2(4, 7, typed.TType.Var(v), int_ty())
+    let ok_app = app2(4, 7, string_ty(), int_ty())
+    assert s.try_unify(good_app2, ok_app, r)?
+    assert s.store.solution(v) == .Some(string_ty())
+}
+
+test "check_equations recovers from each error and keeps diagnostic order" {
+    let s = Solver.new()
+    let v = s.fresh_compgen(rng(12))
+    let equations = Vec.with_capacity<Equation>(4)
+    equations.push(Equation.make(int_ty(), int_ty(), rng(12)))
+    equations.push(Equation.make(int_ty(), string_ty(), rng(13)))
+    equations.push(Equation.make(typed.TType.Fun(int_ty(), int_ty()), int_ty(), rng(14)))
+    equations.push(Equation { lhs: typed.TType.Var(v), rhs: string_ty(), range: rng(15), ctx: .ReturnInComputationExpression })
+    let failed = s.check_equations(move equations)?
+    assert failed == 2
+    assert s.error_count() == 2
+    let diags = s.diagnostics()
+    assert diags.len() == 2
+    assert diags[0].range == rng(13)
+    assert diags[1].range == rng(14)
+    assert diags[0].number.raw == 1
+    assert s.store.solution(v) == .Some(string_ty())
+}
+
+test "instantiate forall creates fresh variables and remaps structurally" {
+    let s = Solver.new()
+    let r = rng(16)
+    let old_tp = typed.TyparId { raw: 900 }
+    let bound = Vec.with_capacity<typed.TyparId>(1)
+    bound.push(old_tp)
+    let schema = typed.TType.Forall(bound, typed.TType.Fun(typed.TType.Var(old_tp), typed.TType.Var(old_tp)))
+
+    let inst1 = s.instantiate(schema, r)
+    let inst2 = s.instantiate(schema, r)
+    assert inst1 != inst2
+    assert s.store.count() == 2
+
+    let first = match inst1 {
+        .Fun(d, _) => match d {
+            .Var(id) => id
+            _ => typed.TyparId { raw: 9999 }
+        }
+        _ => typed.TyparId { raw: 9999 }
+    }
+    let second = match inst2 {
+        .Fun(d, _) => match d {
+            .Var(id) => id
+            _ => typed.TyparId { raw: 9999 }
+        }
+        _ => typed.TyparId { raw: 9999 }
+    }
+    assert first.raw != second.raw
+
+    s.unify_types(inst1, typed.TType.Fun(int_ty(), int_ty()), r, .NoContext)?
+    assert s.store.solution(first) == .Some(int_ty())
+    assert s.store.solution(second).is_none()
+}
+
+test "freeze publishes immutable Typar values into a file arena" {
+    let s = Solver.new()
+    let r = rng(17)
+    let v1 = s.fresh_compgen(r)
+    let v2 = s.fresh_compgen(r)
+    s.unify_types(typed.TType.Var(v1), int_ty(), r, .NoContext)?
+    assert !s.store.all_flexible_solved()
+    s.unify_types(typed.TType.Var(v2), string_ty(), r, .NoContext)?
+    assert s.store.all_flexible_solved()
+
+    let frozen = s.store.freeze()
+    assert frozen.len() == 2
+    assert frozen[0].solution == .Some(int_ty())
+    assert frozen[1].solution == .Some(string_ty())
+
+    let a = typed.FileArena.new()
+    for tp in move frozen {
+        let expected = a.next_typar_id()
+        assert tp.id == expected
+        let _ = a.add_typar(move tp)
+    }
+    assert a.typar_count() == 2
+    match a.typar(typed.TyparId { raw: 1 }) {
+        .Some(got) => assert got.solution == .Some(string_ty())
+        .None => assert false
+    }
+}
+
+fn solve_case(i: u64) -> u64 {
+    let s = Solver.new()
+    let range = typed.Range.make(typed.FileId { raw: i.to_u32() }, 1, 0, 1, 1)
+    let v = s.fresh_compgen(range)
+    if i % 2 == 0 {
+        let ok = s.try_unify(typed.TType.Var(v), int_ty(), range) ?? false
+        if ok { i * 31 + 7 } else { 0 }
+    } else {
+        let es = Vec.with_capacity<Equation>(2)
+        es.push(Equation.make(int_ty(), string_ty(), rng(1)))
+        es.push(Equation { lhs: typed.TType.Var(v), rhs: int_ty(), range: rng(2), ctx: .NoContext })
+        let failed = s.check_equations(move es) ?? 1
+        failed + i
+    }
+}
+
+test "parallel solver runs are deterministic and isolated" {
+    let n: u64 = 64
+    let items = Vec.with_capacity<u64>(n)
+    for i in 0..n {
+        items.push(i)
+    }
+    let serial = Vec.with_capacity<u64>(n)
+    for i in 0..n {
+        serial.push(solve_case(i))
+    }
+    let parallel = provide { std.tasks.PoolTasks } {
+        std.tasks.par_map(items, solve_case)
+    }
+    assert parallel.len() == serial.len()
+    for i in 0..n {
+        assert parallel[i] == serial[i]
+    }
+}
+
+test "deep type trees unify without cloning per level" {
+    assert probe_deep(400)?
+    assert probe_deep_iter(5000)?
+}

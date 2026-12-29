@@ -1,0 +1,610 @@
+/// Abstract IL data model (port of reference `AbstractIL/il.fsi` semantic shapes).
+/// Collections are eager `Vec` values; metadata indices are preserved for dumps/import.
+namespace il
+
+pub struct ILVersionInfo {
+    pub major: u16
+    pub minor: u16
+    pub build: u16
+    pub revision: u16
+}
+
+pub enum PublicKey {
+    Key { bytes: Vec<u8> }
+    Token { bytes: Vec<u8> }
+}
+
+pub struct ILAssemblyRef {
+    pub name: str
+    pub hash: Option<Vec<u8>>
+    pub public_key: Option<PublicKey>
+    pub retargetable: bool
+    pub version: Option<ILVersionInfo>
+    pub locale: Option<str>
+}
+
+pub struct ILModuleRef {
+    pub name: str
+    pub has_metadata: bool
+    pub hash: Option<Vec<u8>>
+}
+
+pub enum ILScopeRef {
+    Local
+    Module { module_ref: ILModuleRef }
+    Assembly { assembly_ref: ILAssemblyRef }
+    PrimaryAssembly
+}
+
+pub enum ILArgConvention {
+    Default
+    CDecl
+    StdCall
+    ThisCall
+    FastCall
+    VarArg
+}
+
+pub enum ILThisConvention {
+    Instance
+    InstanceExplicit
+    Static
+}
+
+pub struct ILCallingConv {
+    pub this_conv: ILThisConvention
+    pub arg_conv: ILArgConvention
+}
+
+pub fn ILCallingConv.static() -> ILCallingConv {
+    ILCallingConv { this_conv: .Static, arg_conv: .Default }
+}
+
+pub fn ILCallingConv.instance() -> ILCallingConv {
+    ILCallingConv { this_conv: .Instance, arg_conv: .Default }
+}
+
+pub struct ILArrayBound {
+    pub lower: Option<i32>
+    pub size: Option<i32>
+}
+
+pub struct ILArrayShape {
+    pub bounds: Vec<ILArrayBound>
+}
+
+pub fn ILArrayShape.single_dimensional() -> ILArrayShape {
+    let bounds = Vec.with_capacity<ILArrayBound>(1u64)
+    bounds.push(ILArrayBound { lower: .Some(0), size: .None })
+    ILArrayShape { bounds }
+}
+
+pub enum ILGenericVariance {
+    NonVariant
+    CoVariant
+    ContraVariant
+}
+
+pub struct ILTypeRef {
+    pub scope: ILScopeRef
+    pub enclosing: Vec<str>
+    pub name: str
+}
+
+pub struct ILTypeSpec {
+    pub type_ref: ILTypeRef
+    pub generic_args: Vec<ILType>
+}
+
+pub enum ILType {
+    Void
+    Array { shape: ILArrayShape, elem: ILType }
+    Value { spec: ILTypeSpec }
+    Boxed { spec: ILTypeSpec }
+    Ptr { ty: ILType }
+    Byref { ty: ILType }
+    FunctionPointer { sig: ILCallingSignature }
+    TypeVar { index: u16 }
+    Modified { required: bool, modifier: ILTypeRef, ty: ILType }
+}
+
+pub struct ILCallingSignature {
+    pub calling_conv: ILCallingConv
+    pub arg_types: Vec<ILType>
+    pub return_type: ILType
+}
+
+pub struct InterfaceImpl {
+    pub idx: i32
+    pub ty: ILType
+    pub custom_attrs: Vec<ILAttribute>
+}
+
+pub struct ILMethodRef {
+    pub declaring_type_ref: ILTypeRef
+    pub calling_conv: ILCallingConv
+    pub name: str
+    pub generic_arity: i32
+    pub arg_types: Vec<ILType>
+    pub return_type: ILType
+}
+
+pub struct ILFieldRef {
+    pub declaring_type_ref: ILTypeRef
+    pub name: str
+    pub ty: ILType
+}
+
+pub struct ILMethodSpec {
+    pub declaring_type: ILType
+    pub method_ref: ILMethodRef
+    pub generic_args: Vec<ILType>
+}
+
+pub struct ILFieldSpec {
+    pub field_ref: ILFieldRef
+    pub declaring_type: ILType
+}
+
+pub enum ILFieldInit {
+    String { value: str }
+    Bool { value: bool }
+    Char { value: u16 }
+    Int8 { value: i8 }
+    Int16 { value: i16 }
+    Int32 { value: i32 }
+    Int64 { value: i64 }
+    UInt8 { value: u8 }
+    UInt16 { value: u16 }
+    UInt32 { value: u32 }
+    UInt64 { value: u64 }
+    Single { bits: u32 }
+    Double { bits: u64 }
+    Null
+}
+
+pub enum ILMemberAccess {
+    Assembly
+    CompilerControlled
+    FamilyAndAssembly
+    FamilyOrAssembly
+    Family
+    Private
+    Public
+}
+
+pub enum ILAttribElem {
+    String { value: Option<str> }
+    Bool { value: bool }
+    Char { value: u16 }
+    SByte { value: i8 }
+    Int16 { value: i16 }
+    Int32 { value: i32 }
+    Int64 { value: i64 }
+    Byte { value: u8 }
+    UInt16 { value: u16 }
+    UInt32 { value: u32 }
+    UInt64 { value: u64 }
+    Single { bits: u32 }
+    Double { bits: u64 }
+    Null
+    Type { ty: Option<ILType> }
+    TypeRef { ty_ref: Option<ILTypeRef> }
+    Array { elem_ty: ILType, elems: Vec<ILAttribElem> }
+    Enum { enum_ty: ILType, value: ILAttribElem }
+}
+
+pub struct ILAttributeNamedArg {
+    pub name: str
+    pub ty: ILType
+    pub is_property: bool
+    pub value: ILAttribElem
+}
+
+pub enum ILAttribute {
+    Encoded { method: ILMethodSpec, data: Vec<u8>, elements: Vec<ILAttribElem> }
+    Decoded { method: ILMethodSpec, fixed_args: Vec<ILAttribElem>, named_args: Vec<ILAttributeNamedArg> }
+}
+
+pub struct ILParameter {
+    pub name: Option<str>
+    pub ty: ILType
+    pub default: Option<ILFieldInit>
+    pub marshal: Option<ILNativeType>
+    pub is_in: bool
+    pub is_out: bool
+    pub is_optional: bool
+    pub custom_attrs: Vec<ILAttribute>
+    pub metadata_index: i32
+}
+
+pub struct ILReturn {
+    pub marshal: Option<ILNativeType>
+    pub ty: ILType
+    pub custom_attrs: Vec<ILAttribute>
+    pub metadata_index: i32
+}
+
+pub enum ILSecurityAction {
+    Request
+    Demand
+    Assert
+    Deny
+    PermitOnly
+    LinkCheck
+    InheritCheck
+    ReqMin
+    ReqOpt
+    ReqRefuse
+    PreJitGrant
+    PreJitDeny
+    NonCasDemand
+    NonCasLinkDemand
+    NonCasInheritance
+    LinkDemandChoice
+    InheritanceDemandChoice
+    DemandChoice
+}
+
+pub struct ILSecurityDecl {
+    pub action: ILSecurityAction
+    pub data: Vec<u8>
+}
+
+pub enum PInvokeCallingConvention {
+    None
+    Cdecl
+    Stdcall
+    Thiscall
+    Fastcall
+    WinApi
+}
+
+pub enum PInvokeCharEncoding {
+    None
+    Ansi
+    Unicode
+    Auto
+}
+
+pub enum PInvokeCharBestFit {
+    UseAssembly
+    Enabled
+    Disabled
+}
+
+pub enum PInvokeThrowOnUnmappableChar {
+    UseAssembly
+    Enabled
+    Disabled
+}
+
+pub struct PInvokeMethod {
+    pub where_: ILModuleRef
+    pub name: str
+    pub calling_conv: PInvokeCallingConvention
+    pub char_encoding: PInvokeCharEncoding
+    pub no_mangle: bool
+    pub last_error: bool
+    pub throw_on_unmappable_char: PInvokeThrowOnUnmappableChar
+    pub char_best_fit: PInvokeCharBestFit
+}
+
+pub struct ILOverridesSpec {
+    pub method_ref: ILMethodRef
+    pub declaring_type: ILType
+}
+
+pub enum MethodBody {
+    IL
+    PInvoke { value: PInvokeMethod }
+    Abstract
+    Native
+    NotAvailable
+}
+
+pub struct ILGenericParameterDef {
+    pub name: str
+    pub constraints: Vec<ILType>
+    pub variance: ILGenericVariance
+    pub has_reference_type_constraint: bool
+    pub has_not_nullable_value_type_constraint: bool
+    pub has_default_constructor_constraint: bool
+    pub has_allows_ref_struct: bool
+    pub custom_attrs: Vec<ILAttribute>
+    pub metadata_index: i32
+}
+
+pub struct ILMethodDef {
+    pub name: str
+    pub attributes: u32
+    pub impl_attributes: u32
+    pub calling_conv: ILCallingConv
+    pub parameters: Vec<ILParameter>
+    pub return_: ILReturn
+    pub body: MethodBody
+    pub is_entry_point: bool
+    pub generic_params: Vec<ILGenericParameterDef>
+    pub security_decls: Vec<ILSecurityDecl>
+    pub custom_attrs: Vec<ILAttribute>
+    pub metadata_index: i32
+}
+
+pub struct ILFieldDef {
+    pub name: str
+    pub field_type: ILType
+    pub attributes: u32
+    pub data: Option<Vec<u8>>
+    pub literal_value: Option<ILFieldInit>
+    pub offset: Option<i32>
+    pub marshal: Option<ILNativeType>
+    pub custom_attrs: Vec<ILAttribute>
+    pub metadata_index: i32
+}
+
+pub struct ILEventDef {
+    pub event_type: Option<ILType>
+    pub name: str
+    pub attributes: u32
+    pub add_method: ILMethodRef
+    pub remove_method: ILMethodRef
+    pub fire_method: Option<ILMethodRef>
+    pub other_methods: Vec<ILMethodRef>
+    pub custom_attrs: Vec<ILAttribute>
+    pub metadata_index: i32
+}
+
+pub struct ILPropertyDef {
+    pub name: str
+    pub attributes: u32
+    pub set_method: Option<ILMethodRef>
+    pub get_method: Option<ILMethodRef>
+    pub calling_conv: ILThisConvention
+    pub property_type: ILType
+    pub init: Option<ILFieldInit>
+    pub args: Vec<ILType>
+    pub custom_attrs: Vec<ILAttribute>
+    pub metadata_index: i32
+}
+
+pub struct ILMethodImplDef {
+    pub overrides: ILOverridesSpec
+    pub override_by: ILMethodSpec
+}
+
+pub struct ILTypeDefLayoutInfo {
+    pub size: Option<i32>
+    pub pack: Option<u16>
+}
+
+pub enum ILTypeDefLayout {
+    Auto
+    Sequential { info: ILTypeDefLayoutInfo }
+    Explicit { info: ILTypeDefLayoutInfo }
+    Extended
+}
+
+pub enum ILTypeInit {
+    BeforeField
+    OnAny
+}
+
+pub enum ILDefaultPInvokeEncoding {
+    Ansi
+    Auto
+    Unicode
+}
+
+pub enum ILTypeDefAccess {
+    Public
+    Private
+    Nested { access: ILMemberAccess }
+}
+
+pub struct ILTypeDef {
+    pub name: str
+    pub attributes: u32
+    pub layout: ILTypeDefLayout
+    pub implements: Vec<InterfaceImpl>
+    pub generic_params: Vec<ILGenericParameterDef>
+    pub extends: Option<ILType>
+    pub methods: Vec<ILMethodDef>
+    pub nested_types: Vec<ILTypeDef>
+    pub fields: Vec<ILFieldDef>
+    pub method_impls: Vec<ILMethodImplDef>
+    pub events: Vec<ILEventDef>
+    pub properties: Vec<ILPropertyDef>
+    pub additional_flags: u32
+    pub security_decls: Vec<ILSecurityDecl>
+    pub custom_attrs: Vec<ILAttribute>
+    pub metadata_index: i32
+}
+
+pub struct ILNestedExportedType {
+    pub name: str
+    pub access: ILMemberAccess
+    pub nested: Vec<ILNestedExportedType>
+    pub custom_attrs: Vec<ILAttribute>
+    pub metadata_index: i32
+}
+
+pub struct ILExportedTypeOrForwarder {
+    pub scope_ref: ILScopeRef
+    pub name: str
+    pub attributes: u32
+    pub nested: Vec<ILNestedExportedType>
+    pub custom_attrs: Vec<ILAttribute>
+    pub metadata_index: i32
+}
+
+pub enum ILResourceAccess {
+    Public
+    Private
+}
+
+pub enum ILResourceLocation {
+    Local { bytes: Vec<u8> }
+    File { module_ref: ILModuleRef, offset: i32 }
+    Assembly { assembly_ref: ILAssemblyRef }
+}
+
+pub struct ILResource {
+    pub name: str
+    pub location: ILResourceLocation
+    pub access: ILResourceAccess
+    pub custom_attrs: Vec<ILAttribute>
+    pub metadata_index: i32
+}
+
+pub enum ILAssemblyLongevity {
+    Unspecified
+    Library
+    PlatformAppDomain
+    PlatformProcess
+    PlatformSystem
+}
+
+pub struct ILAssemblyManifest {
+    pub name: str
+    pub aux_module_hash_algorithm: i32
+    pub security_decls: Vec<ILSecurityDecl>
+    pub public_key: Option<Vec<u8>>
+    pub version: Option<ILVersionInfo>
+    pub locale: Option<str>
+    pub custom_attrs: Vec<ILAttribute>
+    pub assembly_longevity: ILAssemblyLongevity
+    pub disable_jit_optimizations: bool
+    pub jit_tracking: bool
+    pub ignore_symbol_store_sequence_points: bool
+    pub retargetable: bool
+    pub exported_types: Vec<ILExportedTypeOrForwarder>
+    pub entrypoint_elsewhere: Option<ILModuleRef>
+    pub metadata_index: i32
+}
+
+pub enum ILNativeResource {
+    In { file_name: str, linked_resource_base: i32, linked_resource_start: i32, linked_resource_length: i32 }
+    Out { bytes: Vec<u8> }
+}
+
+pub enum ILPlatform {
+    X86
+    AMD64
+    IA64
+    ARM
+    ARM64
+}
+
+pub struct ILModuleDef {
+    pub manifest: Option<ILAssemblyManifest>
+    pub name: str
+    pub type_defs: Vec<ILTypeDef>
+    pub subsystem_version: (i32, i32)
+    pub use_high_entropy_va: bool
+    pub subsystem_flags: i32
+    pub is_dll: bool
+    pub is_il_only: bool
+    pub platform: Option<ILPlatform>
+    pub stack_reserve_size: Option<i32>
+    pub is32_bit: bool
+    pub is32_bit_preferred: bool
+    pub is64_bit: bool
+    pub virtual_alignment: i32
+    pub physical_alignment: i32
+    pub image_base: i32
+    pub metadata_version: str
+    pub resources: Vec<ILResource>
+    pub native_resources: Vec<ILNativeResource>
+    pub custom_attrs: Vec<ILAttribute>
+    pub metadata_index: i32
+}
+
+// Native marshalling types.
+
+pub enum ILNativeVariant {
+    Empty
+    Null
+    Variant
+    Currency
+    Decimal
+    Date
+    BSTR
+    LPSTR
+    LPWSTR
+    IUnknown
+    IDispatch
+    SafeArray
+    Error
+    HRESULT
+    CArray
+    UserDefined
+    Record
+    FileTime
+    Blob
+    Stream
+    Storage
+    StreamedObject
+    StoredObject
+    BlobObject
+    CF
+    CLSID
+    Void
+    Bool
+    Int8
+    Int16
+    Int32
+    Int64
+    Single
+    Double
+    UInt8
+    UInt16
+    UInt32
+    UInt64
+    PTR
+    Array { elem: ILNativeVariant }
+    Vector { elem: ILNativeVariant }
+    Byref { elem: ILNativeVariant }
+    Int
+    UInt
+}
+
+pub enum ILNativeType {
+    Empty
+    Custom { guid: Vec<u8>, native_type_name: str, cust_marshaller_name: str, cookie_string: Vec<u8> }
+    FixedSysString { size: i32 }
+    FixedArray { size: i32 }
+    Currency
+    LPSTR
+    LPWSTR
+    LPTSTR
+    LPUTF8STR
+    ByValStr
+    TBSTR
+    LPSTRUCT
+    Struct
+    Void
+    Bool
+    Int8
+    Int16
+    Int32
+    Int64
+    Single
+    Double
+    Byte
+    UInt16
+    UInt32
+    UInt64
+    Array { elem: Option<ILNativeType>, size_param_index: Option<(i32, Option<i32>)> }
+    Int
+    UInt
+    Method
+    AsAny
+    BSTR
+    IUnknown
+    IDispatch
+    Interface
+    Error
+    SafeArray { variant: ILNativeVariant, user_defined_subtype: Option<str> }
+    ANSIBSTR
+    VariantBool
+}

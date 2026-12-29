@@ -1,0 +1,7 @@
+id=core/unicode
+compile_exit=1
+accepted=false
+error_codes=FS0010,FS0058
+error_count=2
+ran=false
+run_exit=

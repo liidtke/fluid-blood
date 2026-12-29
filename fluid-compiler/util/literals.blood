@@ -1,0 +1,1429 @@
+/// .NET-compatible parsing and representation of F# numeric literals.
+///
+/// The functions here mirror the semantic actions in the reference lexer
+/// (`lex.fsl`, `Ranges`, `parseInt32`) and the F# Core string conversions
+/// (`ParseInt32`/`ParseInt64`/`ParseUInt32`/`ParseUInt64`), plus the parsing
+/// rules of `Double.Parse`/`Single.Parse` and `Decimal.Parse` with
+/// `NumberStyles.AllowExponent | NumberStyles.Number`, and
+/// `System.Numerics.BigInteger.Parse(AllowLeadingSign)`.  All `str` inputs are
+/// UTF-8; numeric syntax is ASCII, and non-ASCII bytes are malformed.
+namespace util
+
+// ---------------------------------------------------------------------------
+// Small string helpers
+// ---------------------------------------------------------------------------
+
+/// Removes every `_` from `s`, as the reference lexer and F# Core numeric
+/// conversions do before parsing.  The result is always valid UTF-8.
+priv fn strip_underscores(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n {
+        let c: u8 = s.byte(i)
+        if c != 95u8 { b.push_byte(c) }
+        i += 1u64
+    }
+    b.into_str_lossy()
+}
+
+priv fn is_ascii_white(c: u8) -> bool {
+    c == 32u8 || (c >= 9u8 && c <= 13u8)
+}
+
+/// Trims ASCII whitespace at both ends, returning an owned string.
+priv fn trim_ascii_owned(s: str) -> str {
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n && is_ascii_white(s.byte(i)) { i += 1u64 }
+    let j: u64 = n
+    while j > i && is_ascii_white(s.byte(j - 1u64)) { j -= 1u64 }
+    if i == 0u64 && j == n { s.clone() } else { s[i..j].clone() }
+}
+
+priv fn lower_ascii(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+}
+
+priv fn equals_ascii_ignore_case(s: str, lower: str) -> bool {
+    let n: u64 = s.len()
+    if n != lower.len() { return false }
+    let i: u64 = 0
+    while i < n {
+        if lower_ascii(s.byte(i)) != lower.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn is_digit_byte(c: u8) -> bool {
+    c >= 48u8 && c <= 57u8
+}
+
+/// Digit value in `radix` (`2..=36`), or `-1` when `c` is not a digit.
+priv fn digit_in_radix(c: u8, radix: u32) -> i32 {
+    let v: i32 = if c >= 48u8 && c <= 57u8 {
+        (c - 48u8).to_i32()
+    } else if c >= 65u8 && c <= 90u8 {
+        (c - 55u8).to_i32()
+    } else if c >= 97u8 && c <= 122u8 {
+        (c - 87u8).to_i32()
+    } else {
+        -1
+    }
+    if v >= 0i32 && v < radix.to_i32() { v } else { -1 }
+}
+
+priv fn is_oxb_char(c: u8) -> bool {
+    let l: u8 = lower_ascii(c)
+    l == 120u8 || l == 111u8 || l == 98u8
+}
+
+priv fn has_0oxb_at(s: str, p: u64) -> bool {
+    p + 2u64 <= s.len() && s.byte(p) == 48u8 && is_oxb_char(s.byte(p + 1u64))
+}
+
+// ---------------------------------------------------------------------------
+// Unsigned parsing helpers
+// ---------------------------------------------------------------------------
+
+/// Parses `s[start..]` as unsigned digits in `radix` (up to `u64.MAX`), requiring
+/// at least one digit.  Leading zeros are allowed; overflow fails `std.Overflow`.
+priv fn parse_radix_u64(s: str, start: u64, radix: u32) -> u64 fails { std.Malformed, std.Overflow } {
+    let n: u64 = s.len()
+    if start >= n { fail std.Malformed { at: start } }
+    let i: u64 = start
+    let acc: u64 = 0u64
+    let base: u64 = radix.to_u64()
+    while i < n {
+        let d: i32 = digit_in_radix(s.byte(i), radix)
+        if d < 0i32 { fail std.Malformed { at: i } }
+        let du: u64 = d.to_u64()
+        if acc > (std.u64.MAX - du) / base { fail std.Overflow {} }
+        acc = acc * base + du
+        i += 1u64
+    }
+    acc
+}
+
+/// Parses a decimal unsigned magnitude (optional leading `+`/`-`, at least one digit),
+/// returning `(negative, magnitude)`.  Magnitude is checked against `u64.MAX`.
+priv fn parse_decimal_mag(s: str) -> (bool, u64) fails { std.Malformed, std.Overflow } {
+    let n: u64 = s.len()
+    if n == 0u64 { fail std.Malformed { at: 0u64 } }
+    let c0: u8 = s.byte(0)
+    let neg: bool = c0 == 45u8
+    let i: u64 = if c0 == 43u8 || c0 == 45u8 { 1u64 } else { 0u64 }
+    if i >= n { fail std.Malformed { at: i } }
+    let j: u64 = i
+    let acc: u64 = 0u64
+    while j < n {
+        let c: u8 = s.byte(j)
+        if !is_digit_byte(c) { fail std.Malformed { at: j } }
+        let d: u64 = (c - 48u8).to_u64()
+        if acc > (std.u64.MAX - d) / 10u64 { fail std.Overflow {} }
+        acc = acc * 10u64 + d
+        j += 1u64
+    }
+    (neg, acc)
+}
+
+@overflow(wrap)
+priv fn wrap_neg_bits32(x: u32) -> u32 { 0u32 - x }
+
+@overflow(wrap)
+priv fn wrap_neg_bits64(x: u64) -> u64 { 0u64 - x }
+
+@overflow(wrap)
+priv fn wrap_neg_i8(x: i8) -> i8 { 0i8 - x }
+
+@overflow(wrap)
+priv fn wrap_neg_i16(x: i16) -> i16 { 0i16 - x }
+
+@overflow(wrap)
+priv fn wrap_neg_i32(x: i32) -> i32 { 0i32 - x }
+
+@overflow(wrap)
+priv fn wrap_neg_i64(x: i64) -> i64 { 0i64 - x }
+
+/// F# Core `ParseInt32` / lexer `parseInt32`: trims whitespace, removes
+/// underscores, accepts an optional `-` before a `0x`/`0o`/`0b` prefix, treats
+/// prefixed bits as unsigned 32-bit reinterpreted as signed `i32`, and parses
+/// plain decimal strings with `Int32.Parse(..., AllowLeadingSign)`.
+pub fn parse_int32_conv(s: str) -> i32 fails { std.Malformed, std.Overflow } {
+    let t: str = strip_underscores(s).trim()
+    let n: u64 = t.len()
+    if n == 0u64 { fail std.Malformed { at: 0u64 } }
+    let neg: bool = t.byte(0) == 45u8
+    let p: u64 = if neg { 1u64 } else { 0u64 }
+    if has_0oxb_at(t, p) {
+        let pc: u8 = lower_ascii(t.byte(p + 1u64))
+        let radix: u32 = if pc == 120u8 { 16u32 } else if pc == 111u8 { 8u32 } else { 2u32 }
+        let mag: u64 = parse_radix_u64(t, p + 2u64, radix)?
+        if mag > 0xFFFF_FFFFu64 { fail std.Overflow {} }
+        let bits: i32 = mag.to_u32().to_i32()
+        if neg { wrap_neg_bits32(mag.to_u32()).to_i32() } else { bits }
+    } else {
+        let (dneg, mag): (bool, u64) = parse_decimal_mag(t)?
+        if dneg {
+            if mag > 0x8000_0000u64 { fail std.Overflow {} }
+            wrap_neg_bits32(mag.to_u32()).to_i32()
+        } else {
+            if mag > 0x7FFF_FFFFu64 { fail std.Overflow {} }
+            mag.to_u32().to_i32()
+        }
+    }
+}
+
+/// F# Core `ParseInt64`: like [[parse_int32_conv]], but prefixed values range
+/// over `u64` bits reinterpreted as signed `i64`, and decimal values range over
+/// `Int64` (`-9223372036854775808..=9223372036854775807`).
+pub fn parse_int64_conv(s: str) -> i64 fails { std.Malformed, std.Overflow } {
+    let t: str = strip_underscores(s).trim()
+    let n: u64 = t.len()
+    if n == 0u64 { fail std.Malformed { at: 0u64 } }
+    let neg: bool = t.byte(0) == 45u8
+    let p: u64 = if neg { 1u64 } else { 0u64 }
+    if has_0oxb_at(t, p) {
+        let pc: u8 = lower_ascii(t.byte(p + 1u64))
+        let radix: u32 = if pc == 120u8 { 16u32 } else if pc == 111u8 { 8u32 } else { 2u32 }
+        let mag: u64 = parse_radix_u64(t, p + 2u64, radix)?
+        if neg { wrap_neg_bits64(mag).to_i64() } else { mag.to_i64() }
+    } else {
+        let (dneg, mag): (bool, u64) = parse_decimal_mag(t)?
+        if dneg {
+            if mag > 0x8000_0000_0000_0000u64 { fail std.Overflow {} }
+            wrap_neg_bits64(mag).to_i64()
+        } else {
+            if mag > 0x7FFF_FFFF_FFFF_FFFFu64 { fail std.Overflow {} }
+            mag.to_i64()
+        }
+    }
+}
+
+/// F# Core `ParseUInt32`: no sign before a prefixed literal; plain decimal
+/// accepts `AllowLeadingSign` (`-0` is zero, other negatives overflow).
+pub fn parse_uint32_conv(s: str) -> u32 fails { std.Malformed, std.Overflow } {
+    let t: str = strip_underscores(s).trim()
+    let n: u64 = t.len()
+    if n == 0u64 { fail std.Malformed { at: 0u64 } }
+    if has_0oxb_at(t, 0u64) {
+        let pc: u8 = lower_ascii(t.byte(1u64))
+        let radix: u32 = if pc == 120u8 { 16u32 } else if pc == 111u8 { 8u32 } else { 2u32 }
+        let mag: u64 = parse_radix_u64(t, 2u64, radix)?
+        if mag > 0xFFFF_FFFFu64 { fail std.Overflow {} }
+        mag.to_u32()
+    } else {
+        let (neg, mag): (bool, u64) = parse_decimal_mag(t)?
+        if neg {
+            if mag != 0u64 { fail std.Overflow {} }
+            0u32
+        } else {
+            if mag > 0xFFFF_FFFFu64 { fail std.Overflow {} }
+            mag.to_u32()
+        }
+    }
+}
+
+/// F# Core `ParseUInt64`: prefixed literals have no leading sign; decimal
+/// allows `AllowLeadingSign` with `-0` accepted as zero.
+pub fn parse_uint64_conv(s: str) -> u64 fails { std.Malformed, std.Overflow } {
+    let t: str = strip_underscores(s).trim()
+    let n: u64 = t.len()
+    if n == 0u64 { fail std.Malformed { at: 0u64 } }
+    if has_0oxb_at(t, 0u64) {
+        let pc: u8 = lower_ascii(t.byte(1u64))
+        let radix: u32 = if pc == 120u8 { 16u32 } else if pc == 111u8 { 8u32 } else { 2u32 }
+        parse_radix_u64(t, 2u64, radix)?
+    } else {
+        let (neg, mag): (bool, u64) = parse_decimal_mag(t)?
+        if neg {
+            if mag != 0u64 { fail std.Overflow {} }
+            0u64
+        } else {
+            mag
+        }
+    }
+}
+
+/// F# Core `ParseSByte` (`conv.ovf.i1` of `ParseInt32`).
+pub fn parse_int8_conv(s: str) -> i8 fails { std.Malformed, std.Overflow } {
+    let n: i32 = parse_int32_conv(s)?
+    if n < -128i32 || n > 127i32 { fail std.Overflow {} }
+    n.to_i8()
+}
+
+/// F# Core `ParseInt16` (`conv.ovf.i2` of `ParseInt32`).
+pub fn parse_int16_conv(s: str) -> i16 fails { std.Malformed, std.Overflow } {
+    let n: i32 = parse_int32_conv(s)?
+    if n < -32768i32 || n > 32767i32 { fail std.Overflow {} }
+    n.to_i16()
+}
+
+/// F# Core `ParseByte` (`conv.ovf.u1` of `ParseUInt32`).
+pub fn parse_uint8_conv(s: str) -> u8 fails { std.Malformed, std.Overflow } {
+    let n: u32 = parse_uint32_conv(s)?
+    if n > 255u32 { fail std.Overflow {} }
+    n.to_u8()
+}
+
+/// F# Core `ParseUInt16` (`conv.ovf.u2` of `ParseUInt32`).
+pub fn parse_uint16_conv(s: str) -> u16 fails { std.Malformed, std.Overflow } {
+    let n: u32 = parse_uint32_conv(s)?
+    if n > 65535u32 { fail std.Overflow {} }
+    n.to_u16()
+}
+
+// ---------------------------------------------------------------------------
+// Integer token actions (mirroring lex.fsl lines 360-472)
+// ---------------------------------------------------------------------------
+
+/// Reference `Ranges.isInt8BadMax`: whether `n == 1 <<< 7`.
+pub fn is_int8_bad_max(n: i32) -> bool { n == 128i32 }
+
+/// Reference `Ranges.isInt16BadMax`: whether `n == 1 <<< 15`.
+pub fn is_int16_bad_max(n: i32) -> bool { n == 32768i32 }
+
+/// Reference `Ranges.isInt32BadMax`: expects underscores already removed.
+pub fn is_int32_bad_max(s: str) -> bool { s == "2147483648" }
+
+/// Reference `Ranges.isInt64BadMax`: expects underscores already removed.
+pub fn is_int64_bad_max(s: str) -> bool { s == "9223372036854775808" }
+
+/// A signed literal token's value and the reference lexer's `bad` flag.
+/// `bad_max` is true only for the positive max+1 token that becomes MIN when
+/// adjacent unary `-` is folded by `LexFilter`; the parser reports an error
+/// when it is still true.
+@derive(Copy)
+pub struct IntLit<T> {
+    pub value: T,
+    pub bad_max: bool,
+}
+
+priv fn token_has_no_sign(clean: str) -> bool fails { std.Malformed } {
+    let n: u64 = clean.len()
+    if n == 0u64 { fail std.Malformed { at: 0u64 } }
+    let c: u8 = clean.byte(0)
+    if c == 43u8 || c == 45u8 { fail std.Malformed { at: 0u64 } }
+    if is_ascii_white(c) || is_ascii_white(clean.byte(n - 1u64)) {
+        fail std.Malformed { at: 0u64 }
+    }
+    true
+}
+
+/// `int8` / `xint8` token action (suffix `y` already removed).
+/// Decimal `128` yields `-128` with `bad_max = true`; `0x80` yields `-128`
+/// with `bad_max = false` and accepts `0..=255` bit patterns.
+pub fn parse_int8_token(s: str) -> IntLit<i8> fails { std.Malformed, std.Overflow } {
+    let clean: str = strip_underscores(s)
+    let _: bool = token_has_no_sign(clean)?
+    let based: bool = has_0oxb_at(clean, 0u64)
+    let n: i32 = parse_int32_conv(clean)?
+    if based {
+        if n < 0i32 || n > 255i32 { fail std.Overflow {} }
+        IntLit<i8> { value: n.to_u8().to_i8(), bad_max: false }
+    } else if is_int8_bad_max(n) {
+        IntLit<i8> { value: -128i8, bad_max: true }
+    } else if n < -128i32 || n > 127i32 {
+        fail std.Overflow {}
+    } else {
+        IntLit<i8> { value: n.to_i8(), bad_max: false }
+    }
+}
+
+/// `int16` / `xint16` token action (suffix `s` already removed).
+pub fn parse_int16_token(s: str) -> IntLit<i16> fails { std.Malformed, std.Overflow } {
+    let clean: str = strip_underscores(s)
+    let _: bool = token_has_no_sign(clean)?
+    let based: bool = has_0oxb_at(clean, 0u64)
+    let n: i32 = parse_int32_conv(clean)?
+    if based {
+        if n < 0i32 || n > 65535i32 { fail std.Overflow {} }
+        IntLit<i16> { value: n.to_u16().to_i16(), bad_max: false }
+    } else if is_int16_bad_max(n) {
+        IntLit<i16> { value: -32768i16, bad_max: true }
+    } else if n < -32768i32 || n > 32767i32 {
+        fail std.Overflow {}
+    } else {
+        IntLit<i16> { value: n.to_i16(), bad_max: false }
+    }
+}
+
+/// `int` / `xint` / `int32` token action (suffix `l` already removed).
+pub fn parse_int32_token(s: str) -> IntLit<i32> fails { std.Malformed, std.Overflow } {
+    let clean: str = strip_underscores(s)
+    let _: bool = token_has_no_sign(clean)?
+    if is_int32_bad_max(clean) {
+        return IntLit<i32> { value: -2147483648i32, bad_max: true }
+    }
+    let n: i32 = parse_int32_conv(clean)?
+    IntLit<i32> { value: n, bad_max: false }
+}
+
+/// `int64` token action (suffix `L` already removed).
+pub fn parse_int64_token(s: str) -> IntLit<i64> fails { std.Malformed, std.Overflow } {
+    let clean: str = strip_underscores(s)
+    let _: bool = token_has_no_sign(clean)?
+    if is_int64_bad_max(clean) {
+        return IntLit<i64> { value: -9223372036854775808i64, bad_max: true }
+    }
+    let n: i64 = parse_int64_conv(clean)?
+    IntLit<i64> { value: n, bad_max: false }
+}
+
+/// `nativeint` token action (suffix `n` already removed; 64-bit target).
+pub fn parse_nativeint_token(s: str) -> IntLit<i64> fails { std.Malformed, std.Overflow } {
+    let clean: str = strip_underscores(s)
+    let _: bool = token_has_no_sign(clean)?
+    if is_int64_bad_max(clean) {
+        return IntLit<i64> { value: -9223372036854775808i64, bad_max: true }
+    }
+    let n: i64 = parse_int64_conv(clean)?
+    IntLit<i64> { value: n, bad_max: false }
+}
+
+/// `uint8` token action (suffix `uy` already removed).
+pub fn parse_uint8_token(s: str) -> u8 fails { std.Malformed, std.Overflow } {
+    let clean: str = strip_underscores(s)
+    let _: bool = token_has_no_sign(clean)?
+    let n: i32 = parse_int32_conv(clean)?
+    if n < 0i32 || n > 255i32 { fail std.Overflow {} }
+    n.to_u8()
+}
+
+/// `uint16` token action (suffix `us` already removed).
+pub fn parse_uint16_token(s: str) -> u16 fails { std.Malformed, std.Overflow } {
+    let clean: str = strip_underscores(s)
+    let _: bool = token_has_no_sign(clean)?
+    let n: i32 = parse_int32_conv(clean)?
+    if n < 0i32 || n > 65535i32 { fail std.Overflow {} }
+    n.to_u16()
+}
+
+/// `uint32` / `uint32l` token action (suffix `u`/`ul` already removed).
+pub fn parse_uint32_token(s: str) -> u32 fails { std.Malformed, std.Overflow } {
+    let clean: str = strip_underscores(s)
+    let _: bool = token_has_no_sign(clean)?
+    let n: i64 = parse_int64_conv(clean)?
+    if n < 0i64 || n > 4294967295i64 { fail std.Overflow {} }
+    n.to_u32()
+}
+
+/// `uint64` token action (suffix `uL`/`UL` already removed).
+pub fn parse_uint64_token(s: str) -> u64 fails { std.Malformed, std.Overflow } {
+    let clean: str = strip_underscores(s)
+    let _: bool = token_has_no_sign(clean)?
+    parse_uint64_conv(clean)?
+}
+
+/// `unativeint` token action (suffix `un` already removed; 64-bit target).
+pub fn parse_unativeint_token(s: str) -> u64 fails { std.Malformed, std.Overflow } {
+    parse_uint64_token(s)?
+}
+
+// ---------------------------------------------------------------------------
+// Complete integer literals (optional sign folded as LexFilter does)
+// ---------------------------------------------------------------------------
+
+priv struct LitSign {
+    neg: bool
+    plus: bool
+    body: str
+}
+
+priv fn split_lit_sign(s: str) -> LitSign fails { std.Malformed } {
+    let n: u64 = s.len()
+    if n == 0u64 { fail std.Malformed { at: 0u64 } }
+    let c: u8 = s.byte(0)
+    if c == 45u8 {
+        if n == 1u64 { fail std.Malformed { at: 1u64 } }
+        LitSign { neg: true, plus: false, body: s[1u64..n].clone() }
+    } else if c == 43u8 {
+        if n == 1u64 { fail std.Malformed { at: 1u64 } }
+        LitSign { neg: false, plus: true, body: s[1u64..n].clone() }
+    } else {
+        LitSign { neg: false, plus: false, body: s.clone() }
+    }
+}
+
+/// Parses a complete `int8` literal body (suffix `y` excluded, optional leading
+/// sign).  `-128` and `-0x80` succeed; `128`/`+128` fail `std.Overflow`.
+pub fn parse_int8(s: str) -> i8 fails { std.Malformed, std.Overflow } {
+    let clean: str = strip_underscores(s)
+    let sp: LitSign = split_lit_sign(clean)?
+    let lit: IntLit<i8> = parse_int8_token(sp.body)?
+    if sp.neg {
+        wrap_neg_i8(lit.value)
+    } else {
+        if lit.bad_max { fail std.Overflow {} }
+        lit.value
+    }
+}
+
+/// Parses a complete `int16` literal body (suffix `s` excluded, optional sign).
+pub fn parse_int16(s: str) -> i16 fails { std.Malformed, std.Overflow } {
+    let clean: str = strip_underscores(s)
+    let sp: LitSign = split_lit_sign(clean)?
+    let lit: IntLit<i16> = parse_int16_token(sp.body)?
+    if sp.neg {
+        wrap_neg_i16(lit.value)
+    } else {
+        if lit.bad_max { fail std.Overflow {} }
+        lit.value
+    }
+}
+
+/// Parses a complete `int32` literal body (suffix `l` excluded, optional sign).
+pub fn parse_int32(s: str) -> i32 fails { std.Malformed, std.Overflow } {
+    let clean: str = strip_underscores(s)
+    let sp: LitSign = split_lit_sign(clean)?
+    let lit: IntLit<i32> = parse_int32_token(sp.body)?
+    if sp.neg {
+        wrap_neg_i32(lit.value)
+    } else {
+        if lit.bad_max { fail std.Overflow {} }
+        lit.value
+    }
+}
+
+/// Parses a complete `int64` literal body (suffix `L` excluded, optional sign).
+pub fn parse_int64(s: str) -> i64 fails { std.Malformed, std.Overflow } {
+    let clean: str = strip_underscores(s)
+    let sp: LitSign = split_lit_sign(clean)?
+    let lit: IntLit<i64> = parse_int64_token(sp.body)?
+    if sp.neg {
+        wrap_neg_i64(lit.value)
+    } else {
+        if lit.bad_max { fail std.Overflow {} }
+        lit.value
+    }
+}
+
+/// Parses a complete `nativeint` literal body (suffix `n` excluded, optional sign).
+pub fn parse_nativeint(s: str) -> i64 fails { std.Malformed, std.Overflow } {
+    let clean: str = strip_underscores(s)
+    let sp: LitSign = split_lit_sign(clean)?
+    let lit: IntLit<i64> = parse_nativeint_token(sp.body)?
+    if sp.neg {
+        wrap_neg_i64(lit.value)
+    } else {
+        if lit.bad_max { fail std.Overflow {} }
+        lit.value
+    }
+}
+
+/// Parses a `uint8` literal body (suffix `uy` excluded); unsigned tokens never
+/// include a sign.
+pub fn parse_uint8(s: str) -> u8 fails { std.Malformed, std.Overflow } {
+    parse_uint8_token(s)?
+}
+
+/// Parses a `uint16` literal body (suffix `us` excluded).
+pub fn parse_uint16(s: str) -> u16 fails { std.Malformed, std.Overflow } {
+    parse_uint16_token(s)?
+}
+
+/// Parses a `uint32` literal body (suffix `u`/`ul` excluded).
+pub fn parse_uint32(s: str) -> u32 fails { std.Malformed, std.Overflow } {
+    parse_uint32_token(s)?
+}
+
+/// Parses a `uint64` literal body (suffix `uL`/`UL` excluded).
+pub fn parse_uint64(s: str) -> u64 fails { std.Malformed, std.Overflow } {
+    parse_uint64_token(s)?
+}
+
+/// Parses `unativeint` literal body (suffix `un` excluded; 64-bit target).
+pub fn parse_unativeint(s: str) -> u64 fails { std.Malformed, std.Overflow } {
+    parse_unativeint_token(s)?
+}
+
+// ---------------------------------------------------------------------------
+// Binary floating-point literals
+// ---------------------------------------------------------------------------
+
+/// Bit-level constructor for an `f32` from its IEEE-754 binary32 bits.
+pub fn f32_from_bits(bits: u32) -> f32 { std.f32.from_bits(bits) }
+
+/// Bit-level constructor for an `f64` from its IEEE-754 binary64 bits.
+pub fn f64_from_bits(bits: u64) -> f64 { std.f64.from_bits(bits) }
+
+pub const F32_NAN_BITS: u32 = 0xFFC0_0000u32
+pub const F64_NAN_BITS: u64 = 0xFFF8_0000_0000_0000u64
+pub const F32_INF_BITS: u32 = 0x7F80_0000u32
+pub const F32_NEG_INF_BITS: u32 = 0xFF80_0000u32
+pub const F64_INF_BITS: u64 = 0x7FF0_0000_0000_0000u64
+pub const F64_NEG_INF_BITS: u64 = 0xFFF0_0000_0000_0000u64
+
+/// Validates the decimal syntax accepted by `NumberStyles.Float` (no leading/
+/// trailing whitespace: callers pass trimmed text).
+priv fn validate_float_syntax(s: str) -> () fails { std.Malformed } {
+    let n: u64 = s.len()
+    if n == 0u64 { fail std.Malformed { at: 0u64 } }
+    let i: u64 = 0u64
+    let c0: u8 = s.byte(0)
+    if c0 == 43u8 || c0 == 45u8 { i = 1u64 }
+    let digits: u64 = 0u64
+    while i < n && is_digit_byte(s.byte(i)) { i += 1u64; digits += 1u64 }
+    if i < n && s.byte(i) == 46u8 {
+        i += 1u64
+        while i < n && is_digit_byte(s.byte(i)) { i += 1u64; digits += 1u64 }
+    }
+    if digits == 0u64 { fail std.Malformed { at: i } }
+    if i < n && (s.byte(i) == 101u8 || s.byte(i) == 69u8) {
+        i += 1u64
+        if i < n && (s.byte(i) == 43u8 || s.byte(i) == 45u8) { i += 1u64 }
+        let ed: u64 = 0u64
+        while i < n && is_digit_byte(s.byte(i)) { i += 1u64; ed += 1u64 }
+        if ed == 0u64 { fail std.Malformed { at: i } }
+    }
+    if i != n { fail std.Malformed { at: i } }
+}
+
+priv fn is_signed_nan_token(s: str) -> bool {
+    let n: u64 = s.len()
+    if n == 3u64 {
+        return equals_ascii_ignore_case(s, "nan")
+    }
+    if n == 4u64 {
+        let c0: u8 = s.byte(0)
+        if c0 == 43u8 || c0 == 45u8 {
+            return equals_ascii_ignore_case(s[1u64..4u64], "nan")
+        }
+    }
+    false
+}
+
+/// Returns `(is_infinite, negative)` for `+Infinity`/`-Infinity`, otherwise
+/// `(false, false)`.
+priv fn infinity_token(s: str) -> (bool, bool) {
+    let n: u64 = s.len()
+    if n == 8u64 && equals_ascii_ignore_case(s, "infinity") { return (true, false) }
+    if n == 9u64 {
+        let c0: u8 = s.byte(0)
+        if (c0 == 43u8 || c0 == 45u8) && equals_ascii_ignore_case(s[1u64..9u64], "infinity") {
+            return (true, c0 == 45u8)
+        }
+    }
+    (false, false)
+}
+
+/// Parses `s` like F# Core's `float` / `Double.Parse(removeUnderscores s,
+/// NumberStyles.Float, InvariantCulture)`: ASCII leading/trailing whitespace,
+/// optional sign, decimal point, exponent, `Infinity`, and `NaN` (any case),
+/// with overflow to infinity and correct round-to-nearest-even (including
+/// subnormals).  `.NET`'s negative quiet NaN bits are preserved.
+pub fn parse_f64(s: str) -> f64 fails { std.Malformed } {
+    let clean: str = trim_ascii_owned(strip_underscores(s))
+    if is_signed_nan_token(clean) {
+        return std.f64.from_bits(F64_NAN_BITS)
+    }
+    let (is_inf, inf_neg): (bool, bool) = infinity_token(clean)
+    if is_inf {
+        return std.f64.from_bits(if inf_neg { F64_NEG_INF_BITS } else { F64_INF_BITS })
+    }
+    validate_float_syntax(clean)?
+    std.num.parse_f64(clean)?
+}
+
+/// Parses `s` like F# Core's `float32` / `Single.Parse(removeUnderscores s,
+/// NumberStyles.Float, InvariantCulture)`.
+pub fn parse_f32(s: str) -> f32 fails { std.Malformed } {
+    let clean: str = trim_ascii_owned(strip_underscores(s))
+    if is_signed_nan_token(clean) {
+        return std.f32.from_bits(F32_NAN_BITS)
+    }
+    let (is_inf, inf_neg): (bool, bool) = infinity_token(clean)
+    if is_inf {
+        return std.f32.from_bits(if inf_neg { F32_NEG_INF_BITS } else { F32_INF_BITS })
+    }
+    validate_float_syntax(clean)?
+    std.num.parse_f32(clean)?
+}
+
+/// Parses a complete `ieee32` decimal literal (optional trailing `f`/`F`).
+pub fn parse_f32_literal(s: str) -> f32 fails { std.Malformed } {
+    let n: u64 = s.len()
+    if n > 0u64 {
+        let c: u8 = s.byte(n - 1u64)
+        if c == 102u8 || c == 70u8 {
+            return parse_f32(s[0u64..n - 1u64].clone())?
+        }
+    }
+    parse_f32(s)?
+}
+
+/// Parses a complete `ieee64` decimal literal.
+pub fn parse_f64_literal(s: str) -> f64 fails { std.Malformed } {
+    parse_f64(s)?
+}
+
+/// Bit pattern of the `xieee32` token body (suffix `lf` already removed):
+/// removes underscores, parses with F# `int64` semantics, and requires the
+/// result in `0..=0xFFFFFFFF`.
+pub fn parse_f32_hex_bits(s: str) -> u32 fails { std.Malformed, std.Overflow } {
+    let n: i64 = parse_int64_conv(s)?
+    if n < 0i64 || n > 0xFFFF_FFFFi64 { fail std.Overflow {} }
+    n.to_u32()
+}
+
+/// IEEE-754 bits of the `xieee64` token body (suffix `LF` already removed):
+/// removes underscores and parses with F# `int64` semantics; the resulting
+/// 64 bits are preserved (including negative two's-complement bit patterns).
+pub fn parse_f64_hex_bits(s: str) -> u64 fails { std.Malformed, std.Overflow } {
+    let n: i64 = parse_int64_conv(s)?
+    n.to_u64()
+}
+
+/// Parses a complete `xieee32` bit-pattern literal (`0x...lf`, suffix optional).
+pub fn parse_f32_hex_literal(s: str) -> f32 fails { std.Malformed, std.Overflow } {
+    let n: u64 = s.len()
+    let body: str = if n >= 2u64 && s.byte(n - 2u64) == 108u8 && s.byte(n - 1u64) == 102u8 {
+        s[0u64..n - 2u64].clone()
+    } else {
+        s.clone()
+    }
+    f32_from_bits(parse_f32_hex_bits(body)?)
+}
+
+/// Parses a complete `xieee64` bit-pattern literal (`0x...LF`, suffix optional).
+pub fn parse_f64_hex_literal(s: str) -> f64 fails { std.Malformed, std.Overflow } {
+    let n: u64 = s.len()
+    let body: str = if n >= 2u64 && s.byte(n - 2u64) == 76u8 && s.byte(n - 1u64) == 70u8 {
+        s[0u64..n - 2u64].clone()
+    } else {
+        s.clone()
+    }
+    f64_from_bits(parse_f64_hex_bits(body)?)
+}
+
+// ---------------------------------------------------------------------------
+// Arbitrary-precision integers (System.Numerics.BigInteger semantics)
+// ---------------------------------------------------------------------------
+
+/// Arbitrary-precision signed integer: sign plus little-endian base-2^32
+/// magnitude limbs.  Canonical form has no leading zero limb and zero is
+/// `neg = false` with an empty limb vector.
+pub struct BigInt {
+    priv neg: bool,
+    priv limbs: Vec<u32>,
+}
+
+/// Trims leading zero limbs and canonicalizes zero to non-negative.
+priv fn make_bigint(neg: bool, move limbs: Vec<u32>) -> BigInt {
+    let v: Vec<u32> = limbs
+    let n: u64 = v.len()
+    let m: u64 = n
+    while m > 0u64 && v[m - 1u64] == 0u32 { m -= 1u64 }
+    if m != n { v.truncate(m) }
+    if m == 0u64 {
+        BigInt { neg: false, limbs: v }
+    } else {
+        BigInt { neg: neg, limbs: v }
+    }
+}
+
+/// `0`.
+pub fn BigInt.zero() -> BigInt {
+    BigInt { neg: false, limbs: Vec.new<u32>() }
+}
+
+/// `1`.
+pub fn BigInt.one() -> BigInt {
+    BigInt.from_u64(1u64)
+}
+
+/// Converts a `u64` to `BigInt`.
+pub fn BigInt.from_u64(n: u64) -> BigInt {
+    let limbs: Vec<u32> = Vec.new()
+    let x: u64 = n
+    if x != 0u64 { limbs.push((x & 0xFFFF_FFFFu64).to_u32()) }
+    if (x >> 32u64) != 0u64 { limbs.push((x >> 32u64).to_u32()) }
+    BigInt { neg: false, limbs: limbs }
+}
+
+/// Converts an `i64` (including `i64.MIN`) to `BigInt`.
+@overflow(wrap)
+pub fn BigInt.from_i64(n: i64) -> BigInt {
+    if n >= 0i64 { return BigInt.from_u64(n.to_u64()) }
+    let mag: u64 = 0u64 - n.to_u64()
+    let limbs: Vec<u32> = Vec.new()
+    let x: u64 = mag
+    if x != 0u64 { limbs.push((x & 0xFFFF_FFFFu64).to_u32()) }
+    if (x >> 32u64) != 0u64 { limbs.push((x >> 32u64).to_u32()) }
+    BigInt { neg: true, limbs: limbs }
+}
+
+/// Whether the value is zero.
+pub fn BigInt.is_zero(x: BigInt) -> bool { x.limbs.len() == 0u64 }
+
+/// Whether the value is strictly negative.
+pub fn BigInt.is_negative(x: BigInt) -> bool { x.neg }
+
+/// Negation, preserving canonical zero.
+pub fn BigInt.neg(x: BigInt) -> BigInt {
+    if x.limbs.len() == 0u64 {
+        BigInt { neg: false, limbs: Vec.new<u32>() }
+    } else {
+        BigInt { neg: !x.neg, limbs: x.limbs.clone() }
+    }
+}
+
+/// Absolute value.
+pub fn BigInt.abs(x: BigInt) -> BigInt {
+    BigInt { neg: false, limbs: x.limbs.clone() }
+}
+
+priv fn cmp_mag(a: BigInt, b: BigInt) -> Ordering {
+    let an: u64 = a.limbs.len()
+    let bn: u64 = b.limbs.len()
+    if an != bn { return if an < bn { .Less } else { .Greater } }
+    let i: u64 = an
+    while i > 0u64 {
+        i -= 1u64
+        let av: u32 = a.limbs[i]
+        let bv: u32 = b.limbs[i]
+        if av != bv { return if av < bv { .Less } else { .Greater } }
+    }
+    .Equal
+}
+
+/// Compares two `BigInt` values numerically.
+pub fn BigInt.compare(a: BigInt, b: BigInt) -> Ordering {
+    if a.neg != b.neg {
+        return if a.neg { .Less } else { .Greater }
+    }
+    let m: Ordering = cmp_mag(a, b)
+    if !a.neg {
+        m
+    } else {
+        match m {
+            .Less => .Greater
+            .Equal => .Equal
+            .Greater => .Less
+        }
+    }
+}
+
+impl std.Eq for BigInt {
+    fn eq(a: BigInt, b: BigInt) -> bool {
+        BigInt.compare(a, b) == .Equal
+    }
+}
+
+impl std.Ord for BigInt {
+    fn cmp(a: BigInt, b: BigInt) -> Ordering {
+        BigInt.compare(a, b)
+    }
+
+    fn unordered(_x: BigInt) -> bool { false }
+}
+
+/// Whether `a == b`.
+pub fn BigInt.equals(a: BigInt, b: BigInt) -> bool {
+    BigInt.compare(a, b) == .Equal
+}
+
+@overflow(wrap)
+priv fn mag_add(a: BigInt, b: BigInt) -> Vec<u32> {
+    let an: u64 = a.limbs.len()
+    let bn: u64 = b.limbs.len()
+    let n: u64 = if an > bn { an } else { bn }
+    let out: Vec<u32> = Vec.with_capacity(n + 1u64)
+    let carry: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let av: u64 = if i < an { a.limbs[i].to_u64() } else { 0u64 }
+        let bv: u64 = if i < bn { b.limbs[i].to_u64() } else { 0u64 }
+        let sum: u64 = av + bv + carry
+        out.push((sum & 0xFFFF_FFFFu64).to_u32())
+        carry = sum >> 32u64
+        i += 1u64
+    }
+    if carry != 0u64 { out.push(carry.to_u32()) }
+    out
+}
+
+/// Requires `|a| >= |b|`.
+@overflow(wrap)
+priv fn mag_sub(a: BigInt, b: BigInt) -> Vec<u32> {
+    let an: u64 = a.limbs.len()
+    let bn: u64 = b.limbs.len()
+    let out: Vec<u32> = Vec.with_capacity(an)
+    let borrow: u64 = 0u64
+    let i: u64 = 0u64
+    while i < an {
+        let av: u64 = a.limbs[i].to_u64()
+        let bv: u64 = if i < bn { b.limbs[i].to_u64() } else { 0u64 }
+        let sub: u64 = bv + borrow
+        if av >= sub {
+            out.push((av - sub).to_u32())
+            borrow = 0u64
+        } else {
+            out.push(((1u64 << 32u64) + av - sub).to_u32())
+            borrow = 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Sum `a + b`.
+pub fn BigInt.add(a: BigInt, b: BigInt) -> BigInt {
+    if a.limbs.len() == 0u64 { return BigInt { neg: b.neg, limbs: b.limbs.clone() } }
+    if b.limbs.len() == 0u64 { return BigInt { neg: a.neg, limbs: a.limbs.clone() } }
+    if a.neg == b.neg {
+        let limbs: Vec<u32> = mag_add(a, b)
+        make_bigint(a.neg, move limbs)
+    } else {
+        let c: Ordering = cmp_mag(a, b)
+        match c {
+            .Equal => BigInt.zero(),
+            .Greater => {
+                let limbs: Vec<u32> = mag_sub(a, b)
+                make_bigint(a.neg, move limbs)
+            }
+            .Less => {
+                let limbs: Vec<u32> = mag_sub(b, a)
+                make_bigint(b.neg, move limbs)
+            }
+        }
+    }
+}
+
+/// Difference `a - b`.
+pub fn BigInt.sub(a: BigInt, b: BigInt) -> BigInt {
+    BigInt.add(a, BigInt.neg(b))
+}
+
+/// Product `a * b`.
+@overflow(wrap)
+pub fn BigInt.mul(a: BigInt, b: BigInt) -> BigInt {
+    let an: u64 = a.limbs.len()
+    let bn: u64 = b.limbs.len()
+    if an == 0u64 || bn == 0u64 { return BigInt.zero() }
+    let prod: Vec<u32> = Vec.filled<u32>(an + bn + 1u64, 0u32)
+    let i: u64 = 0u64
+    while i < an {
+        let ai: u64 = a.limbs[i].to_u64()
+        let carry: u64 = 0u64
+        let j: u64 = 0u64
+        while j < bn {
+            let idx: u64 = i + j
+            let cur: u64 = prod[idx].to_u64() + ai * b.limbs[j].to_u64() + carry
+            prod[idx] = (cur & 0xFFFF_FFFFu64).to_u32()
+            carry = cur >> 32u64
+            j += 1u64
+        }
+        let k: u64 = i + bn
+        let kk: u64 = k
+        let c: u64 = carry
+        while c != 0u64 {
+            let cur2: u64 = prod[kk].to_u64() + c
+            prod[kk] = (cur2 & 0xFFFF_FFFFu64).to_u32()
+            c = cur2 >> 32u64
+            kk += 1u64
+        }
+        i += 1u64
+    }
+    make_bigint(a.neg != b.neg, move prod)
+}
+
+@overflow(wrap)
+priv fn bigint_mul_add_small(mut limbs: Vec<u32>, mul: u32, add: u32) {
+    let m: u64 = mul.to_u64()
+    let carry: u64 = add.to_u64()
+    let n: u64 = limbs.len()
+    let i: u64 = 0u64
+    while i < n {
+        let v: u64 = limbs[i].to_u64() * m + carry
+        limbs[i] = (v & 0xFFFF_FFFFu64).to_u32()
+        carry = v >> 32u64
+        i += 1u64
+    }
+    while carry != 0u64 {
+        limbs.push((carry & 0xFFFF_FFFFu64).to_u32())
+        carry = carry >> 32u64
+    }
+}
+
+priv fn parse_big_digits(s: str, start: u64, radix: u32) -> Vec<u32> fails { std.Malformed } {
+    let n: u64 = s.len()
+    if start >= n { fail std.Malformed { at: start } }
+    let limbs: Vec<u32> = Vec.new()
+    let any: bool = false
+    let i: u64 = start
+    while i < n {
+        let c: u8 = s.byte(i)
+        if c != 95u8 {
+            let d: i32 = digit_in_radix(c, radix)
+            if d < 0i32 { fail std.Malformed { at: i } }
+            bigint_mul_add_small(mut limbs, radix, d.to_u32())
+            any = true
+        }
+        i += 1u64
+    }
+    if !any { fail std.Malformed { at: n } }
+    limbs
+}
+
+priv fn parse_radix_inner(s: str, radix: u32) -> BigInt fails { std.Malformed } {
+    let n: u64 = s.len()
+    if n == 0u64 { fail std.Malformed { at: 0u64 } }
+    let c0: u8 = s.byte(0)
+    let neg: bool = c0 == 45u8
+    let start: u64 = if c0 == 43u8 || c0 == 45u8 { 1u64 } else { 0u64 }
+    if start >= n { fail std.Malformed { at: start } }
+    let limbs: Vec<u32> = parse_big_digits(s, start, radix)?
+    make_bigint(neg, move limbs)
+}
+
+/// Parses digits of `s` in `radix` (`2..=36`), with an optional leading `+` or
+/// `-`; underscores are ignored and `-0` canonicalizes to zero.
+pub fn BigInt.parse_radix(s: str, radix: u32) -> BigInt fails { std.Malformed }
+    requires radix >= 2u32 && radix <= 36u32
+{
+    parse_radix_inner(s, radix)?
+}
+
+/// F# bignum `FromString` semantics (`BigInteger.Parse(s,
+/// NumberStyles.AllowLeadingSign, InvariantCulture)` after the lexer removes
+/// underscores): optional leading sign and decimal digits only.  Leading zeros
+/// are allowed; `-0` canonicalizes to zero.
+pub fn BigInt.parse(s: str) -> BigInt fails { std.Malformed } {
+    parse_radix_inner(s, 10u32)?
+}
+
+/// Parses an optional sign followed by `0x`/`0X`, `0o`/`0O`, or `0b`/`0B`
+/// (or plain decimal when no prefix is present), ignoring underscores.
+pub fn BigInt.parse_prefixed(s: str) -> BigInt fails { std.Malformed } {
+    let n: u64 = s.len()
+    if n == 0u64 { fail std.Malformed { at: 0u64 } }
+    let c0: u8 = s.byte(0)
+    let neg: bool = c0 == 45u8
+    let start: u64 = if c0 == 43u8 || c0 == 45u8 { 1u64 } else { 0u64 }
+    if start >= n { fail std.Malformed { at: start } }
+    let radix: u32 = 10u32
+    let ds: u64 = start
+    if start + 2u64 <= n && s.byte(start) == 48u8 {
+        let pc: u8 = lower_ascii(s.byte(start + 1u64))
+        if pc == 120u8 { radix = 16u32; ds = start + 2u64 }
+        else if pc == 111u8 { radix = 8u32; ds = start + 2u64 }
+        else if pc == 98u8 { radix = 2u32; ds = start + 2u64 }
+    }
+    if ds >= n { fail std.Malformed { at: ds } }
+    let limbs: Vec<u32> = parse_big_digits(s, ds, radix)?
+    make_bigint(neg, move limbs)
+}
+
+/// Parses a complete F# bignum token.  The lexer's `bignum` rule is
+/// `integer ('I' | 'N' | 'Z' | 'Q' | 'R' | 'G')`, so only a decimal integer
+/// (with underscores) and an optional sign is valid; `0x`/`0o`/`0b` with a
+/// suffix is rejected by the reference lexer.  The suffix is optional here for
+/// callers that already trimmed it.
+pub fn parse_bigint_literal(s: str) -> BigInt fails { std.Malformed } {
+    let n: u64 = s.len()
+    if n == 0u64 { fail std.Malformed { at: 0u64 } }
+    let last: u8 = s.byte(n - 1u64)
+    let is_suffix: bool = last == 73u8 || last == 78u8 || last == 90u8
+        || last == 81u8 || last == 82u8 || last == 71u8
+    let body: str = if is_suffix { s[0u64..n - 1u64].clone() } else { s.clone() }
+    BigInt.parse(body)?
+}
+
+/// Decimal string representation (`0` for zero, leading `-` when negative).
+pub fn BigInt.to_string(x: BigInt) -> str {
+    if x.limbs.len() == 0u64 { return "0" }
+    let temp: Vec<u32> = Vec.with_capacity(x.limbs.len())
+    let i: u64 = 0u64
+    while i < x.limbs.len() {
+        temp.push(x.limbs[i])
+        i += 1u64
+    }
+    let chunks: Vec<u32> = Vec.new()
+    while temp.len() > 0u64 {
+        let r: u32 = bigint_div_rem_small(mut temp, 1_000_000_000u32)
+        chunks.push(r)
+    }
+    let out = std.bytes.Bytes.new()
+    if x.neg { out.push_byte(45u8) }
+    let idx0: u64 = chunks.len()
+    let idx: u64 = idx0 - 1u64
+    out.push_u64(chunks[idx].to_u64())
+    while idx > 0u64 {
+        idx -= 1u64
+        let v: u64 = chunks[idx].to_u64()
+        let div: u64 = 100_000_000u64
+        let k: u32 = 0u32
+        while k < 9u32 {
+            let d: u8 = (v / div).to_u8()
+            out.push_byte(48u8 + d)
+            v = v % div
+            div = div / 10u64
+            k += 1u32
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Dividing `limbs` by `d` in place; returns remainder.
+@overflow(wrap)
+priv fn bigint_div_rem_small(mut limbs: Vec<u32>, d: u32) -> u32 {
+    let n: u64 = limbs.len()
+    let dv: u64 = d.to_u64()
+    let rem: u64 = 0u64
+    let i: u64 = n
+    while i > 0u64 {
+        i -= 1u64
+        let cur: u64 = (rem << 32u64) | limbs[i].to_u64()
+        let q: u64 = cur / dv
+        limbs[i] = (q & 0xFFFF_FFFFu64).to_u32()
+        rem = cur % dv
+    }
+    let m: u64 = n
+    while m > 0u64 && limbs[m - 1u64] == 0u32 { m -= 1u64 }
+    if m != n { limbs.truncate(m) }
+    rem.to_u32()
+}
+
+impl std.Show for BigInt {
+    fn show(x: BigInt, mut s: str) {
+        s.push(x.to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// System.Decimal exact representation and parsing
+// ---------------------------------------------------------------------------
+
+/// The four 32-bit words returned by `System.Decimal.GetBits`:
+/// `lo`, `mid`, `hi` are the 96-bit unsigned significand and `flags` holds
+/// the scale (`bits 16..23`) and sign (`bit 31`).
+@derive(Copy, Eq, Show)
+pub struct DecimalBits {
+    pub lo: u32,
+    pub mid: u32,
+    pub hi: u32,
+    pub flags: u32,
+}
+
+/// Exact .NET `System.Decimal`: 96-bit unsigned significand, scale `0..=28`,
+/// and sign bit, stored in the same 128-bit layout as `decimal.GetBits()`.
+@derive(Copy)
+pub struct Decimal {
+    priv lo: u32,
+    priv mid: u32,
+    priv hi: u32,
+    priv flags: u32,
+}
+
+/// Constructs a `Decimal` from validated .NET bits.
+pub fn Decimal.from_bits(lo: u32, mid: u32, hi: u32, flags: u32) -> Decimal fails { std.Malformed } {
+    let scale: u32 = (flags >> 16u32) & 0xFFu32
+    if (flags & 0x7F00_FFFFu32) != 0u32 || scale > 28u32 {
+        fail std.Malformed { at: 0u64 }
+    }
+    Decimal { lo: lo, mid: mid, hi: hi, flags: flags }
+}
+
+/// Constructs a `Decimal` from its parts; `scale` must be `<= 28`.
+pub fn Decimal.from_parts(lo: u32, mid: u32, hi: u32, neg: bool, scale: u8) -> Decimal fails { std.Malformed } {
+    if scale.to_u32() > 28u32 { fail std.Malformed { at: 0u64 } }
+    let flags: u32 = (scale.to_u32() << 16u32) | (if neg { 0x8000_0000u32 } else { 0u32 })
+    Decimal { lo: lo, mid: mid, hi: hi, flags: flags }
+}
+
+/// `0`.
+pub fn Decimal.zero() -> Decimal {
+    Decimal { lo: 0u32, mid: 0u32, hi: 0u32, flags: 0u32 }
+}
+
+/// Returns the four words in `Decimal.GetBits` order.
+pub fn Decimal.bits(d: Decimal) -> DecimalBits {
+    DecimalBits { lo: d.lo, mid: d.mid, hi: d.hi, flags: d.flags }
+}
+
+/// Scale (`0..=28`).
+pub fn Decimal.scale(d: Decimal) -> u8 {
+    ((d.flags >> 16u32) & 0xFFu32).to_u8()
+}
+
+/// Whether the sign bit is set.
+pub fn Decimal.is_negative(d: Decimal) -> bool {
+    (d.flags & 0x8000_0000u32) != 0u32
+}
+
+/// Whether the 96-bit significand is zero (the value is zero regardless of scale).
+pub fn Decimal.is_zero(d: Decimal) -> bool {
+    d.lo == 0u32 && d.mid == 0u32 && d.hi == 0u32
+}
+
+/// Whether two decimals have the exact same 128-bit representation (including
+/// scale and sign).
+pub fn Decimal.same_bits(a: Decimal, b: Decimal) -> bool {
+    a.lo == b.lo && a.mid == b.mid && a.hi == b.hi && a.flags == b.flags
+}
+
+/// Removes trailing decimal zeros from the significand while `scale > 0`,
+/// keeping the numeric value and sign.  `1.20` becomes `1.2`; zero keeps its
+/// sign and its scale becomes `0`.
+pub fn Decimal.normalize(d: Decimal) -> Decimal {
+    let scale: u32 = d.scale().to_u32()
+    let lo: u32 = d.lo
+    let mid: u32 = d.mid
+    let hi: u32 = d.hi
+    while scale > 0u32 {
+        let nhi: u64 = hi.to_u64()
+        let qhi: u32 = (nhi / 10u64).to_u32()
+        let rem: u64 = nhi % 10u64
+        let nmid: u64 = (rem << 32u64) | mid.to_u64()
+        let qmid: u32 = (nmid / 10u64).to_u32()
+        rem = nmid % 10u64
+        let nlo: u64 = (rem << 32u64) | lo.to_u64()
+        let qlo: u32 = (nlo / 10u64).to_u32()
+        rem = nlo % 10u64
+        if rem != 0u64 { break }
+        hi = qhi
+        mid = qmid
+        lo = qlo
+        scale -= 1u32
+    }
+    let flags: u32 = (d.flags & 0x8000_0000u32) | (scale << 16u32)
+    Decimal { lo: lo, mid: mid, hi: hi, flags: flags }
+}
+
+/// Parses `s` exactly like
+/// `System.Decimal.Parse(removeUnderscores(s), NumberStyles.AllowExponent | NumberStyles.Number, CultureInfo.InvariantCulture)`.
+/// Preserves the trailing-zero scale chosen by .NET and rounds to 29 digits
+/// (round-half-even on ties, matching `Number.TryNumberToDecimal`); overflow
+/// fails `std.Overflow`, bad syntax fails `std.Malformed`.
+@overflow(wrap)
+pub fn parse_decimal(s: str) -> Decimal fails { std.Malformed, std.Overflow } {
+    let clean: str = strip_underscores(s)
+    let n: u64 = clean.len()
+    let digits: [u8; 31] = [0u8; 31]
+
+    let i: u64 = 0u64
+    let state_sign: bool = false
+    let state_digits: bool = false
+    let state_nonzero: bool = false
+    let state_decimal: bool = false
+    let neg: bool = false
+    let scale: i64 = 0i64
+    let dig_count: u64 = 0u64
+    let dig_end: u64 = 0u64
+    let has_tail: bool = false
+
+    // Leading whitespace and optional leading sign.
+    let leading: bool = true
+    while i < n && leading {
+        let c: u8 = clean.byte(i)
+        if is_ascii_white(c) && !state_sign {
+            i += 1u64
+        } else if !state_sign && (c == 43u8 || c == 45u8) {
+            state_sign = true
+            if c == 45u8 { neg = true }
+            i += 1u64
+        } else {
+            leading = false
+        }
+    }
+
+    // Integer/fraction digits, decimal point, and (for NumberStyles.Number)
+    // invariant group separators.  Only commas after a digit and before the
+    // decimal point are skipped, matching Number.TryParseNumber.
+    while i < n {
+        let c: u8 = clean.byte(i)
+        if is_digit_byte(c) {
+            state_digits = true
+            if c != 48u8 || state_nonzero {
+                if dig_count < 30u64 {
+                    digits[dig_count] = c
+                    dig_end = dig_count + 1u64
+                } else if c != 48u8 {
+                    has_tail = true
+                }
+                if !state_decimal { scale += 1i64 }
+                dig_count += 1u64
+                state_nonzero = true
+            } else if state_decimal {
+                scale -= 1i64
+            }
+            i += 1u64
+        } else if c == 46u8 && !state_decimal {
+            state_decimal = true
+            i += 1u64
+        } else if c == 44u8 && state_digits && !state_decimal {
+            i += 1u64
+        } else {
+            break
+        }
+    }
+
+    // Optional exponent (only after at least one digit).
+    if state_digits && i < n {
+        let ec: u8 = clean.byte(i)
+        if ec == 101u8 || ec == 69u8 {
+            let j: u64 = i + 1u64
+            let neg_exp: bool = false
+            let j1: u64 = j
+            if j1 < n {
+                let sc: u8 = clean.byte(j1)
+                if sc == 43u8 || sc == 45u8 {
+                    if sc == 45u8 { neg_exp = true }
+                    j = j1 + 1u64
+                }
+            }
+            if j < n && is_digit_byte(clean.byte(j)) {
+                let exp: i64 = 0i64
+                while j < n && is_digit_byte(clean.byte(j)) {
+                    if exp >= 100_000_000i64 {
+                        exp = 2_147_483_647i64
+                        scale = 0i64
+                        while j < n && is_digit_byte(clean.byte(j)) { j += 1u64 }
+                        break
+                    }
+                    exp = exp * 10i64 + (clean.byte(j) - 48u8).to_i64()
+                    j += 1u64
+                }
+                if neg_exp { exp = 0i64 - exp }
+                scale += exp
+                i = j
+            }
+        }
+    }
+
+    if !state_digits { fail std.Malformed { at: i } }
+
+    // Trailing whitespace and optional trailing sign.
+    let trailing: bool = true
+    while i < n && trailing {
+        let c: u8 = clean.byte(i)
+        if is_ascii_white(c) {
+            i += 1u64
+        } else if !state_sign && (c == 43u8 || c == 45u8) {
+            state_sign = true
+            if c == 45u8 { neg = true }
+            i += 1u64
+        } else {
+            trailing = false
+        }
+    }
+    if i != n { fail std.Malformed { at: i } }
+
+    digits[dig_end] = 0u8
+    let sign_bit: u32 = if neg { 0x8000_0000u32 } else { 0u32 }
+    let p: u64 = 0u64
+    let c: u8 = digits[0]
+    let e: i64 = scale
+
+    // Port of System.Number.TryNumberToDecimal.
+    if c == 0u8 {
+        let neg_e: i64 = 0i64 - e
+        let sc64: i64 = if neg_e < 0i64 { 0i64 } else if neg_e > 28i64 { 28i64 } else { neg_e }
+        let sc32: u32 = sc64.to_u32()
+        return Decimal { lo: 0u32, mid: 0u32, hi: 0u32, flags: sign_bit | (sc32 << 16u32) }
+    }
+    if e > 29i64 { fail std.Overflow {} }
+
+    let low64: u64 = 0u64
+    while e > -28i64 {
+        e -= 1i64
+        low64 = low64 * 10u64 + (c - 48u8).to_u64()
+        p += 1u64
+        c = digits[p]
+        if low64 >= std.u64.MAX / 10u64 { break }
+        if c == 0u8 {
+            let mult: bool = true
+            while e > 0i64 && mult {
+                e -= 1i64
+                low64 = low64 * 10u64
+                if low64 >= std.u64.MAX / 10u64 { mult = false }
+            }
+            break
+        }
+    }
+
+    let high: u32 = 0u32
+    let loop_high: bool = true
+    while loop_high && (e > 0i64 || (c != 0u8 && e > -28i64)) {
+        let can_small: bool = high < (std.u32.MAX / 10u32)
+        let can_edge: bool = high == (std.u32.MAX / 10u32)
+            && (low64 < 0x9999_9999_9999_9999u64
+                || (low64 == 0x9999_9999_9999_9999u64 && c <= 53u8))
+        if !(can_small || can_edge) {
+            loop_high = false
+        } else {
+            let tmp_low: u64 = (low64 & 0xFFFF_FFFFu64) * 10u64
+            let tmp64: u64 = ((low64 >> 32u64) * 10u64) + (tmp_low >> 32u64)
+            low64 = (tmp_low & 0xFFFF_FFFFu64) | ((tmp64 & 0xFFFF_FFFFu64) << 32u64)
+            high = (tmp64 >> 32u64).to_u32() + (high * 10u32)
+            if c != 0u8 {
+                let d: u64 = (c - 48u8).to_u64()
+                let nlow: u64 = low64 + d
+                low64 = nlow
+                if nlow < d { high = high + 1u32 }
+                p += 1u64
+                c = digits[p]
+            }
+            e -= 1i64
+        }
+    }
+
+    // Rounding to the 96-bit significand (round-half-even).
+    let round_up: bool = false
+    if c >= 53u8 {
+        if c == 53u8 && (low64 & 1u64) == 0u64 {
+            p += 1u64
+            c = digits[p]
+            let has_zero_tail: bool = !has_tail
+            while c != 0u8 && has_zero_tail {
+                if c != 48u8 { has_zero_tail = false }
+                p += 1u64
+                c = digits[p]
+            }
+            if !has_zero_tail { round_up = true }
+        } else {
+            round_up = true
+        }
+    }
+    if round_up {
+        let nlow: u64 = low64 + 1u64
+        low64 = nlow
+        if nlow == 0u64 {
+            high = high + 1u32
+            if high == 0u32 {
+                low64 = 0x9999_9999_9999_999Au64
+                high = std.u32.MAX / 10u32
+                e += 1i64
+            }
+        }
+    }
+
+    if e > 0i64 { fail std.Overflow {} }
+    if e <= -29i64 {
+        return Decimal { lo: 0u32, mid: 0u32, hi: 0u32, flags: sign_bit | (28u32 << 16u32) }
+    }
+    let sc_final: u32 = (0i64 - e).to_u32()
+    Decimal {
+        lo: (low64 & 0xFFFF_FFFFu64).to_u32(),
+        mid: ((low64 >> 32u64) & 0xFFFF_FFFFu64).to_u32(),
+        hi: high,
+        flags: sign_bit | (sc_final << 16u32),
+    }
+}
+
+/// Parses a complete F# decimal literal body: trims an optional trailing
+/// `M`/`m` suffix and calls [[parse_decimal]] (which removes underscores and
+/// applies the reference `<NumberStyles.AllowExponent | NumberStyles.Number>`
+/// rules).
+pub fn parse_decimal_literal(s: str) -> Decimal fails { std.Malformed, std.Overflow } {
+    let n: u64 = s.len()
+    if n > 0u64 {
+        let c: u8 = s.byte(n - 1u64)
+        if c == 77u8 || c == 109u8 {
+            return parse_decimal(s[0u64..n - 1u64].clone())?
+        }
+    }
+    parse_decimal(s)?
+}

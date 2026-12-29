@@ -1,0 +1,82 @@
+i = 1
+i = 2
+i = 3
+i = 1
+i = 2
+i = 3
+i = 1
+i = 2
+i = 3
+i = 1
+i = 1
+i = 1
+i = 2
+i = 2
+i = 3
+i = 1
+i = 2
+i = 3
+Regressions: 1017
+OK: 10..20
+OK: 10..0
+OK: 10..10
+OK: 10..0..10
+OK: overflow uint contrary
+OK: overflow uint //
+OK: overflow int contrary
+OK: overflow int //
+OK: overflow miss endpoint
+OK: float exact range 101
+OK: float exact range 101 v2
+OK: float exact range 1001
+OK: float exact range 10001
+OK: float exact range 100001
+OK: -inf .. 1.1 .. inf
+OK: -inf .. inf .. _
+OK: nan .. x .. y
+OK: x .. nan .. y
+OK: x .. y .. nan
+hello
+hello
+hello
+hello
+hello
+hello
+hello
+hello
+hello
+hello
+hello
+hello
+searching x = 0
+searching x = 100
+searching x = 200
+searching x = 300
+searching x = 400
+searching x = 500
+searching x = 600
+searching x = 700
+searching x = 800
+searching x = 900
+searching x = 1000
+found it
+searching x = 0
+searching x = 100
+searching x = 200
+searching x = 300
+searching x = 400
+searching x = 500
+searching x = 600
+searching x = 700
+searching x = 800
+searching x = 900
+searching x = 1000
+hello
+hello
+hello
+hello
+hello
+hello
+hello
+Test Passed
+TEST PASSED OK

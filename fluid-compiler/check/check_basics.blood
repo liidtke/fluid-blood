@@ -1,0 +1,831 @@
+/// M5 checker-context data structures and pure helpers (adapted from
+/// `src/Compiler/Checking/CheckBasics.fs`, lines ~1-300).
+///
+/// This slice lives in `namespace check.m5` so it cannot collide with the legacy
+/// M0.5 `check` spike types. All typed-tree types are referred to explicitly as
+/// `typed.tt.*`; value inline flags reuse `typed.ValInline`.
+///
+/// Scope notes:
+/// - `PrelimValReprInfo`, `PrelimMemberInfo`, `TcPatLinearEnv`, `TcPatPhase2Input`,
+///   `SafeInitData` and `TcPatValFlags` are structs/enums here (the reference uses
+///   unions); fields mirror the reference names in snake_case.
+/// - The reference uses `NameMap`/`Set`; `UnscopedTyparEnv` is an association vector
+///   with explicit last-add-wins semantics, and linear-env `names`/`taken_names`
+///   preserve insertion order with replacement/unique-set semantics.
+/// - `UngeneralizableItem` is omitted: it caches results of an arbitrary
+///   `unit -> FreeTyvars` closure, which this closure-free model cannot represent.
+///   `TcEnv.ungeneralizable_items` therefore holds plain `typed.tt.ValRef` data
+///   placeholders; the checker must recompute free tyvars from its own state.
+/// - `TcEnv` is the representable subset. `AccessorDomain`, `DisplayEnv`,
+///   module/namespace accumulator references, `ContextInfo` from the constraint
+///   solver, and the implicit-yield expression cache are deliberately deferred.
+///   `CheckContextInfo` is a minimal local stand-in (renamed to avoid colliding
+///   with the legacy `check.ContextInfo`).
+/// - `TcFileState` is deferred: it depends on `TcGlobals`, `ImportMap`, stack
+///   guards, and recursive-use maps that belong to later checker slices.
+namespace check.m5
+
+// ---------------------------------------------------------------------------
+// Visibility and simple flags
+// ---------------------------------------------------------------------------
+
+/// Minimal stand-in for `FSharp.Compiler.Syntax.SynAccess`.
+/// Ordering matches the reference declaration (Public | Private | Internal).
+@derive(Copy, Eq, Show)
+pub enum SynAccess {
+    Public
+    Private
+    Internal
+}
+
+/// Reference: `ValBaseOrThisInfo`.
+@derive(Copy, Eq, Show)
+pub enum ValBaseOrThisInfo {
+    BaseVal
+    CtorThisVal
+    NormalVal
+}
+
+/// Reference: `CheckConstraints`.
+@derive(Copy, Eq, Show)
+pub enum CheckConstraints {
+    CheckCxs
+    NoCheckCxs
+}
+
+pub fn CheckConstraints.should_check(c: CheckConstraints) -> bool {
+    match c {
+        .CheckCxs => true
+        .NoCheckCxs => false
+    }
+}
+
+/// Minimal stand-in for the checker's `ContextInfo` (legacy `check.ContextInfo`
+/// already exists in this package; this slice only needs "none" vs "other").
+@derive(Copy, Eq, Show)
+pub enum CheckContextInfo {
+    NoContext
+    Other
+}
+
+// ---------------------------------------------------------------------------
+// Preliminary value information
+// ---------------------------------------------------------------------------
+
+/// Reference: `PrelimValReprInfo`. The number of typars is not yet inferred.
+pub struct PrelimValReprInfo {
+    pub curried_arg_infos: Vec<Vec<typed.tt.ArgReprInfo>>
+    pub return_info: typed.tt.ArgReprInfo
+}
+
+pub fn PrelimValReprInfo.make(
+    curried_arg_infos: Vec<Vec<typed.tt.ArgReprInfo>>,
+    return_info: typed.tt.ArgReprInfo,
+) -> PrelimValReprInfo {
+    PrelimValReprInfo {
+        curried_arg_infos: curried_arg_infos.clone()
+        return_info: return_info.clone()
+    }
+}
+
+pub fn PrelimValReprInfo.arity_groups(r: PrelimValReprInfo) -> u64 {
+    r.curried_arg_infos.len()
+}
+
+/// Reference: `PrelimMemberInfo`.
+pub struct PrelimMemberInfo {
+    pub member_info: typed.tt.ValMemberInfo
+    pub logical_name: str
+    pub compiled_name: str
+}
+
+pub fn PrelimMemberInfo.make(
+    member_info: typed.tt.ValMemberInfo,
+    logical_name: str,
+    compiled_name: str,
+) -> PrelimMemberInfo {
+    PrelimMemberInfo {
+        member_info: member_info.clone()
+        logical_name: logical_name.clone()
+        compiled_name: compiled_name.clone()
+    }
+}
+
+pub fn PrelimMemberInfo.member_info(m: PrelimMemberInfo) -> typed.tt.ValMemberInfo {
+    m.member_info.clone()
+}
+
+pub fn PrelimMemberInfo.logical_name(m: PrelimMemberInfo) -> str {
+    m.logical_name.clone()
+}
+
+pub fn PrelimMemberInfo.compiled_name(m: PrelimMemberInfo) -> str {
+    m.compiled_name.clone()
+}
+
+/// Reference: `ExplicitTyparInfo`. Typars are represented by ids into the
+/// owning `typed.tt.PickleModel` (or inference store).
+pub struct ExplicitTyparInfo {
+    pub rigid_copy_of_declared_typars: Vec<u32>
+    pub declared_typars: Vec<u32>
+    pub infer: bool
+    pub has_explicit_typar_decls: bool
+}
+
+pub fn ExplicitTyparInfo.make(
+    rigid_copy_of_declared_typars: Vec<u32>,
+    declared_typars: Vec<u32>,
+    infer: bool,
+    has_explicit_typar_decls: bool,
+) -> ExplicitTyparInfo {
+    ExplicitTyparInfo {
+        rigid_copy_of_declared_typars: rigid_copy_of_declared_typars.clone()
+        declared_typars: declared_typars.clone()
+        infer
+        has_explicit_typar_decls
+    }
+}
+
+pub fn ExplicitTyparInfo.can_infer_more(e: ExplicitTyparInfo) -> bool {
+    e.infer
+}
+
+pub fn ExplicitTyparInfo.declared_count(e: ExplicitTyparInfo) -> u64 {
+    e.declared_typars.len()
+}
+
+/// Reference: `ArgAndRetAttribs`.
+pub struct ArgAndRetAttribs {
+    pub arg_attribs: Vec<Vec<typed.tt.Attrib>>
+    pub ret_attribs: Vec<typed.tt.Attrib>
+}
+
+pub fn ArgAndRetAttribs.make(
+    arg_attribs: Vec<Vec<typed.tt.Attrib>>,
+    ret_attribs: Vec<typed.tt.Attrib>,
+) -> ArgAndRetAttribs {
+    ArgAndRetAttribs {
+        arg_attribs: arg_attribs.clone()
+        ret_attribs: ret_attribs.clone()
+    }
+}
+
+pub fn ArgAndRetAttribs.empty() -> ArgAndRetAttribs {
+    ArgAndRetAttribs {
+        arg_attribs: Vec.new<Vec<typed.tt.Attrib>>()
+        ret_attribs: Vec.new<typed.tt.Attrib>()
+    }
+}
+
+/// Reference: `PrelimVal1`. Values are identified by `id` and carry the
+/// preliminary type and all information accumulated while binding the pattern.
+pub struct PrelimVal1 {
+    pub id: typed.tt.PIdent
+    pub explicit_typar_info: ExplicitTyparInfo
+    pub prelim_type: typed.tt.TType
+    pub prelim_val_repr_info: Option<PrelimValReprInfo>
+    pub member_info_opt: Option<PrelimMemberInfo>
+    pub is_mutable: bool
+    pub inline_flag: typed.ValInline
+    pub base_or_this_info: ValBaseOrThisInfo
+    pub arg_attribs: ArgAndRetAttribs
+    pub visibility: Option<SynAccess>
+    pub is_comp_gen: bool
+}
+
+pub fn prelim_val1(
+    id: typed.tt.PIdent,
+    explicit_typar_info: ExplicitTyparInfo,
+    prelim_type: typed.tt.TType,
+    prelim_val_repr_info: Option<PrelimValReprInfo>,
+    member_info_opt: Option<PrelimMemberInfo>,
+    is_mutable: bool,
+    inline_flag: typed.ValInline,
+    base_or_this_info: ValBaseOrThisInfo,
+    arg_attribs: ArgAndRetAttribs,
+    visibility: Option<SynAccess>,
+    is_comp_gen: bool,
+) -> PrelimVal1 {
+    PrelimVal1 {
+        id: id.clone()
+        explicit_typar_info: explicit_typar_info.clone()
+        prelim_type: prelim_type.clone()
+        prelim_val_repr_info: prelim_val_repr_info.clone()
+        member_info_opt: member_info_opt.clone()
+        is_mutable
+        inline_flag
+        base_or_this_info
+        arg_attribs: arg_attribs.clone()
+        visibility
+        is_comp_gen
+    }
+}
+
+/// Reference member `PrelimVal1.Type`.
+pub fn prelim_val1_type(v: PrelimVal1) -> typed.tt.TType {
+    v.prelim_type.clone()
+}
+
+/// Reference member `PrelimVal1.Ident`.
+pub fn prelim_val1_ident(v: PrelimVal1) -> typed.tt.PIdent {
+    v.id.clone()
+}
+
+pub fn PrelimVal1.is_base_val(v: PrelimVal1) -> bool {
+    match v.base_or_this_info {
+        .BaseVal => true
+        _ => false
+    }
+}
+
+pub fn PrelimVal1.is_ctor_this_val(v: PrelimVal1) -> bool {
+    match v.base_or_this_info {
+        .CtorThisVal => true
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pattern-checking environments
+// ---------------------------------------------------------------------------
+
+/// Reference: `UnscopedTyparEnv = UnscopedTyparEnv of NameMap<Typar>`.
+///
+/// Represented as an association vector `name -> typar id`. The invariant
+/// maintained by `add`/`union` is at most one entry per name:
+/// - `add` replaces an existing binding in place (position of the first
+///   insertion is kept); a new name is appended.
+/// - `try_find` scans from the end, so even malformed duplicate vectors are
+///   interpreted with last-added-wins semantics.
+/// - `remove` returns a new environment without any binding for the name.
+/// - `union(a, b)` layers `b` over `a`: bindings from `b` overwrite matching
+///   names of `a` in place, and new names from `b` are appended in `b` order.
+pub struct UnscopedTyparEnv {
+    pub items: Vec<(str, u32)>
+}
+
+pub fn UnscopedTyparEnv.empty() -> UnscopedTyparEnv {
+    UnscopedTyparEnv { items: Vec.new<(str, u32)>() }
+}
+
+pub fn UnscopedTyparEnv.add(e: UnscopedTyparEnv, name: str, id: u32) -> UnscopedTyparEnv {
+    let items = e.items.clone()
+    let i = 0u64
+    while i < items.len() {
+        if items[i].0 == name {
+            items[i].1 = id
+            return UnscopedTyparEnv { items }
+        }
+        i += 1u64
+    }
+    items.push((name.clone(), id))
+    UnscopedTyparEnv { items }
+}
+
+pub fn UnscopedTyparEnv.try_find(e: UnscopedTyparEnv, name: str) -> Option<u32> {
+    let i = e.items.len()
+    while i > 0u64 {
+        i -= 1u64
+        if e.items[i].0 == name {
+            return Option.Some(e.items[i].1)
+        }
+    }
+    Option.None
+}
+
+pub fn UnscopedTyparEnv.contains(e: UnscopedTyparEnv, name: str) -> bool {
+    UnscopedTyparEnv.try_find(e, name).is_some()
+}
+
+pub fn UnscopedTyparEnv.remove(e: UnscopedTyparEnv, name: str) -> UnscopedTyparEnv {
+    let items = Vec.new<(str, u32)>()
+    let i = 0u64
+    while i < e.items.len() {
+        if e.items[i].0 != name {
+            items.push((e.items[i].0.clone(), e.items[i].1))
+        }
+        i += 1u64
+    }
+    UnscopedTyparEnv { items }
+}
+
+pub fn UnscopedTyparEnv.union(a: UnscopedTyparEnv, b: UnscopedTyparEnv) -> UnscopedTyparEnv {
+    let out = UnscopedTyparEnv { items: a.items.clone() }
+    let i = 0u64
+    while i < b.items.len() {
+        out = UnscopedTyparEnv.add(out, b.items[i].0.clone(), b.items[i].1)
+        i += 1u64
+    }
+    out
+}
+
+pub fn UnscopedTyparEnv.len(e: UnscopedTyparEnv) -> u64 {
+    e.items.len()
+}
+
+/// Reference: `TcPatLinearEnv` — context flowed left-to-right through pattern
+/// checking. `names` preserves first-insertion order and `add_name` replaces an
+/// existing binding in place (NameMap semantics); `taken_names` mirrors
+/// `Set<string>` (unique, insertion order) and is used by the caller to reject
+/// duplicate bindings, so `name_is_taken` exposes that check.
+pub struct TcPatLinearEnv {
+    pub tpenv: UnscopedTyparEnv
+    pub names: Vec<(str, PrelimVal1)>
+    pub taken_names: Vec<str>
+    pub uses_active_pattern: bool
+}
+
+pub fn TcPatLinearEnv.empty() -> TcPatLinearEnv {
+    TcPatLinearEnv {
+        tpenv: UnscopedTyparEnv.empty()
+        names: Vec.new<(str, PrelimVal1)>()
+        taken_names: Vec.new<str>()
+        uses_active_pattern: false
+    }
+}
+
+pub fn TcPatLinearEnv.name_is_taken(e: TcPatLinearEnv, name: str) -> bool {
+    let i = 0u64
+    while i < e.taken_names.len() {
+        if e.taken_names[i] == name {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Adds or replaces `name` in `names` and records it in `taken_names` once.
+pub fn TcPatLinearEnv.add_name(mut e: TcPatLinearEnv, name: str, v: PrelimVal1) {
+    let i = 0u64
+    let found = false
+    let idx = 0u64
+    while i < e.names.len() {
+        if e.names[i].0 == name && !found {
+            idx = i
+            found = true
+        }
+        i += 1u64
+    }
+    if found {
+        e.names[idx].1 = v.clone()
+    } else {
+        e.names.push((name.clone(), v.clone()))
+    }
+    if !TcPatLinearEnv.name_is_taken(e, name) {
+        e.taken_names.push(name.clone())
+    }
+}
+
+pub fn TcPatLinearEnv.lookup_name(e: TcPatLinearEnv, name: str) -> Option<PrelimVal1> {
+    let i = e.names.len()
+    while i > 0u64 {
+        i -= 1u64
+        if e.names[i].0 == name {
+            return Option.Some(e.names[i].1.clone())
+        }
+    }
+    Option.None
+}
+
+pub fn TcPatLinearEnv.add_typar(mut e: TcPatLinearEnv, name: str, id: u32) {
+    e.tpenv = UnscopedTyparEnv.add(e.tpenv.clone(), name, id)
+}
+
+pub fn TcPatLinearEnv.lookup_typar(e: TcPatLinearEnv, name: str) -> Option<u32> {
+    UnscopedTyparEnv.try_find(e.tpenv.clone(), name)
+}
+
+pub fn TcPatLinearEnv.set_uses_active_pattern(mut e: TcPatLinearEnv, value: bool) {
+    e.uses_active_pattern = value
+}
+
+pub fn TcPatLinearEnv.mark_uses_active_pattern(mut e: TcPatLinearEnv) {
+    e.uses_active_pattern = true
+}
+
+pub fn TcPatLinearEnv.has_uses_active_pattern(e: TcPatLinearEnv) -> bool {
+    e.uses_active_pattern
+}
+
+/// Reference: `TcPatPhase2Input`. `vals` maps a pattern-bound name to the id
+/// of the created value; `is_right_path` starts true and becomes false once
+/// execution leaves the left-most path through a disjunctive `or` pattern.
+pub struct TcPatPhase2Input {
+    pub vals: Vec<(str, u32)>
+    pub is_right_path: bool
+}
+
+pub fn TcPatPhase2Input.make(vals: Vec<(str, u32)>, is_right_path: bool) -> TcPatPhase2Input {
+    TcPatPhase2Input {
+        vals: vals.clone()
+        is_right_path
+    }
+}
+
+pub fn TcPatPhase2Input.new(vals: Vec<(str, u32)>, is_right_path: bool) -> TcPatPhase2Input {
+    TcPatPhase2Input.make(vals, is_right_path)
+}
+
+/// Reference `WithRightPath`: returns the same bindings marked as no longer
+/// being on the left-most path (`is_right_path = false`).
+pub fn TcPatPhase2Input.with_right_path(p: TcPatPhase2Input) -> TcPatPhase2Input {
+    TcPatPhase2Input {
+        vals: p.vals.clone()
+        is_right_path: false
+    }
+}
+
+/// Explicit flag setter for callers that need to choose the path state.
+pub fn TcPatPhase2Input.with_is_right_path(p: TcPatPhase2Input, is_right_path: bool) -> TcPatPhase2Input {
+    TcPatPhase2Input {
+        vals: p.vals.clone()
+        is_right_path
+    }
+}
+
+pub fn TcPatPhase2Input.lookup_val(p: TcPatPhase2Input, name: str) -> Option<u32> {
+    let i = p.vals.len()
+    while i > 0u64 {
+        i -= 1u64
+        if p.vals[i].0 == name {
+            return Option.Some(p.vals[i].1)
+        }
+    }
+    Option.None
+}
+
+// ---------------------------------------------------------------------------
+// Constructor / safe-initialization tracking
+// ---------------------------------------------------------------------------
+
+/// Reference: `SafeInitData`. Not `Copy` because `RecdField` owns nested data.
+pub enum SafeInitData {
+    SafeInitField { rfref: typed.tt.RecdFieldRef, field: typed.tt.RecdField }
+    NoSafeInitInfo
+}
+
+pub fn SafeInitData.safe_init_field(rfref: typed.tt.RecdFieldRef, field: typed.tt.RecdField) -> SafeInitData {
+    SafeInitData.SafeInitField {
+        rfref: rfref.clone()
+        field: field.clone()
+    }
+}
+
+pub fn SafeInitData.is_no_info(d: SafeInitData) -> bool {
+    match d {
+        .NoSafeInitInfo => true
+        _ => false
+    }
+}
+
+pub fn SafeInitData.try_field(d: SafeInitData) -> Option<typed.tt.RecdField> {
+    match d {
+        .SafeInitField { field, .. } => Option.Some(field.clone())
+        .NoSafeInitInfo => Option.None
+    }
+}
+
+pub fn SafeInitData.try_field_ref(d: SafeInitData) -> Option<typed.tt.RecdFieldRef> {
+    match d {
+        .SafeInitField { rfref, .. } => Option.Some(rfref.clone())
+        .NoSafeInitInfo => Option.None
+    }
+}
+
+/// Reference: `TcPatValFlags`.
+pub struct TcPatValFlags {
+    pub inline_flag: typed.ValInline
+    pub explicit_typar_info: ExplicitTyparInfo
+    pub arg_and_ret_attribs: ArgAndRetAttribs
+    pub is_mutable: bool
+    pub visibility: Option<SynAccess>
+    pub is_compiler_generated: bool
+}
+
+pub fn TcPatValFlags.make(
+    inline_flag: typed.ValInline,
+    explicit_typar_info: ExplicitTyparInfo,
+    arg_and_ret_attribs: ArgAndRetAttribs,
+    is_mutable: bool,
+    visibility: Option<SynAccess>,
+    is_compiler_generated: bool,
+) -> TcPatValFlags {
+    TcPatValFlags {
+        inline_flag
+        explicit_typar_info: explicit_typar_info.clone()
+        arg_and_ret_attribs: arg_and_ret_attribs.clone()
+        is_mutable
+        visibility
+        is_compiler_generated
+    }
+}
+
+/// Reference: `CtorInfo`. `ctor_shape_counter` is 3 -> 2 -> 1 -> 0 for explicit
+/// constructors; only the positive range is an active constructor shape.
+/// `safe_this_val_opt` holds a value id into the owning checker/pickle model
+/// (as does `TcEnv.caught_exception_val`); `safe_init_info` carries record
+/// field data.
+pub struct CtorInfo {
+    pub ctor_shape_counter: i32
+    pub safe_this_val_opt: Option<u32>
+    pub safe_init_info: SafeInitData
+    pub ctor_is_implicit: bool
+}
+
+pub fn CtorInfo.initial_explicit(
+    safe_this_val_opt: Option<u32>,
+    safe_init_info: SafeInitData,
+) -> CtorInfo {
+    CtorInfo {
+        ctor_shape_counter: 3
+        safe_this_val_opt
+        safe_init_info: safe_init_info.clone()
+        ctor_is_implicit: false
+    }
+}
+
+pub fn CtorInfo.initial_implicit() -> CtorInfo {
+    CtorInfo {
+        ctor_shape_counter: 0
+        safe_this_val_opt: Option.None
+        safe_init_info: SafeInitData.NoSafeInitInfo
+        ctor_is_implicit: true
+    }
+}
+
+/// Mirrors `AdjustCtorShapeCounter (fun x -> x - 1)` guarded by `> 0`.
+pub fn CtorInfo.decrement_counter(mut c: CtorInfo) {
+    if c.ctor_shape_counter > 0 {
+        c.ctor_shape_counter -= 1
+    }
+}
+
+/// Mirrors `AreWithinCtorShape`: `ctorShapeCounter > 0`.
+pub fn CtorInfo.is_active(c: CtorInfo) -> bool {
+    c.ctor_shape_counter > 0
+}
+
+pub fn CtorInfo.is_implicit(c: CtorInfo) -> bool {
+    c.ctor_is_implicit
+}
+
+// ---------------------------------------------------------------------------
+// Type-checker environment (representable subset)
+// ---------------------------------------------------------------------------
+
+/// Minimal M5 `TcEnv`. A copy-on-update record: all `with_*` and `set_flag_*`
+/// helpers return a new environment and leave the input untouched.
+///
+/// Deferred fields from the reference: `eAccessRights` (AccessorDomain),
+/// `eModuleOrNamespaceTypeAccumulator`, `DisplayEnv` (reached through
+/// `name_env`), and `eCachedImplicitYieldExpressions`.
+pub struct TcEnv {
+    pub name_env: typed.tt.NameResolutionEnv
+    pub ungeneralizable_items: Vec<typed.tt.ValRef>
+    pub path: Vec<typed.tt.PIdent>
+    pub comp_path: typed.tt.CompilationPath
+    pub access_path: typed.tt.CompilationPath
+    pub internals_visible_comp_paths: Vec<typed.tt.CompilationPath>
+    pub context_info: CheckContextInfo
+    pub family_type: Option<typed.tt.EntityRef>
+    pub ctor_info: Option<CtorInfo>
+    pub caller_member_name: Option<str>
+    pub lambda_arg_infos: Vec<Vec<typed.tt.ArgReprInfo>>
+    pub is_indexer_setter: bool
+    pub is_control_flow: bool
+    pub in_name_of: bool
+    pub in_constant_context: bool
+    pub in_object_expr: bool
+    pub caught_exception_val: Option<u32>
+    pub use_bound_val_stamps: Vec<i64>
+}
+
+pub fn TcEnv.empty(
+    name_env: typed.tt.NameResolutionEnv,
+    comp_path: typed.tt.CompilationPath,
+) -> TcEnv {
+    TcEnv {
+        name_env: name_env.clone()
+        ungeneralizable_items: Vec.new<typed.tt.ValRef>()
+        path: Vec.new<typed.tt.PIdent>()
+        comp_path: comp_path.clone()
+        access_path: comp_path.clone()
+        internals_visible_comp_paths: Vec.new<typed.tt.CompilationPath>()
+        context_info: CheckContextInfo.NoContext
+        family_type: Option.None
+        ctor_info: Option.None
+        caller_member_name: Option.None
+        lambda_arg_infos: Vec.new<Vec<typed.tt.ArgReprInfo>>()
+        is_indexer_setter: false
+        is_control_flow: false
+        in_name_of: false
+        in_constant_context: false
+        in_object_expr: false
+        caught_exception_val: Option.None
+        use_bound_val_stamps: Vec.new<i64>()
+    }
+}
+
+// Field updates -------------------------------------------------------------
+
+pub fn TcEnv.with_name_env(e: TcEnv, name_env: typed.tt.NameResolutionEnv) -> TcEnv {
+    let out = e.clone()
+    out.name_env = name_env.clone()
+    out
+}
+
+pub fn TcEnv.with_ungeneralizable_items(e: TcEnv, items: Vec<typed.tt.ValRef>) -> TcEnv {
+    let out = e.clone()
+    out.ungeneralizable_items = items.clone()
+    out
+}
+
+pub fn TcEnv.with_path(e: TcEnv, path: Vec<typed.tt.PIdent>) -> TcEnv {
+    let out = e.clone()
+    out.path = path.clone()
+    out
+}
+
+pub fn TcEnv.with_comp_path(e: TcEnv, comp_path: typed.tt.CompilationPath) -> TcEnv {
+    let out = e.clone()
+    out.comp_path = comp_path.clone()
+    out
+}
+
+pub fn TcEnv.with_access_path(e: TcEnv, access_path: typed.tt.CompilationPath) -> TcEnv {
+    let out = e.clone()
+    out.access_path = access_path.clone()
+    out
+}
+
+pub fn TcEnv.with_internals_visible_comp_paths(
+    e: TcEnv,
+    paths: Vec<typed.tt.CompilationPath>,
+) -> TcEnv {
+    let out = e.clone()
+    out.internals_visible_comp_paths = paths.clone()
+    out
+}
+
+pub fn TcEnv.with_context_info(e: TcEnv, context_info: CheckContextInfo) -> TcEnv {
+    let out = e.clone()
+    out.context_info = context_info
+    out
+}
+
+pub fn TcEnv.with_family_type(e: TcEnv, family_type: Option<typed.tt.EntityRef>) -> TcEnv {
+    let out = e.clone()
+    out.family_type = family_type.clone()
+    out
+}
+
+pub fn TcEnv.with_ctor_info(e: TcEnv, ctor_info: Option<CtorInfo>) -> TcEnv {
+    let out = e.clone()
+    out.ctor_info = ctor_info.clone()
+    out
+}
+
+pub fn TcEnv.with_caller_member_name(e: TcEnv, caller_member_name: Option<str>) -> TcEnv {
+    let out = e.clone()
+    out.caller_member_name = caller_member_name.clone()
+    out
+}
+
+pub fn TcEnv.with_lambda_arg_infos(
+    e: TcEnv,
+    lambda_arg_infos: Vec<Vec<typed.tt.ArgReprInfo>>,
+) -> TcEnv {
+    let out = e.clone()
+    out.lambda_arg_infos = lambda_arg_infos.clone()
+    out
+}
+
+pub fn TcEnv.with_caught_exception_val(e: TcEnv, val_id: Option<u32>) -> TcEnv {
+    let out = e.clone()
+    out.caught_exception_val = val_id
+    out
+}
+
+/// Adds a bound-value stamp once, preserving insertion order (set semantics).
+pub fn TcEnv.with_use_bound_val_stamp(e: TcEnv, stamp: i64) -> TcEnv {
+    let out = e.clone()
+    let i = 0u64
+    let seen = false
+    while i < out.use_bound_val_stamps.len() {
+        if out.use_bound_val_stamps[i] == stamp {
+            seen = true
+        }
+        i += 1u64
+    }
+    if !seen {
+        out.use_bound_val_stamps.push(stamp)
+    }
+    out
+}
+
+// Boolean flag updates ------------------------------------------------------
+
+pub fn TcEnv.set_flag_is_indexer_setter(e: TcEnv, value: bool) -> TcEnv {
+    let out = e.clone()
+    out.is_indexer_setter = value
+    out
+}
+
+pub fn TcEnv.set_flag_is_control_flow(e: TcEnv, value: bool) -> TcEnv {
+    let out = e.clone()
+    out.is_control_flow = value
+    out
+}
+
+pub fn TcEnv.set_flag_in_name_of(e: TcEnv, value: bool) -> TcEnv {
+    let out = e.clone()
+    out.in_name_of = value
+    out
+}
+
+pub fn TcEnv.set_flag_in_constant_context(e: TcEnv, value: bool) -> TcEnv {
+    let out = e.clone()
+    out.in_constant_context = value
+    out
+}
+
+pub fn TcEnv.set_flag_in_object_expr(e: TcEnv, value: bool) -> TcEnv {
+    let out = e.clone()
+    out.in_object_expr = value
+    out
+}
+
+// Accessors -----------------------------------------------------------------
+
+pub fn TcEnv.name_env(e: TcEnv) -> typed.tt.NameResolutionEnv {
+    e.name_env.clone()
+}
+
+pub fn TcEnv.ungeneralizable_items(e: TcEnv) -> Vec<typed.tt.ValRef> {
+    e.ungeneralizable_items.clone()
+}
+
+pub fn TcEnv.path(e: TcEnv) -> Vec<typed.tt.PIdent> {
+    e.path.clone()
+}
+
+pub fn TcEnv.comp_path(e: TcEnv) -> typed.tt.CompilationPath {
+    e.comp_path.clone()
+}
+
+pub fn TcEnv.access_path(e: TcEnv) -> typed.tt.CompilationPath {
+    e.access_path.clone()
+}
+
+pub fn TcEnv.internals_visible_comp_paths(e: TcEnv) -> Vec<typed.tt.CompilationPath> {
+    e.internals_visible_comp_paths.clone()
+}
+
+pub fn TcEnv.context_info(e: TcEnv) -> CheckContextInfo {
+    e.context_info
+}
+
+pub fn TcEnv.family_type(e: TcEnv) -> Option<typed.tt.EntityRef> {
+    e.family_type.clone()
+}
+
+pub fn TcEnv.ctor_info(e: TcEnv) -> Option<CtorInfo> {
+    e.ctor_info.clone()
+}
+
+pub fn TcEnv.caller_member_name(e: TcEnv) -> Option<str> {
+    e.caller_member_name.clone()
+}
+
+pub fn TcEnv.lambda_arg_infos(e: TcEnv) -> Vec<Vec<typed.tt.ArgReprInfo>> {
+    e.lambda_arg_infos.clone()
+}
+
+pub fn TcEnv.is_indexer_setter(e: TcEnv) -> bool {
+    e.is_indexer_setter
+}
+
+pub fn TcEnv.is_control_flow(e: TcEnv) -> bool {
+    e.is_control_flow
+}
+
+pub fn TcEnv.in_name_of(e: TcEnv) -> bool {
+    e.in_name_of
+}
+
+pub fn TcEnv.in_constant_context(e: TcEnv) -> bool {
+    e.in_constant_context
+}
+
+pub fn TcEnv.in_object_expr(e: TcEnv) -> bool {
+    e.in_object_expr
+}
+
+pub fn TcEnv.caught_exception_val(e: TcEnv) -> Option<u32> {
+    e.caught_exception_val
+}
+
+pub fn TcEnv.use_bound_val_stamps(e: TcEnv) -> Vec<i64> {
+    e.use_bound_val_stamps.clone()
+}

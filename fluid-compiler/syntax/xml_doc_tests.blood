@@ -1,0 +1,57 @@
+/// Tests for XmlDoc/PreXmlDoc values and collector.
+namespace syntax
+
+test "XmlDoc wraps plain text in summary and merges" {
+    let r = util.Range.make(0u32, 1, 0, 1, 5)
+    let lines = Vec.with_capacity<str>(2)
+    lines.push(" hello ")
+    lines.push("a < b")
+    let doc = XmlDoc.new(move lines, Vec.new<util.Range>(), r)
+    assert !doc.is_empty()
+    assert doc.non_empty()
+    let elaborated = doc.get_elaborated_xml_lines()
+    assert elaborated.len() == 4
+    assert elaborated[0] == "<summary>"
+    assert elaborated[1] == " hello "
+    assert elaborated[2] == "a &lt; b"
+    assert elaborated[3] == "</summary>"
+    assert doc.get_xml_text() == "<summary>\n hello \na &lt; b\n</summary>"
+
+    let empty = XmlDoc.empty()
+    assert empty.is_empty()
+    assert empty.get_xml_text() == ""
+
+    let xml_lines = Vec.with_capacity<str>(1)
+    xml_lines.push("<remarks>x</remarks>")
+    let doc2 = XmlDoc.new(move xml_lines, Vec.new<util.Range>(), r)
+    assert doc2.get_elaborated_xml_lines() == ["<remarks>x</remarks>"]
+
+    let merged = doc.merge(doc2)
+    assert merged.unprocessed_lines.len() == 3
+    assert merged.get_elaborated_xml_lines()[0] == "<summary>"
+}
+
+test "XmlDocCollector collects lines before grab point" {
+    let c = XmlDocCollector.new()
+    let r1 = util.Range.make(0u32, 1, 3, 1, 10)
+    let r2 = util.Range.make(0u32, 2, 3, 2, 12)
+    let gp = util.mk_pos(3, 0)
+    c.add_xml_doc_line("line1", r1)
+    c.add_xml_doc_line("line2", r2)
+    c.add_grab_point(gp)
+    assert c.has_comments(gp)
+    let before = c.lines_before(gp)
+    assert before.len() == 2
+    assert before[0].0 == "line1"
+    assert before[1].0 == "line2"
+    assert c.lines_range(gp) == util.union_ranges(r1, r2)
+    let pre = PreXmlDoc.create_from_grab_point(c, gp)
+    assert !pre.is_empty()
+    assert pre.to_xml_text() == "<summary>\nline1\nline2\n</summary>"
+    let ls = Vec.with_capacity<str>(1)
+    ls.push("a")
+    let direct = PreXmlDoc.create(move ls, r1)
+    assert direct.to_xml_text() == "<summary>\na\n</summary>"
+    c.set_xml_doc_validity(gp, true)
+    assert c.check_invalid_xml_doc_positions().len() == 0
+}

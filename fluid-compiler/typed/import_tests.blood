@@ -1,0 +1,231 @@
+namespace typed.tt
+
+fn test_ref_last(e: EntityRef) -> str {
+    match e {
+        .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone()
+        .Local { id } => "local:$id".clone()
+    }
+}
+
+fn test_il_tref(asm: str, name: str) -> il.ILTypeRef {
+    il.ILTypeRef {
+        scope: il.ILScopeRef.Assembly {
+            assembly_ref: il.ILAssemblyRef {
+                name: asm.clone()
+                hash: Option.None
+                public_key: Option.None
+                retargetable: false
+                version: Option.None
+                locale: Option.None
+            }
+        }
+        enclosing: Vec.new<str>()
+        name: name.clone()
+    }
+}
+
+fn test_il_type(asm: str, name: str, args: Vec<il.ILType>, boxed: bool) -> il.ILType {
+    let spec = il.ILTypeSpec { type_ref: test_il_tref(asm, name), generic_args: args.clone() }
+    if boxed { il.ILType.Boxed { spec } } else { il.ILType.Value { spec } }
+}
+
+fn list_e_typar_id(e: EntityData) -> u32 {
+    e.typars[0u64]
+}
+
+fn test_vec1<T>(move x: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(x)
+    v
+}
+
+fn test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn import_test_impl() -> str needs { std.sys.Host } fails { std.sys.IoError, PickleError, ImportError } {
+        let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+        let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+        let u = unpack_signature(res)?
+        let w = ImportWorld.from_fsharp_core(move u, res.scope)
+        let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+        let asm_idx = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+        assert asm_idx == 1u32
+        assert w.assemblies.len() == 2u64
+        assert w.primary_assembly.is_some()
+        assert (w.primary_assembly ?? 99u32) == 1u32
+        let root = w.model.entity(w.assemblies[1u64].root)
+        assert root.logical_name == "System.Runtime"
+        assert root.modul_type.entities.len() >= 3u64
+
+        let str_ref = import_il_type_ref(w, test_il_tref("System.Runtime", "System.String"))?
+        let str_id = w.resolve_entity_id(str_ref) ?? fail ImportError { message: "System.String not resolved" }
+        let str_e = w.model.entity(str_id)
+        assert str_e.logical_name == "String"
+        assert str_e.il_def.is_some()
+        match str_e.tycon_repr {
+            .IlObjectRepr { .. } => ()
+            _ => assert false
+        }
+
+        let nested_tref = il.ILTypeRef {
+            scope: test_il_tref("System.Runtime", "x").scope
+            enclosing: test_vec1("System.Diagnostics.DebuggableAttribute".clone())
+            name: "DebuggingModes".clone()
+        }
+        let nested_ref = import_il_type_ref(w, nested_tref)?
+        let nested_id = w.resolve_entity_id(nested_ref) ?? fail ImportError { message: "nested type not resolved" }
+        assert w.model.entity(nested_id).logical_name == "DebuggingModes"
+
+        let ilist_ref = import_il_type_ref(w, test_il_tref("System.Runtime", "System.Collections.Generic.IList`1"))?
+        let ilist_id = w.resolve_entity_id(ilist_ref) ?? fail ImportError { message: "IList`1 not resolved" }
+        let ilist_e = w.model.entity(ilist_id)
+        assert ilist_e.typars.len() == 1u64
+        let tp = w.model.typar(list_e_typar_id(ilist_e))
+        assert tp.id.text == "T"
+        assert tp.flags == 1028u32
+        assert !tp.is_contravariant
+
+        let icmp_ref = import_il_type_ref(w, test_il_tref("System.Runtime", "System.Collections.Generic.IComparer`1"))?
+        let icmp_id = w.resolve_entity_id(icmp_ref) ?? fail ImportError { message: "IComparer`1 not resolved" }
+        let icmp_tp = w.model.typar(w.model.entity(icmp_id).typars[0u64])
+        assert icmp_tp.is_contravariant
+
+        let nullable_ref = import_il_type_ref(w, test_il_tref("System.Runtime", "System.Nullable`1"))?
+        let nullable_id = w.resolve_entity_id(nullable_ref) ?? fail ImportError { message: "Nullable`1 not resolved" }
+        let nullable_tp = w.model.typar(w.model.entity(nullable_id).typars[0u64])
+        let has_struct_cx = false
+        for c in nullable_tp.constraints {
+            if c is .IsNonNullableStruct { has_struct_cx = true }
+        }
+        assert has_struct_cx
+
+        let scope = w.assemblies[1u64].scope
+        let il_int = test_il_type("System.Runtime", "System.Int32", Vec.new<il.ILType>(), false)
+        let il_str = test_il_type("System.Runtime", "System.String", Vec.new<il.ILType>(), true)
+
+        let ty_str = import_il_type_rescoped(w, scope.clone(), Vec.new<TType>(), il_str.clone())?
+        match ty_str {
+            .App { tcref, tinst, .. } => {
+                assert test_ref_last(tcref) == "string"
+                assert tinst.len() == 0u64
+            }
+            _ => assert false
+        }
+        let ty_int = import_il_type_rescoped(w, scope.clone(), Vec.new<TType>(), il_int.clone())?
+        match ty_int {
+            .App { tcref, .. } => assert test_ref_last(tcref) == "int"
+            _ => assert false
+        }
+
+        let shape2 = il.ILArrayShape { bounds: test_vec2(
+            il.ILArrayBound { lower: Option.Some(0i32), size: Option.None },
+            il.ILArrayBound { lower: Option.Some(0i32), size: Option.None }
+        ) }
+        let ty_arr = import_il_type_rescoped(w, scope.clone(), Vec.new<TType>(), il.ILType.Array { shape: shape2, elem: il_int.clone() })?
+        match ty_arr {
+            .App { tcref, tinst, .. } => {
+                assert test_ref_last(tcref) == "[,]`1"
+                assert tinst.len() == 1u64
+            }
+            _ => assert false
+        }
+        let ty_byref = import_il_type_rescoped(w, scope.clone(), Vec.new<TType>(), il.ILType.Byref { ty: il_int.clone() })?
+        match ty_byref {
+            .App { tcref, .. } => assert test_ref_last(tcref) == "byref`1"
+            _ => assert false
+        }
+        let ty_ptr = import_il_type_rescoped(w, scope.clone(), Vec.new<TType>(), il.ILType.Ptr { ty: il_int.clone() })?
+        match ty_ptr {
+            .App { tcref, .. } => assert test_ref_last(tcref) == "nativeptr`1"
+            _ => assert false
+        }
+        let fptr = il.ILType.FunctionPointer {
+            sig: il.ILCallingSignature {
+                calling_conv: il.ILCallingConv.instance()
+                arg_types: Vec.new<il.ILType>()
+                return_type: il.ILType.Void
+            }
+        }
+        let ty_fptr = import_il_type_rescoped(w, scope.clone(), Vec.new<TType>(), fptr)?
+        match ty_fptr {
+            .App { tcref, .. } => assert test_ref_last(tcref) == "nativeint"
+            _ => assert false
+        }
+        let inst = test_vec2(ty_int.clone(), ty_str.clone())
+        let ty_var = import_il_type_rescoped(w, scope.clone(), inst.clone(), il.ILType.TypeVar { index: 1u16 })?
+        match ty_var {
+            .App { tcref, .. } => assert test_ref_last(tcref) == "string"
+            _ => assert false
+        }
+
+        let tuple_ty = test_il_type("System.Runtime", "System.Tuple`2", test_vec2(il_int.clone(), il_int.clone()), true)
+        let ty_tup = import_il_type_rescoped(w, scope.clone(), Vec.new<TType>(), tuple_ty)?
+        match ty_tup {
+            .Tuple { is_struct, tys } => {
+                assert !is_struct
+                assert tys.len() == 2u64
+            }
+            _ => assert false
+        }
+
+        let il_list = test_il_type("System.Runtime", "System.Collections.Generic.IList`1", test_vec1(il_int.clone()), true)
+        let ty_list = import_il_type_rescoped(w, scope.clone(), Vec.new<TType>(), il_list)?
+        match ty_list {
+            .App { tcref, tinst, .. } => {
+                assert test_ref_last(tcref) == "IList`1"
+                assert tinst.len() == 1u64
+                match tinst[0u64] {
+                    .App { tcref, .. } => assert test_ref_last(tcref) == "int"
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+
+        let ffunc = test_il_type("FSharp.Core", "Microsoft.FSharp.Core.FSharpFunc`2", test_vec2(il_int.clone(), il_int.clone()), true)
+        let ty_fun = import_il_type_rescoped(w, scope, Vec.new<TType>(), ffunc)?
+        match ty_fun {
+            .Fun { .. } => ()
+            _ => assert false
+        }
+
+        // Type forwarders: netstandard forwards System.Int32 to System.Runtime.
+        let netstd = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/netstandard.dll")?
+        let ns_idx = import_il_assembly_from_bytes(mut w, move netstd, "netstandard.dll")?
+        assert ns_idx == 2u32
+        assert w.assemblies[2u64].forwarders.len() > 1000u64
+        let fwd_ref = import_il_type_ref(w, test_il_tref("netstandard", "System.Int32"))?
+        let fwd_id = w.resolve_entity_id(fwd_ref) ?? fail ImportError { message: "forwarded Int32 not resolved" }
+        assert w.model.entity(fwd_id).logical_name == "Int32"
+
+        // A small fixture assembly with one explicit type.
+        let tiny = std.sys.Fs.read("il/fixtures/tiny.dll")?
+        let tiny_idx = import_il_assembly_from_bytes(mut w, move tiny, "tiny.dll")?
+        assert tiny_idx == 3u32
+        let hello_ref = import_il_type_ref(w, test_il_tref("hello", "Hello"))?
+        let hello_id = w.resolve_entity_id(hello_ref) ?? fail ImportError { message: "tiny Hello not resolved" }
+        let hello = w.model.entity(hello_id)
+        assert hello.logical_name == "Hello"
+        match hello.il_def {
+            .Some(td) => assert td.methods.len() == 1u64
+            .None => assert false
+        }
+    "ok"
+}
+
+test "import .NET metadata into typed tree entities and types" {
+    provide { std.sys.Host } {
+        try {
+            let ok = import_test_impl()?
+            assert ok == "ok"
+        } catch {
+            ImportError { message } => { assert message == "__import_error__" }
+            PickleError { message } => { assert message == "__pickle_error__" }
+            std.sys.IoError { .. } => { assert false }
+        }
+    }
+}

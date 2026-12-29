@@ -1,0 +1,1920 @@
+/// Method information (`MethInfo`), F# member/property/event wrappers and
+/// method-signature equivalence helpers over `ImportWorld`.
+/// Port slice of `Checking/infos.fs` (`MethInfo`, `FSProp`/`FSEvent` helpers,
+/// `CompiledSig`, `CompiledSigOfMeth`, `MethInfosEquivBy*`, `PropInfosEquivBy*`).
+namespace typed.tt
+
+// ---------------------------------------------------------------------------
+// F# ValData lookup and flags helpers
+// ---------------------------------------------------------------------------
+
+/// Resolve a local F# `ValRef` against the model's value table. Returns `None`
+/// for non-local references or when the slot is absent.
+pub fn val_data_of_val_ref(w: ImportWorld, vref: ValRef) -> Option<ValData> {
+    match vref {
+        .Local { id } => {
+            if id.to_u64() >= w.model.vals.len() {
+                return Option.None;
+            }
+            match w.model.vals.get_view(id.to_u64()) {
+                .Some(.Some(v)) => Option.Some(v.clone())
+                _ => Option.None
+            }
+        }
+        .NonLocal { .. } => Option.None
+    }
+}
+
+/// The member flags of a value, if it is an F# object-model member.
+pub fn val_data_member_flags(v: ValData) -> Option<SynMemberFlags> {
+    match v.member_info.clone() {
+        .Some(mi) => Option.Some(mi.member_flags.clone())
+        .None => Option.None
+    }
+}
+
+/// The member info record of a value, if any.
+pub fn val_data_member_info(v: ValData) -> Option<ValMemberInfo> {
+    v.member_info.clone()
+}
+
+/// The arity/argument representation information of a value, if any.
+pub fn val_data_val_repr_info(v: ValData) -> Option<ValReprInfo> {
+    v.val_repr_info.clone()
+}
+
+/// True when the F# `IsExtensionMember` bit (0x100) is set on the value.
+pub fn val_data_is_extension_member(v: ValData) -> bool {
+    (v.flags & 0x100u64) != 0u64
+}
+
+/// Resolve a `ValRef` and return its member flags.
+pub fn val_ref_member_flags(w: ImportWorld, vref: ValRef) -> Option<SynMemberFlags> {
+    match val_data_of_val_ref(w, vref) {
+        .Some(v) => val_data_member_flags(v)
+        .None => Option.None
+    }
+}
+
+/// Resolve a `ValRef` and return its `ValReprInfo`.
+pub fn val_ref_val_repr_info(w: ImportWorld, vref: ValRef) -> Option<ValReprInfo> {
+    match val_data_of_val_ref(w, vref) {
+        .Some(v) => val_data_val_repr_info(v)
+        .None => Option.None
+    }
+}
+
+/// Resolve a `ValRef` and test the F# extension member bit.
+pub fn val_ref_is_extension_member(w: ImportWorld, vref: ValRef) -> bool {
+    match val_data_of_val_ref(w, vref) {
+        .Some(v) => val_data_is_extension_member(v)
+        .None => false
+    }
+}
+
+/// The `LogicalName` of a `ValData`: the first implemented slot name when the
+/// value implements a slot, otherwise the stored logical name.
+pub fn val_data_logical_name_of(v: ValData) -> str {
+    match v.member_info.clone() {
+        .Some(mi) => {
+            if mi.implemented_slot_sigs.len() > 0u64 {
+                mi.implemented_slot_sigs[0u64].method_name.clone()
+            } else {
+                v.logical_name.clone()
+            }
+        }
+        .None => v.logical_name.clone()
+    }
+}
+
+fn fm_unit_ty(w: ImportWorld) -> TType {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push("unit".clone())
+    TType.App {
+        tcref: fsharp_core_tcref(w, path)
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Display-name helpers (subset of PrettyNaming)
+// ---------------------------------------------------------------------------
+
+fn fm_try_chop_property_name(s: str) -> Option<str> {
+    if s.len() <= 4u64 { return Option.None; }
+    if s[0u64..4u64] == "get_" || s[0u64..4u64] == "set_" {
+        return Option.Some(s[4u64..s.len()].clone());
+    }
+    // Also chop a dotted prefix before get_/set_ (e.g. Some.Module.get_Prop).
+    let n = s.len()
+    let i = 0u64
+    while i < n {
+        if s.byte(i) == 46u8 {
+            let rest = s[i + 1u64..n].clone()
+            if rest.len() > 4u64 &&
+               (rest[0u64..4u64] == "get_" || rest[0u64..4u64] == "set_") {
+                return Option.Some(rest[4u64..rest.len()].clone());
+            }
+        }
+        i += 1u64
+    }
+    Option.None
+}
+
+fn fm_chop_property_name(s: str) -> str {
+    match fm_try_chop_property_name(s.clone()) {
+        .Some(r) => r
+        .None => s
+    }
+}
+
+fn fm_convert_logical_name_to_display_core(name: str) -> str {
+    // Common built-in operator manglings (subset of PrettyNaming.standardOpsDecompile).
+    match name.clone() {
+        "op_Addition" => "+".clone()
+        "op_Subtraction" => "-".clone()
+        "op_Multiply" => "*".clone()
+        "op_Division" => "/".clone()
+        "op_Equality" => "=".clone()
+        "op_Inequality" => "<>".clone()
+        "op_LessThan" => "<".clone()
+        "op_GreaterThan" => ">".clone()
+        "op_LessThanOrEqual" => "<=".clone()
+        "op_GreaterThanOrEqual" => ">=".clone()
+        "op_Append" => "@".clone()
+        "op_Concatenate" => "^".clone()
+        "op_Modulus" => "%".clone()
+        "op_BooleanAnd" => "&&".clone()
+        "op_BooleanOr" => "||".clone()
+        "op_BitwiseAnd" => "&&&".clone()
+        "op_BitwiseOr" => "|||".clone()
+        "op_ExclusiveOr" => "^^^".clone()
+        "op_LeftShift" => "<<<".clone()
+        "op_RightShift" => ">>>".clone()
+        "op_UnaryNegation" => "~-".clone()
+        "op_UnaryPlus" => "~+".clone()
+        "op_ComposeRight" => ">>".clone()
+        "op_ComposeLeft" => "<<".clone()
+        "op_Range" => "..".clone()
+        _ => name.clone()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MethInfo
+// ---------------------------------------------------------------------------
+
+/// Describes a single use of an F# or .NET method.
+pub enum MethInfo {
+    ILMeth { il_meth_info: ILMethInfo, extension_method_priority: Option<u64> }
+    FSMeth { enclosing_type: TType, val_ref: ValRef, extension_method_priority: Option<u64> }
+    MethInfoWithModifiedReturnType { original: Box<MethInfo>, modified_return_type: TType }
+    DefaultStructCtor { struct_ty: TType }
+    RecdCtor { recd_ty: TType }
+}
+
+/// A parameter name/type pair used by `meth_info_get_param_names_and_types`.
+/// Kept distinct from `ParamNameAndType` (which is used by IL metadata helpers).
+pub struct MethParam {
+    pub name: Option<str>
+    pub ty: TType
+}
+
+// ---------------------------------------------------------------------------
+// FS member shape analysis (simplified GetTypeOfMemberInMemberForm /
+// GetInstantiationForMemberVal / ParamNameAndType.FromMember)
+// ---------------------------------------------------------------------------
+
+struct FmFsShape {
+    groups: Vec<Vec<MethParam>>
+    ret_ty: TType
+    method_typars: Vec<u32>
+    parent_typars: Vec<u32>
+    parent_args: Vec<TType>
+}
+
+fn fm_dest_val_typars(w: ImportWorld, v: ValData) -> (Vec<u32>, TType) {
+    let has_repr_typars = match v.val_repr_info.clone() {
+        .Some(ri) => ri.typars.len() > 0u64
+        .None => false
+    }
+    if !has_repr_typars {
+        return (Vec.new<u32>(), v.ty.clone());
+    }
+    match strip_ty_eqns(w, v.ty.clone()) {
+        .Forall { typars, body } => (typars, body.get().clone())
+        _ => (Vec.new<u32>(), v.ty.clone())
+    }
+}
+
+fn fm_analyze_member_typars(
+    w: ImportWorld,
+    v: ValData,
+    enclosing_ty: TType,
+    is_csharp_ext: bool,
+) -> (Vec<u32>, Vec<u32>, Vec<TType>) {
+    let (all_tps, _) = fm_dest_val_typars(w, v.clone())
+    let is_ext_member = val_data_is_extension_member(v.clone())
+    let app_ty = convert_to_type_with_metadata_if_possible(w, enclosing_ty.clone())
+    let parent_args = args_of_app_ty(w, app_ty)
+    if is_csharp_ext || is_ext_member {
+        return (Vec.new<u32>(), all_tps, Vec.new<TType>());
+    }
+    let n = parent_args.len()
+    if n > all_tps.len() {
+        return (Vec.new<u32>(), all_tps, parent_args);
+    }
+    let parent_tps = Vec.with_capacity<u32>(n)
+    let method_tps = Vec.with_capacity<u32>(all_tps.len() - n)
+    let i = 0u64
+    while i < all_tps.len() {
+        if i < n { parent_tps.push(all_tps[i]) } else { method_tps.push(all_tps[i]) }
+        i += 1u64
+    }
+    (parent_tps, method_tps, parent_args)
+}
+
+fn fm_combine_inst(
+    w: ImportWorld,
+    parent_tps: Vec<u32>,
+    method_tps: Vec<u32>,
+    parent_args: Vec<TType>,
+    minst: Vec<TType>,
+) -> Vec<(u32, TType)> {
+    let fixed = Vec.with_capacity<TType>(method_tps.len())
+    let i = 0u64
+    while i < method_tps.len() {
+        if i < minst.len() {
+            fixed.push(minst[i].clone())
+        } else {
+            fixed.push(mk_typar_ty(w, method_tps[i]))
+        }
+        i += 1u64
+    }
+    let out = mk_typar_inst(parent_tps, parent_args)
+    let mt = mk_typar_inst(method_tps, fixed)
+    for p in mt { out.push(p.clone()) }
+    out
+}
+
+fn fm_arg_name(a: ArgReprInfo) -> Option<str> {
+    match a.name {
+        .Some(id) => Option.Some(id.text.clone())
+        .None => Option.None
+    }
+}
+
+fn fm_make_group(
+    w: ImportWorld,
+    domain: TType,
+    group_info: Vec<ArgReprInfo>,
+) -> Vec<MethParam> {
+    let out = Vec.new<MethParam>()
+    if group_info.len() == 0u64 {
+        out.push(MethParam { name: Option.None, ty: fm_unit_ty(w) })
+        return out;
+    }
+    if group_info.len() == 1u64 {
+        out.push(MethParam {
+            name: fm_arg_name(group_info[0u64].clone())
+            ty: domain.clone()
+        })
+        return out;
+    }
+    let elems = match dest_tuple_ty(w, domain.clone()) {
+        .Some((is_struct, tys)) => if !is_struct { tys } else { Vec.new<TType>() }
+        .None => Vec.new<TType>()
+    }
+    let i = 0u64
+    while i < group_info.len() {
+        let ty = if i < elems.len() { elems[i].clone() } else { domain.clone() }
+        out.push(MethParam {
+            name: fm_arg_name(group_info[i].clone())
+            ty
+        })
+        i += 1u64
+    }
+    out
+}
+
+fn fm_val_shape(
+    w: ImportWorld,
+    v: ValData,
+    enclosing_ty: TType,
+    minst: Vec<TType>,
+    is_csharp_ext: bool,
+) -> FmFsShape {
+    let (all_tps, tau0) = fm_dest_val_typars(w, v.clone())
+    let (parent_tps, method_tps, parent_args) =
+        fm_analyze_member_typars(w, v.clone(), enclosing_ty.clone(), is_csharp_ext)
+    let _ = all_tps
+    let inst = fm_combine_inst(w, parent_tps.clone(), method_tps.clone(), parent_args.clone(), minst)
+    let tau = instantiate_type(w, inst, tau0)
+
+    let has_repr = match v.val_repr_info.clone() {
+        .Some(ri) => ri.args.len() > 0u64 || ri.typars.len() > 0u64 || v.member_info.is_some()
+        .None => false
+    }
+
+    let raw_groups = Vec.new<Vec<MethParam>>()
+    let ret0 = tau.clone()
+    let already_dropped_object = false
+    let args_repr = match v.val_repr_info.clone() {
+        .Some(ri) => ri.args.clone()
+        .None => Vec.new<Vec<ArgReprInfo>>()
+    }
+
+    if has_repr {
+        let n_groups = args_repr.len()
+        let domains = Vec.with_capacity<TType>(n_groups)
+        let cur = tau.clone()
+        let i = 0u64
+        while i < n_groups {
+            match strip_ty_eqns(w, cur.clone()) {
+                .Fun { domain, range, .. } => {
+                    domains.push(domain.get().clone())
+                    cur = range.get().clone()
+                }
+                _ => {
+                    domains.push(fm_unit_ty(w))
+                }
+            }
+            i += 1u64
+        }
+        let gi = 0u64
+        while gi < n_groups {
+            let domain = if gi < domains.len() { domains[gi].clone() } else { fm_unit_ty(w) }
+            raw_groups.push(fm_make_group(w, domain, args_repr[gi].clone()))
+            gi += 1u64
+        }
+        ret0 = cur
+    } else {
+        let (doms, r) = strip_fun_ty(w, tau.clone())
+        let is_instance = match v.member_info.clone() {
+            .Some(mi) => mi.member_flags.is_instance
+            .None => false
+        }
+        let group = Vec.with_capacity<MethParam>(doms.len())
+        let di = 0u64
+        while di < doms.len() {
+            if !(is_instance && di == 0u64) {
+                group.push(MethParam { name: Option.None, ty: doms[di].clone() })
+            }
+            di += 1u64
+        }
+        raw_groups.push(group)
+        ret0 = r
+        already_dropped_object = is_instance
+    }
+
+    let result_groups = Vec.new<Vec<MethParam>>()
+    if is_csharp_ext {
+        // C#-style extension members: drop the receiver (first element of the
+        // first argument group) and treat the remainder as the single parameter group.
+        if raw_groups.len() > 0u64 {
+            let head = raw_groups[0u64].clone()
+            let tail = Vec.with_capacity<MethParam>(if head.len() > 0u64 { head.len() - 1u64 } else { 0u64 })
+            let j = 1u64
+            while j < head.len() {
+                tail.push(head[j].clone())
+                j += 1u64
+            }
+            result_groups.push(tail)
+        }
+    } else {
+        let is_instance = match v.member_info.clone() {
+            .Some(mi) => mi.member_flags.is_instance
+            .None => false
+        }
+        let start = if is_instance && !already_dropped_object && raw_groups.len() > 0u64 { 1u64 } else { 0u64 }
+        let gi = start
+        while gi < raw_groups.len() {
+            result_groups.push(raw_groups[gi].clone())
+            gi += 1u64
+        }
+        // Eliminate lone single unit argument groups (static/member no-arg forms).
+        let clear_unit =
+            if result_groups.len() == 1u64 {
+                if args_repr.len() == 1u64 && args_repr[0u64].len() == 0u64 {
+                    true
+                } else if args_repr.len() == 2u64 && args_repr[0u64].len() == 1u64 && args_repr[1u64].len() == 0u64 {
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        if clear_unit {
+            result_groups[0u64] = Vec.new<MethParam>()
+        }
+    }
+
+    FmFsShape {
+        groups: result_groups
+        ret_ty: ret0
+        method_typars: method_tps
+        parent_typars: parent_tps
+        parent_args
+    }
+}
+
+fn fm_is_csharp_ext(pri: Option<u64>, v: Option<ValData>) -> bool {
+    match pri {
+        .Some(_) => match v.clone() {
+            .Some(vd) => !val_data_is_extension_member(vd)
+            .None => true
+        }
+        .None => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Apparent/declaring type and names
+// ---------------------------------------------------------------------------
+
+pub fn meth_info_apparent_enclosing_type(w: ImportWorld, minfo: MethInfo) -> TType {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => il_meth_info_apparent_enclosing_type(il_meth_info)
+        .FSMeth { enclosing_type, .. } => enclosing_type.clone()
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_apparent_enclosing_type(w, original.get().clone())
+        .DefaultStructCtor { struct_ty } => struct_ty.clone()
+        .RecdCtor { recd_ty } => recd_ty.clone()
+    }
+}
+
+pub fn meth_info_apparent_enclosing_app_type(w: ImportWorld, minfo: MethInfo) -> TType {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => il_meth_info_apparent_enclosing_app_type(w, il_meth_info)
+        .FSMeth { enclosing_type, .. } =>
+            convert_to_type_with_metadata_if_possible(w, enclosing_type.clone())
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_apparent_enclosing_app_type(w, original.get().clone())
+        .DefaultStructCtor { struct_ty } =>
+            convert_to_type_with_metadata_if_possible(w, struct_ty.clone())
+        .RecdCtor { recd_ty } =>
+            convert_to_type_with_metadata_if_possible(w, recd_ty.clone())
+    }
+}
+
+pub fn meth_info_apparent_enclosing_tycon_ref(w: ImportWorld, minfo: MethInfo) -> EntityRef {
+    let app = meth_info_apparent_enclosing_app_type(w, minfo)
+    match try_tcref_of_app_ty(w, app) {
+        .Some(tcref) => tcref
+        .None => {
+            assert false
+            EntityRef.Local { id: 0u32 }
+        }
+    }
+}
+
+pub fn meth_info_logical_name(w: ImportWorld, minfo: MethInfo) -> str {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => il_meth_info_il_name(il_meth_info)
+        .FSMeth { val_ref, .. } => match val_data_of_val_ref(w, val_ref) {
+            .Some(v) => val_data_logical_name_of(v)
+            .None => "".clone()
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_logical_name(w, original.get().clone())
+        .DefaultStructCtor { .. } => ".ctor".clone()
+        .RecdCtor { .. } => ".ctor".clone()
+    }
+}
+
+pub fn meth_info_compiled_name(w: ImportWorld, minfo: MethInfo) -> str {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => il_meth_info_il_name(il_meth_info)
+        .FSMeth { val_ref, .. } => match val_data_of_val_ref(w, val_ref) {
+            .Some(v) => match v.compiled_name {
+                .Some(n) => n.clone()
+                .None => val_data_logical_name_of(v)
+            }
+            .None => "".clone()
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_compiled_name(w, original.get().clone())
+        .DefaultStructCtor { .. } => ".ctor".clone()
+        .RecdCtor { .. } => ".ctor".clone()
+    }
+}
+
+pub fn meth_info_display_name_core(w: ImportWorld, minfo: MethInfo) -> str {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } =>
+            fm_convert_logical_name_to_display_core(il_meth_info_il_name(il_meth_info))
+        .FSMeth { val_ref, .. } => match val_data_of_val_ref(w, val_ref) {
+            .Some(v) => {
+                let logical = val_data_logical_name_of(v.clone())
+                let mangled = match v.member_info.clone() {
+                    .Some(mi) => match mi.member_flags.member_kind {
+                        .PropertyGet => fm_chop_property_name(logical.clone())
+                        .PropertySet => fm_chop_property_name(logical.clone())
+                        .PropertyGetSet => fm_chop_property_name(logical.clone())
+                        _ => logical.clone()
+                    }
+                    .None => logical.clone()
+                }
+                fm_convert_logical_name_to_display_core(mangled)
+            }
+            .None => "".clone()
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_display_name_core(w, original.get().clone())
+        .DefaultStructCtor { .. } => ".ctor".clone()
+        .RecdCtor { .. } => ".ctor".clone()
+    }
+}
+
+pub fn meth_info_display_name(w: ImportWorld, minfo: MethInfo) -> str {
+    meth_info_display_name_core(w, minfo)
+}
+
+// ---------------------------------------------------------------------------
+// Extension/raw metadata helpers
+// ---------------------------------------------------------------------------
+
+pub fn meth_info_raw_il_info(w: ImportWorld, minfo: MethInfo) -> Option<ILMethInfo> {
+    let _ = w
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => Option.Some(il_meth_info)
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_raw_il_info(w, original.get().clone())
+        _ => Option.None
+    }
+}
+
+pub fn meth_info_extension_priority(w: ImportWorld, minfo: MethInfo) -> Option<u64> {
+    let _ = w
+    match minfo.clone() {
+        .ILMeth { extension_method_priority, .. } => extension_method_priority
+        .FSMeth { extension_method_priority, .. } => extension_method_priority
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_extension_priority(w, original.get().clone())
+        _ => Option.None
+    }
+}
+
+pub fn meth_info_extension_method_priority(w: ImportWorld, minfo: MethInfo) -> Option<u64> {
+    meth_info_extension_priority(w, minfo)
+}
+
+pub fn meth_info_is_il_method(w: ImportWorld, minfo: MethInfo) -> bool {
+    match minfo.clone() {
+        .ILMeth { .. } => true
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_il_method(w, original.get().clone())
+        _ => false
+    }
+}
+
+pub fn meth_info_is_extension_member(w: ImportWorld, minfo: MethInfo) -> bool {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, extension_method_priority } =>
+            extension_method_priority.is_some() ||
+            il_meth_info_is_il_extension_method(il_meth_info)
+        .FSMeth { val_ref, extension_method_priority, .. } => {
+            if extension_method_priority.is_some() { return true; }
+            match val_data_of_val_ref(w, val_ref) {
+                .Some(v) => val_data_is_extension_member(v)
+                .None => false
+            }
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_extension_member(w, original.get().clone())
+        _ => false
+    }
+}
+
+pub fn meth_info_is_csharp_style_extension_member(w: ImportWorld, minfo: MethInfo) -> bool {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, extension_method_priority } =>
+            extension_method_priority.is_some() ||
+            il_meth_info_is_il_extension_method(il_meth_info)
+        .FSMeth { val_ref, extension_method_priority, .. } => {
+            match extension_method_priority {
+                .Some(_) => match val_data_of_val_ref(w, val_ref) {
+                    .Some(v) => !val_data_is_extension_member(v)
+                    .None => true
+                }
+                .None => false
+            }
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_csharp_style_extension_member(w, original.get().clone())
+        _ => false
+    }
+}
+
+pub fn meth_info_extension_declaring_tycon(w: ImportWorld, minfo: MethInfo) -> Option<EntityRef> {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } =>
+            il_meth_info_extension_declaring_tycon_ref(il_meth_info)
+        .FSMeth { val_ref, extension_method_priority, .. } => {
+            let is_ext = extension_method_priority.is_some() || {
+                match val_data_of_val_ref(w, val_ref.clone()) {
+                    .Some(v) => val_data_is_extension_member(v)
+                    .None => false
+                }
+            };
+            if !is_ext { return Option.None; }
+            match val_data_of_val_ref(w, val_ref) {
+                .Some(v) => match v.declaring_entity.clone() {
+                    .Parent { entity } => Option.Some(entity)
+                    .ParentNone => Option.None
+                }
+                .None => Option.None
+            }
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_extension_declaring_tycon(w, original.get().clone())
+        _ => Option.None
+    }
+}
+
+pub fn meth_info_declaring_tycon_ref(w: ImportWorld, minfo: MethInfo) -> EntityRef {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, extension_method_priority } => {
+            let is_ext = extension_method_priority.is_some() ||
+                il_meth_info_is_il_extension_method(il_meth_info.clone());
+            if is_ext {
+                il_meth_info_declaring_tycon_ref(w, il_meth_info)
+            } else {
+                let app = il_meth_info_apparent_enclosing_app_type(w, il_meth_info)
+                match try_tcref_of_app_ty(w, app) {
+                    .Some(tcref) => tcref
+                    .None => {
+                        assert false
+                        EntityRef.Local { id: 0u32 }
+                    }
+                }
+            }
+        }
+        .FSMeth { val_ref, extension_method_priority, .. } => {
+            let is_ext = extension_method_priority.is_some() || {
+                match val_data_of_val_ref(w, val_ref.clone()) {
+                    .Some(v) => val_data_is_extension_member(v)
+                    .None => false
+                }
+            }
+            if is_ext {
+                match val_data_of_val_ref(w, val_ref) {
+                    .Some(v) => match v.declaring_entity.clone() {
+                        .Parent { entity } => return entity
+                        .ParentNone => ()
+                    }
+                    .None => ()
+                }
+            }
+            meth_info_apparent_enclosing_tycon_ref(w, minfo)
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_declaring_tycon_ref(w, original.get().clone())
+        _ => meth_info_apparent_enclosing_tycon_ref(w, minfo)
+    }
+}
+
+pub fn meth_info_declaring_type_inst(w: ImportWorld, minfo: MethInfo) -> Vec<TType> {
+    if meth_info_is_extension_member(w, minfo.clone()) {
+        return Vec.new<TType>();
+    }
+    let app = meth_info_apparent_enclosing_app_type(w, minfo)
+    args_of_app_ty(w, app)
+}
+
+// ---------------------------------------------------------------------------
+// Formal generic method parameters
+// ---------------------------------------------------------------------------
+
+pub fn meth_info_formal_method_typars(w: ImportWorld, minfo: MethInfo) -> Vec<u32> {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => il_meth_info_formal_method_typars(il_meth_info)
+        .FSMeth { enclosing_type, val_ref, extension_method_priority } => {
+            match val_data_of_val_ref(w, val_ref) {
+                .Some(v) => {
+                    let is_csharp_ext = fm_is_csharp_ext(extension_method_priority, Option.Some(v.clone()))
+                    let (_, method_tps, _) =
+                        fm_analyze_member_typars(w, v, enclosing_type, is_csharp_ext)
+                    method_tps
+                }
+                .None => Vec.new<u32>()
+            }
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_formal_method_typars(w, original.get().clone())
+        _ => Vec.new<u32>()
+    }
+}
+
+/// Formal method type parameters generalized to fresh type variables.
+pub fn meth_info_formal_method_inst(w: ImportWorld, minfo: MethInfo) -> Vec<TType> {
+    let tps = meth_info_formal_method_typars(w, minfo)
+    let out = Vec.with_capacity<TType>(tps.len())
+    for tp in tps {
+        out.push(mk_typar_ty(w, tp))
+    }
+    out
+}
+
+pub fn meth_info_generic_arity(w: ImportWorld, minfo: MethInfo) -> u64 {
+    meth_info_formal_method_typars(w, minfo).len()
+}
+
+// ---------------------------------------------------------------------------
+// Member flags
+// ---------------------------------------------------------------------------
+
+pub fn meth_info_is_constructor(w: ImportWorld, minfo: MethInfo) -> bool {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => il_meth_info_is_constructor(il_meth_info)
+        .FSMeth { val_ref, .. } => match val_data_of_val_ref(w, val_ref) {
+            .Some(v) => {
+                if val_data_is_extension_member(v.clone()) { return false; }
+                match v.member_info.clone() {
+                    .Some(mi) => mi.member_flags.member_kind is .Constructor
+                    .None => false
+                }
+            }
+            .None => false
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_constructor(w, original.get().clone())
+        .DefaultStructCtor { .. } => true
+        .RecdCtor { .. } => true
+    }
+}
+
+pub fn meth_info_is_class_constructor(w: ImportWorld, minfo: MethInfo) -> bool {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => il_meth_info_is_class_constructor(il_meth_info)
+        .FSMeth { val_ref, .. } => match val_data_of_val_ref(w, val_ref) {
+            .Some(v) => {
+                if val_data_is_extension_member(v.clone()) { return false; }
+                match v.member_info.clone() {
+                    .Some(mi) => mi.member_flags.member_kind is .ClassConstructor
+                    .None => false
+                }
+            }
+            .None => false
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_class_constructor(w, original.get().clone())
+        _ => false
+    }
+}
+
+pub fn meth_info_is_instance(w: ImportWorld, minfo: MethInfo) -> bool {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => il_meth_info_is_instance(il_meth_info)
+        .FSMeth { val_ref, extension_method_priority, .. } => {
+            match val_data_of_val_ref(w, val_ref) {
+                .Some(v) => {
+                    let flag_instance = match v.member_info.clone() {
+                        .Some(mi) => mi.member_flags.is_instance
+                        .None => false
+                    }
+                    flag_instance ||
+                    (extension_method_priority.is_some() && !val_data_is_extension_member(v))
+                }
+                .None => extension_method_priority.is_some()
+            }
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_instance(w, original.get().clone())
+        _ => false
+    }
+}
+
+pub fn meth_info_is_static(w: ImportWorld, minfo: MethInfo) -> bool {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => il_meth_info_is_static(il_meth_info)
+        .FSMeth { val_ref, .. } => match val_data_of_val_ref(w, val_ref) {
+            .Some(v) => match v.member_info.clone() {
+                .Some(mi) => !mi.member_flags.is_instance
+                .None => false
+            }
+            .None => false
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_static(w, original.get().clone())
+        _ => false
+    }
+}
+
+pub fn meth_info_is_virtual(w: ImportWorld, minfo: MethInfo) -> bool {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => il_meth_info_is_virtual(il_meth_info)
+        .FSMeth { val_ref, .. } => match val_data_of_val_ref(w, val_ref) {
+            .Some(v) => match v.member_info.clone() {
+                .Some(mi) => mi.member_flags.is_dispatch_slot ||
+                    mi.member_flags.is_override_or_explicit_impl
+                .None => false
+            }
+            .None => false
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_virtual(w, original.get().clone())
+        _ => false
+    }
+}
+
+pub fn meth_info_is_final(w: ImportWorld, minfo: MethInfo) -> bool {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } =>
+            !il_meth_info_is_virtual(il_meth_info.clone()) ||
+            il_meth_info_is_final(il_meth_info)
+        .FSMeth { .. } => !meth_info_is_virtual(w, minfo.clone())
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_final(w, original.get().clone())
+        _ => false
+    }
+}
+
+pub fn meth_info_is_abstract(w: ImportWorld, minfo: MethInfo) -> bool {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => il_meth_info_is_abstract(il_meth_info)
+        .FSMeth { val_ref, .. } => {
+            let is_iface = is_interface_ty(w, meth_info_apparent_enclosing_type(w, minfo.clone()))
+            if is_iface { return true; }
+            match val_data_of_val_ref(w, val_ref) {
+                .Some(v) => match v.member_info.clone() {
+                    .Some(mi) => mi.member_flags.is_dispatch_slot
+                    .None => false
+                }
+                .None => false
+            }
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_abstract(w, original.get().clone())
+        _ => false
+    }
+}
+
+pub fn meth_info_is_new_slot(w: ImportWorld, minfo: MethInfo) -> bool {
+    if !meth_info_is_virtual(w, minfo.clone()) { return false; }
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => {
+            if il_meth_info_is_new_slot(il_meth_info.clone()) { return true; }
+            let enc = il_meth_info_apparent_enclosing_type(il_meth_info.clone())
+            if is_interface_ty(w, enc) && !il_meth_info_is_final(il_meth_info) {
+                return true;
+            }
+            false
+        }
+        .FSMeth { val_ref, .. } => match val_data_of_val_ref(w, val_ref) {
+            .Some(v) => match v.member_info.clone() {
+                .Some(mi) => mi.member_flags.is_dispatch_slot
+                .None => false
+            }
+            .None => false
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_new_slot(w, original.get().clone())
+        _ => false
+    }
+}
+
+pub fn meth_info_is_dispatch_slot(w: ImportWorld, minfo: MethInfo) -> bool {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => il_meth_info_is_virtual(il_meth_info)
+        .FSMeth { val_ref, .. } => match val_data_of_val_ref(w, val_ref) {
+            .Some(v) => match v.member_info.clone() {
+                .Some(mi) => mi.member_flags.is_dispatch_slot
+                .None => false
+            }
+            .None => false
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_dispatch_slot(w, original.get().clone())
+        _ => false
+    }
+}
+
+pub fn meth_info_is_override_or_explicit_impl(w: ImportWorld, minfo: MethInfo) -> bool {
+    match minfo.clone() {
+        .FSMeth { val_ref, .. } => match val_data_of_val_ref(w, val_ref) {
+            .Some(v) => match v.member_info.clone() {
+                .Some(mi) => mi.member_flags.is_override_or_explicit_impl
+                .None => false
+            }
+            .None => false
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_override_or_explicit_impl(w, original.get().clone()),
+        _ => false
+    }
+}
+
+pub fn meth_info_is_definite_fsharp_override(w: ImportWorld, minfo: MethInfo) -> bool {
+    match minfo.clone() {
+        .FSMeth { val_ref, .. } => match val_data_of_val_ref(w, val_ref) {
+            .Some(v) => match v.member_info.clone() {
+                .Some(mi) => !mi.member_flags.is_dispatch_slot &&
+                    (mi.member_flags.is_override_or_explicit_impl ||
+                     mi.implemented_slot_sigs.len() > 0u64)
+                .None => false
+            }
+            .None => false
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_definite_fsharp_override(w, original.get().clone())
+        _ => false
+    }
+}
+
+pub fn meth_info_is_fsharp_explicit_interface_implementation(
+    w: ImportWorld,
+    minfo: MethInfo,
+) -> bool {
+    match minfo.clone() {
+        .FSMeth { val_ref, .. } => match val_data_of_val_ref(w, val_ref) {
+            .Some(v) => match v.member_info.clone() {
+                .Some(mi) => {
+                    if mi.member_flags.is_dispatch_slot { return false; }
+                    if mi.implemented_slot_sigs.len() == 0u64 { return false; }
+                    let decl = mi.implemented_slot_sigs[0u64].declaring_type.clone()
+                    is_interface_ty(w, decl)
+                }
+                .None => false
+            }
+            .None => false
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_fsharp_explicit_interface_implementation(w, original.get().clone())
+        _ => false
+    }
+}
+
+fn fm_type_is_readonly(w: ImportWorld, ty: TType) -> bool {
+    match try_tcref_of_app_ty(w, ty) {
+        .Some(tcref) => match resolve_entity_ref_id(w, tcref, 0i64) {
+            .Some(id) => match w.model.entity(id).il_def {
+                .Some(td) => il_attrs_have_flag(td.custom_attrs.clone(), WK_IL_IS_READONLY)
+                .None => false
+            }
+            .None => false
+        }
+        .None => false
+    }
+}
+
+pub fn meth_info_is_dll_import(w: ImportWorld, minfo: MethInfo) -> bool {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => il_meth_info_is_dll_import(il_meth_info)
+        .FSMeth { val_ref, .. } => match val_data_of_val_ref(w, val_ref) {
+            .Some(v) => attribs_have_val_flag(w, WK_VAL_DLL_IMPORT, v.attribs)
+            .None => false
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_dll_import(w, original.get().clone())
+        _ => false
+    }
+}
+
+pub fn meth_info_is_read_only(w: ImportWorld, minfo: MethInfo) -> bool {
+    if !meth_info_is_instance(w, minfo.clone()) { return false; }
+    let enc = meth_info_apparent_enclosing_type(w, minfo.clone())
+    if !is_struct_ty(w, enc.clone()) { return false; }
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } =>
+            il_meth_info_is_read_only(il_meth_info) || fm_type_is_readonly(w, enc)
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_is_read_only(w, original.get().clone())
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parameter and return types
+// ---------------------------------------------------------------------------
+
+fn fm_recd_ctor_params(w: ImportWorld, recd_ty: TType) -> Vec<MethParam> {
+    let out = Vec.new<MethParam>()
+    match try_tcref_of_app_ty(w, recd_ty.clone()) {
+        .Some(tcref) => match resolve_entity_ref_id(w, tcref, 0i64) {
+            .Some(id) => {
+                let e = w.model.entity(id)
+                let tinst = args_of_app_ty(w, recd_ty)
+                let inst = mk_typar_inst(e.typars.clone(), tinst)
+                match e.tycon_repr.clone() {
+                    .FSharp { rfields, .. } => {
+                        for f in rfields {
+                            if !f.static_ {
+                                out.push(MethParam {
+                                    name: Option.Some(f.id.text.clone())
+                                    ty: instantiate_type(w, inst.clone(), f.ty)
+                                })
+                            }
+                        }
+                    }
+                    _ => {
+                        for f in entity_instance_fields(e) {
+                            out.push(MethParam {
+                                name: Option.Some(f.id.text.clone())
+                                ty: instantiate_type(w, inst.clone(), f.ty)
+                            })
+                        }
+                    }
+                }
+            }
+            .None => ()
+        }
+        .None => ()
+    }
+    out
+}
+
+pub fn meth_info_get_param_type_groups(
+    w: ImportWorld,
+    minfo: MethInfo,
+    minst: Vec<TType>,
+) -> Vec<Vec<TType>> fails { ImportError } {
+    let out = Vec.new<Vec<TType>>()
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => {
+            let flat = il_meth_info_param_types(w, il_meth_info, minst)?
+            let g = Vec.with_capacity<TType>(flat.len())
+            for t in flat { g.push(t.clone()) }
+            out.push(g)
+        }
+        .FSMeth { enclosing_type, val_ref, extension_method_priority } => {
+            match val_data_of_val_ref(w, val_ref) {
+                .Some(v) => {
+                    let is_csharp_ext = fm_is_csharp_ext(extension_method_priority, Option.Some(v.clone()))
+                    let shape = fm_val_shape(w, v, enclosing_type, minst, is_csharp_ext)
+                    for group in shape.groups {
+                        let g = Vec.with_capacity<TType>(group.len())
+                        for p in group { g.push(p.ty.clone()) }
+                        out.push(g)
+                    }
+                }
+                .None => fail ImportError { message: "FSMeth ValRef not found in local value table" }
+            }
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            return meth_info_get_param_type_groups(w, original.get().clone(), minst)?,
+        .DefaultStructCtor { .. } => ()
+        .RecdCtor { recd_ty } => {
+            let ps = fm_recd_ctor_params(w, recd_ty)
+            let g = Vec.with_capacity<TType>(ps.len())
+            for p in ps { g.push(p.ty.clone()) }
+            out.push(g)
+        }
+    }
+    out
+}
+
+pub fn meth_info_get_param_types(
+    w: ImportWorld,
+    minfo: MethInfo,
+    minst: Vec<TType>,
+) -> Vec<TType> fails { ImportError } {
+    let groups = meth_info_get_param_type_groups(w, minfo, minst)?
+    let out = Vec.new<TType>()
+    for g in groups {
+        for t in g { out.push(t.clone()) }
+    }
+    out
+}
+
+pub fn meth_info_get_param_names_and_types(
+    w: ImportWorld,
+    minfo: MethInfo,
+    minst: Vec<TType>,
+) -> Vec<MethParam> fails { ImportError } {
+    let out = Vec.new<MethParam>()
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => {
+            let ps = il_meth_info_param_names_and_types(w, il_meth_info, minst)?
+            for p in ps {
+                out.push(MethParam { name: p.name.clone(), ty: p.ty.clone() })
+            }
+        }
+        .FSMeth { enclosing_type, val_ref, extension_method_priority } => {
+            match val_data_of_val_ref(w, val_ref) {
+                .Some(v) => {
+                    let is_csharp_ext = fm_is_csharp_ext(extension_method_priority, Option.Some(v.clone()))
+                    let shape = fm_val_shape(w, v, enclosing_type, minst, is_csharp_ext)
+                    for group in shape.groups {
+                        for p in group { out.push(p.clone()) }
+                    }
+                }
+                .None => fail ImportError { message: "FSMeth ValRef not found in local value table" }
+            }
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            return meth_info_get_param_names_and_types(w, original.get().clone(), minst)?,
+        .DefaultStructCtor { .. } => ()
+        .RecdCtor { recd_ty } => {
+            let ps = fm_recd_ctor_params(w, recd_ty)
+            for p in ps { out.push(p.clone()) }
+        }
+    }
+    out
+}
+
+pub fn meth_info_get_compiled_return_type(
+    w: ImportWorld,
+    minfo: MethInfo,
+    minst: Vec<TType>,
+) -> Option<TType> fails { ImportError } {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } => {
+            il_meth_info_get_compiled_return_type(w, il_meth_info, minst)?
+        }
+        .FSMeth { enclosing_type, val_ref, extension_method_priority } => {
+            match val_data_of_val_ref(w, val_ref) {
+                .Some(v) => {
+                    let is_csharp_ext = fm_is_csharp_ext(extension_method_priority, Option.Some(v.clone()))
+                    let shape = fm_val_shape(w, v, enclosing_type, minst, is_csharp_ext)
+                    if is_unit_ty(w, shape.ret_ty.clone()) {
+                        Option.None
+                    } else {
+                        Option.Some(shape.ret_ty)
+                    }
+                }
+                .None => fail ImportError { message: "FSMeth ValRef not found in local value table" }
+            }
+        }
+        .MethInfoWithModifiedReturnType { modified_return_type, .. } =>
+            Option.Some(modified_return_type),
+        // The checker represents the synthesized constructors' result as the
+        // constructed type here (see M5 port notes).
+        .DefaultStructCtor { struct_ty } => Option.Some(struct_ty),
+        .RecdCtor { recd_ty } => Option.Some(recd_ty)
+    }
+}
+
+pub fn meth_info_get_fsharp_return_type(
+    w: ImportWorld,
+    minfo: MethInfo,
+    minst: Vec<TType>,
+) -> TType fails { ImportError } {
+    match meth_info_get_compiled_return_type(w, minfo, minst)? {
+        .Some(ty) => ty
+        .None => fm_unit_ty(w)
+    }
+}
+
+pub fn meth_info_get_obj_arg_types(
+    w: ImportWorld,
+    minfo: MethInfo,
+    minst: Vec<TType>,
+) -> Vec<TType> fails { ImportError } {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } =>
+            il_meth_info_get_obj_arg_types(w, il_meth_info, minst)?,
+        .FSMeth { enclosing_type, .. } => {
+            if meth_info_is_instance(w, minfo.clone()) {
+                let out = Vec.with_capacity<TType>(1u64)
+                out.push(enclosing_type)
+                out
+            } else {
+                Vec.new<TType>()
+            }
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_get_obj_arg_types(w, original.get().clone(), minst)?,
+        .DefaultStructCtor { .. } => Vec.new<TType>(),
+        .RecdCtor { .. } => Vec.new<TType>()
+    }
+}
+
+/// Custom attributes on an IL method (empty for F#/synthetic methods).
+pub fn meth_info_get_custom_attrs(w: ImportWorld, minfo: MethInfo) -> Vec<il.ILAttribute> {
+    match minfo.clone() {
+        .ILMeth { il_meth_info, .. } =>
+            il_meth_info_raw_metadata(il_meth_info).custom_attrs,
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_get_custom_attrs(w, original.get().clone())
+        _ => Vec.new<il.ILAttribute>()
+    }
+}
+
+/// Declared F# attributes on an F# method (empty for IL/synthetic methods).
+pub fn meth_info_get_fs_attribs(w: ImportWorld, minfo: MethInfo) -> Vec<Attrib> {
+    match minfo.clone() {
+        .FSMeth { val_ref, .. } => match val_data_of_val_ref(w, val_ref) {
+            .Some(v) => v.attribs.clone()
+            .None => Vec.new<Attrib>()
+        }
+        .MethInfoWithModifiedReturnType { original, .. } =>
+            meth_info_get_fs_attribs(w, original.get().clone())
+        _ => Vec.new<Attrib>()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CompiledSig and signature equivalence
+// ---------------------------------------------------------------------------
+
+/// The compiled form of a method signature.
+pub struct CompiledSig {
+    pub arg_tys: Vec<Vec<TType>>
+    pub return_ty: Option<TType>
+    pub formal_meth_typars: Vec<u32>
+    pub formal_meth_typar_inst: Vec<(u32, TType)>
+}
+
+fn fm_compiled_arg_groups(w: ImportWorld, minfo: MethInfo, fminst: Vec<TType>) -> Vec<Vec<TType>> {
+    let groups = try {
+        meth_info_get_param_type_groups(w, minfo.clone(), fminst)?
+    } catch {
+        ImportError { .. } => Vec.new<Vec<TType>>()
+    }
+    groups
+}
+
+fn fm_compiled_return(w: ImportWorld, minfo: MethInfo, fminst: Vec<TType>) -> Option<TType> {
+    try {
+        meth_info_get_compiled_return_type(w, minfo.clone(), fminst)?
+    } catch {
+        ImportError { .. } => Option.None
+    }
+}
+
+/// Simplified `CompiledSigOfMeth`: parameter groups, return type, formal method
+/// typars and an empty formal-method instantiation (matching the M5 scope note).
+pub fn compiled_sig_of_meth(w: ImportWorld, minfo: MethInfo) -> CompiledSig {
+    let formal = meth_info_formal_method_typars(w, minfo.clone())
+    let fminst = Vec.with_capacity<TType>(formal.len())
+    for tp in formal.clone() { fminst.push(mk_typar_ty(w, tp)) }
+    let raw_groups = fm_compiled_arg_groups(w, minfo.clone(), fminst.clone())
+    let arg_tys = Vec.new<Vec<TType>>()
+    // Synthetic/default constructors with no parameters have no parameter groups.
+    match minfo.clone() {
+        .DefaultStructCtor { .. } => ()
+        _ => {
+            if raw_groups.len() > 0u64 {
+                for g in raw_groups { arg_tys.push(g.clone()) }
+            } else {
+                // Fallback: one flat (empty) group.
+                arg_tys.push(Vec.new<TType>())
+            }
+        }
+    }
+    let ret = fm_compiled_return(w, minfo, fminst)
+    CompiledSig {
+        arg_tys
+        return_ty: ret
+        formal_meth_typars: formal
+        formal_meth_typar_inst: Vec.new<(u32, TType)>()
+    }
+}
+
+fn fm_equiv_byref_strip(w: ImportWorld, ty: TType) -> TType {
+    match strip_ty_eqns(w, ty.clone()) {
+        .App { tcref, tinst, .. } => {
+            if tinst.len() == 1u64 {
+                let is_byref_like =
+                    tycon_ref_eq(w, tcref.clone(), fm_core_ref(w, "byref`2")) ||
+                    tycon_ref_eq(w, tcref.clone(), fm_core_ref(w, "byref`1")) ||
+                    tycon_ref_eq(w, tcref.clone(), fm_core_ref(w, "inref`1")) ||
+                    tycon_ref_eq(w, tcref.clone(), fm_core_ref(w, "outref`1"))
+                if is_byref_like {
+                    return mk_byref_type(w, tinst[0u64].clone());
+                }
+            }
+            ty
+        }
+        _ => ty.clone()
+    }
+}
+
+fn fm_core_ref(w: ImportWorld, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    fsharp_core_tcref(w, path)
+}
+
+fn fm_typar_equiv_env(w: ImportWorld, tps1: Vec<u32>, tps2: Vec<u32>) -> TypeEquivEnv {
+    let pairs = Vec.with_capacity<(u32, TType)>(if tps1.len() < tps2.len() { tps1.len() } else { tps2.len() })
+    let n = if tps1.len() < tps2.len() { tps1.len() } else { tps2.len() }
+    let i = 0u64
+    while i < n {
+        pairs.push((tps1[i], TType.Var { typar: tps2[i], nullness: known_without_null(w) }))
+        i += 1u64
+    }
+    TypeEquivEnv { typars: pairs, check_nullness: false }
+}
+
+fn fm_types_equiv_env(w: ImportWorld, env: TypeEquivEnv, xs: Vec<TType>, ys: Vec<TType>) -> bool {
+    if xs.len() != ys.len() { return false; }
+    let i = 0u64
+    while i < xs.len() {
+        if !type_equiv_env(w, env.clone(), xs[i].clone(), ys[i].clone()) {
+            return false;
+        }
+        i += 1u64
+    }
+    true
+}
+
+fn fm_equiv_params(
+    w: ImportWorld,
+    env: TypeEquivEnv,
+    m1: MethInfo,
+    m2: MethInfo,
+    tps1: Vec<u32>,
+    tps2: Vec<u32>,
+) -> bool {
+    let fminst1 = Vec.with_capacity<TType>(tps1.len())
+    for tp in tps1 { fminst1.push(mk_typar_ty(w, tp)) }
+    let fminst2 = Vec.with_capacity<TType>(tps2.len())
+    for tp in tps2 { fminst2.push(mk_typar_ty(w, tp)) }
+    let p1 = try {
+        meth_info_get_param_types(w, m1.clone(), fminst1)?
+    } catch {
+        ImportError { .. } => return false
+    }
+    let p2 = try {
+        meth_info_get_param_types(w, m2.clone(), fminst2)?
+    } catch {
+        ImportError { .. } => return false
+    }
+    if p1.len() != p2.len() { return false; }
+    let i = 0u64
+    while i < p1.len() {
+        let t1 = fm_equiv_byref_strip(w, p1[i].clone())
+        let t2 = fm_equiv_byref_strip(w, p2[i].clone())
+        if !type_equiv_env(w, env.clone(), t1, t2) { return false; }
+        i += 1u64
+    }
+    true
+}
+
+pub fn meth_infos_equiv_by_name_and_partial_sig(
+    w: ImportWorld,
+    ignore_final: bool,
+    m1: MethInfo,
+    m2: MethInfo,
+) -> bool {
+    if meth_info_logical_name(w, m1.clone()) != meth_info_logical_name(w, m2.clone()) {
+        return false;
+    }
+    if !ignore_final && meth_info_is_final(w, m1.clone()) != meth_info_is_final(w, m2.clone()) {
+        return false;
+    }
+    let tps1 = meth_info_formal_method_typars(w, m1.clone())
+    let tps2 = meth_info_formal_method_typars(w, m2.clone())
+    if tps1.len() != tps2.len() { return false; }
+    let env = fm_typar_equiv_env(w, tps1.clone(), tps2.clone())
+    fm_equiv_params(w, env, m1, m2, tps1, tps2)
+}
+
+pub fn meth_infos_equiv_by_name_and_sig(
+    w: ImportWorld,
+    ignore_final: bool,
+    m1: MethInfo,
+    m2: MethInfo,
+) -> bool {
+    if !meth_infos_equiv_by_name_and_partial_sig(w, ignore_final, m1.clone(), m2.clone()) {
+        return false;
+    }
+    let tps1 = meth_info_formal_method_typars(w, m1.clone())
+    let tps2 = meth_info_formal_method_typars(w, m2.clone())
+    let env = fm_typar_equiv_env(w, tps1.clone(), tps2.clone())
+    let fminst1 = Vec.with_capacity<TType>(tps1.len())
+    for tp in tps1 { fminst1.push(mk_typar_ty(w, tp)) }
+    let fminst2 = Vec.with_capacity<TType>(tps2.len())
+    for tp in tps2 { fminst2.push(mk_typar_ty(w, tp)) }
+    let r1 = fm_compiled_return(w, m1, fminst1)
+    let r2 = fm_compiled_return(w, m2, fminst2)
+    match (r1, r2) {
+        (.None, .None) => true
+        (.Some(t1), .Some(t2)) => type_equiv_env(w, env, t1, t2)
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PropInfo / EventInfo helpers (operate on existing enums from infos_member)
+// ---------------------------------------------------------------------------
+
+fn fm_prop_choose_valref(w: ImportWorld, pinfo: PropInfo) -> Option<ValRef> {
+    match pinfo.clone() {
+        .FSProp { getter, setter, .. } => match getter {
+            .Some(v) => Option.Some(v)
+            .None => match setter {
+                .Some(v) => Option.Some(v)
+                .None => Option.None
+            }
+        }
+        .ILProp { .. } => Option.None
+    }
+}
+
+pub fn prop_info_property_name(w: ImportWorld, pinfo: PropInfo) -> str {
+    match pinfo.clone() {
+        .ILProp { il_prop_info } => il_prop_info_property_name(il_prop_info),
+        .FSProp { getter, setter, .. } => {
+            let vref = match getter {
+                .Some(v) => Option.Some(v)
+                .None => setter
+            };
+            match vref {
+                .Some(vr) => match val_data_of_val_ref(w, vr) {
+                    .Some(v) => fm_chop_property_name(val_data_logical_name_of(v)),
+                    .None => "".clone()
+                }
+                .None => "".clone()
+            }
+        }
+    }
+}
+
+pub fn prop_info_arbitrary_val_ref(w: ImportWorld, pinfo: PropInfo) -> Option<ValRef> {
+    let _ = w
+    fm_prop_choose_valref(w, pinfo)
+}
+
+pub fn prop_info_getter_meth(w: ImportWorld, pinfo: PropInfo) -> Option<MethInfo> {
+    match pinfo.clone() {
+        .ILProp { il_prop_info } => match il_prop_info_getter_method(il_prop_info) {
+            .Some(mi) => Option.Some(MethInfo.ILMeth {
+                il_meth_info: mi
+                extension_method_priority: Option.None
+            })
+            .None => Option.None
+        }
+        .FSProp { apparent_encl_ty, getter, .. } => match getter {
+            .Some(vref) => Option.Some(MethInfo.FSMeth {
+                enclosing_type: apparent_encl_ty
+                val_ref: vref
+                extension_method_priority: Option.None
+            })
+            .None => Option.None
+        }
+    }
+}
+
+pub fn prop_info_setter_meth(w: ImportWorld, pinfo: PropInfo) -> Option<MethInfo> {
+    match pinfo.clone() {
+        .ILProp { il_prop_info } => match il_prop_info_setter_method(il_prop_info) {
+            .Some(mi) => Option.Some(MethInfo.ILMeth {
+                il_meth_info: mi
+                extension_method_priority: Option.None
+            })
+            .None => Option.None
+        }
+        .FSProp { apparent_encl_ty, setter, .. } => match setter {
+            .Some(vref) => Option.Some(MethInfo.FSMeth {
+                enclosing_type: apparent_encl_ty
+                val_ref: vref
+                extension_method_priority: Option.None
+            })
+            .None => Option.None
+        }
+    }
+}
+
+fn fm_fs_prop_shape(w: ImportWorld, apparent_encl_ty: TType, vref: ValRef) -> Option<FmFsShape> {
+    match val_data_of_val_ref(w, vref) {
+        .Some(v) => Option.Some(fm_val_shape(w, v, apparent_encl_ty, Vec.new<TType>(), false))
+        .None => Option.None
+    }
+}
+
+fn fm_prop_kind(v: ValData) -> Option<MemberKind> {
+    match v.member_info.clone() {
+        .Some(mi) => Option.Some(mi.member_flags.member_kind)
+        .None => Option.None
+    }
+}
+
+/// The property type (getter return type, or setter value type for setter-only
+/// properties) of an F# property.
+fn fm_fs_prop_property_type(w: ImportWorld, pinfo: PropInfo) -> TType fails { ImportError } {
+    match pinfo.clone() {
+        .FSProp { apparent_encl_ty, getter, setter } => {
+            match getter {
+                .Some(gv) => {
+                    match fm_fs_prop_shape(w, apparent_encl_ty.clone(), gv.clone()) {
+                        .Some(shape) => {
+                            let v = val_data_of_val_ref(w, gv.clone());
+                            let kind: Option<MemberKind> = match v.clone() {
+                                .Some(vd) => fm_prop_kind(vd)
+                                .None => Option.None
+                            };
+                            match kind {
+                                .Some(.PropertySet) => {
+                                    // Setter-shaped getter: property type is last argument.
+                                    if shape.groups.len() > 0u64 {
+                                        let first = shape.groups[0u64].clone();
+                                        if first.len() > 0u64 {
+                                            return first[first.len() - 1u64].ty.clone();
+                                        }
+                                    }
+                                    shape.ret_ty
+                                }
+                                _ => shape.ret_ty
+                            }
+                        }
+                        .None => fail ImportError { message: "FSProp getter ValRef not found in local value table" }
+                    }
+                }
+                .None => match setter {
+                    .Some(sv) => {
+                        match fm_fs_prop_shape(w, apparent_encl_ty, sv.clone()) {
+                            .Some(shape) => {
+                                if shape.groups.len() > 0u64 {
+                                    let first = shape.groups[0u64].clone();
+                                    if first.len() > 0u64 {
+                                        return first[first.len() - 1u64].ty.clone();
+                                    }
+                                }
+                                // Fallback: last parameter group element.
+                                if shape.groups.len() > 0u64 {
+                                    let gi = shape.groups.len() - 1u64;
+                                    let lastg = shape.groups[gi].clone();
+                                    if lastg.len() > 0u64 {
+                                        return lastg[lastg.len() - 1u64].ty.clone();
+                                    }
+                                }
+                                fm_unit_ty(w)
+                            }
+                            .None => fail ImportError { message: "FSProp setter ValRef not found in local value table" }
+                        }
+                    }
+                    .None => fm_unit_ty(w)
+                }
+            }
+        }
+        .ILProp { il_prop_info } => il_prop_info_get_property_type(w, il_prop_info)?
+    }
+}
+
+pub fn prop_info_property_type(w: ImportWorld, pinfo: PropInfo) -> TType fails { ImportError } {
+    fm_fs_prop_property_type(w, pinfo)?
+}
+
+fn fm_fs_prop_param_types(w: ImportWorld, pinfo: PropInfo) -> Vec<TType> fails { ImportError } {
+    match pinfo.clone() {
+        .FSProp { apparent_encl_ty, getter, setter } => {
+            match getter {
+                .Some(gv) => {
+                    match fm_fs_prop_shape(w, apparent_encl_ty.clone(), gv.clone()) {
+                        .Some(shape) => {
+                            let v = val_data_of_val_ref(w, gv.clone());
+                            let kind: Option<MemberKind> = match v.clone() {
+                                .Some(vd) => fm_prop_kind(vd)
+                                .None => Option.None
+                            };
+                            match kind {
+                                .Some(.PropertySet) => {
+                                    let out = Vec.new<TType>()
+                                    if shape.groups.len() > 0u64 {
+                                        let first = shape.groups[0u64].clone();
+                                        let n = if first.len() > 0u64 { first.len() - 1u64 } else { 0u64 }
+                                        let i = 0u64
+                                        while i < n {
+                                            out.push(first[i].ty.clone())
+                                            i += 1u64
+                                        }
+                                    }
+                                    out
+                                }
+                                _ => {
+                                    let out = Vec.new<TType>()
+                                    for g in shape.groups {
+                                        for p in g { out.push(p.ty.clone()) }
+                                    }
+                                    out
+                                }
+                            }
+                        }
+                        .None => fail ImportError { message: "FSProp getter ValRef not found in local value table" }
+                    }
+                }
+                .None => match setter {
+                    .Some(sv) => {
+                        match fm_fs_prop_shape(w, apparent_encl_ty, sv) {
+                            .Some(shape) => {
+                                let out = Vec.new<TType>()
+                                if shape.groups.len() > 0u64 {
+                                    let first = shape.groups[0u64].clone();
+                                    let n = if first.len() > 0u64 { first.len() - 1u64 } else { 0u64 }
+                                    let i = 0u64
+                                    while i < n {
+                                        out.push(first[i].ty.clone())
+                                        i += 1u64
+                                    }
+                                }
+                                out
+                            }
+                            .None => fail ImportError { message: "FSProp setter ValRef not found in local value table" }
+                        }
+                    }
+                    .None => Vec.new<TType>()
+                }
+            }
+        }
+        .ILProp { .. } => Vec.new<TType>()
+    }
+}
+
+pub fn prop_info_param_types(w: ImportWorld, pinfo: PropInfo) -> Vec<TType> fails { ImportError } {
+    match pinfo.clone() {
+        .ILProp { il_prop_info } => il_prop_info_get_param_types(w, il_prop_info)?,
+        .FSProp { .. } => fm_fs_prop_param_types(w, pinfo)?
+    }
+}
+
+pub fn prop_info_param_names_and_types(
+    w: ImportWorld,
+    pinfo: PropInfo,
+) -> Vec<MethParam> fails { ImportError } {
+    let out = Vec.new<MethParam>()
+    match pinfo.clone() {
+        .ILProp { il_prop_info } => {
+            let ps = il_prop_info_get_param_names_and_types(w, il_prop_info)?
+            for p in ps { out.push(MethParam { name: p.name.clone(), ty: p.ty.clone() }) }
+        }
+        .FSProp { apparent_encl_ty, getter, setter } => {
+            let chosen: Option<(ValRef, bool)> = match getter {
+                .Some(g) => Option.Some((g, true))
+                .None => match setter {
+                    .Some(s) => Option.Some((s, false))
+                    .None => Option.None
+                }
+            };
+            match chosen {
+                .Some((vref, is_getter)) => {
+                    match fm_fs_prop_shape(w, apparent_encl_ty, vref.clone()) {
+                        .Some(shape) => {
+                            let v = val_data_of_val_ref(w, vref.clone());
+                            let kind: Option<MemberKind> = match v.clone() {
+                                .Some(vd) => fm_prop_kind(vd)
+                                .None => Option.None
+                            };
+                            let is_setter_shape =
+                                if is_getter {
+                                    kind == Option.Some(.PropertySet)
+                                } else {
+                                    true
+                                }
+                            if is_setter_shape {
+                                if shape.groups.len() > 0u64 {
+                                    let first = shape.groups[0u64].clone();
+                                    let n = if first.len() > 0u64 { first.len() - 1u64 } else { 0u64 }
+                                    let i = 0u64
+                                    while i < n { out.push(first[i].clone()); i += 1u64 }
+                                }
+                            } else {
+                                for g in shape.groups {
+                                    for p in g { out.push(p.clone()) }
+                                }
+                            }
+                        }
+                        .None => ()
+                    }
+                }
+                .None => ()
+            }
+        }
+    }
+    out
+}
+
+pub fn prop_info_is_static(w: ImportWorld, pinfo: PropInfo) -> bool {
+    match pinfo.clone() {
+        .ILProp { il_prop_info } => il_prop_info_is_static(il_prop_info),
+        .FSProp { getter, setter, .. } => {
+            let chosen: Option<ValRef> = match getter {
+                .Some(g) => Option.Some(g)
+                .None => setter
+            };
+            match chosen {
+                .Some(vref) => match val_data_of_val_ref(w, vref) {
+                    .Some(v) => match v.member_info.clone() {
+                        .Some(mi) => !mi.member_flags.is_instance
+                        .None => true
+                    }
+                    .None => false
+                }
+                .None => false
+            }
+        }
+    }
+}
+
+pub fn prop_info_is_virtual(w: ImportWorld, pinfo: PropInfo) -> bool {
+    match pinfo.clone() {
+        .ILProp { il_prop_info } => il_prop_info_is_virtual(il_prop_info),
+        .FSProp { getter, setter, .. } => {
+            let chosen: Option<ValRef> = match getter {
+                .Some(g) => Option.Some(g)
+                .None => setter
+            };
+            match chosen {
+                .Some(vref) => match val_data_of_val_ref(w, vref) {
+                    .Some(v) => match v.member_info.clone() {
+                        .Some(mi) => mi.member_flags.is_dispatch_slot ||
+                            mi.member_flags.is_override_or_explicit_impl
+                        .None => false
+                    }
+                    .None => false
+                }
+                .None => false
+            }
+        }
+    }
+}
+
+pub fn prop_info_is_dispatch_slot(w: ImportWorld, pinfo: PropInfo) -> bool {
+    match pinfo.clone() {
+        .ILProp { il_prop_info } => il_prop_info_is_virtual(il_prop_info),
+        .FSProp { apparent_encl_ty, getter, setter } => {
+            if is_interface_ty(w, apparent_encl_ty) { return true; }
+            let chosen: Option<ValRef> = match getter {
+                .Some(g) => Option.Some(g)
+                .None => setter
+            };
+            match chosen {
+                .Some(vref) => match val_data_of_val_ref(w, vref) {
+                    .Some(v) => match v.member_info.clone() {
+                        .Some(mi) => mi.member_flags.is_dispatch_slot
+                        .None => false
+                    }
+                    .None => false
+                }
+                .None => false
+            }
+        }
+    }
+}
+
+pub fn prop_info_is_setter_init_only(w: ImportWorld, pinfo: PropInfo) -> bool {
+    let _ = w
+    match pinfo.clone() {
+        .ILProp { il_prop_info } => il_prop_info_is_setter_init_only(il_prop_info),
+        .FSProp { .. } => false
+    }
+}
+
+pub fn prop_info_is_required(w: ImportWorld, pinfo: PropInfo) -> bool {
+    let _ = w
+    match pinfo.clone() {
+        .ILProp { il_prop_info } => il_prop_info_is_required(il_prop_info),
+        .FSProp { .. } => false
+    }
+}
+
+pub fn prop_info_is_extension_member(w: ImportWorld, pinfo: PropInfo) -> bool {
+    match prop_info_arbitrary_val_ref(w, pinfo) {
+        .Some(vref) => val_ref_is_extension_member(w, vref),
+        .None => false
+    }
+}
+
+pub fn prop_info_drop_setter(pinfo: PropInfo) -> PropInfo {
+    match pinfo.clone() {
+        .FSProp { apparent_encl_ty, getter: .Some(g), .. } =>
+            PropInfo.FSProp { apparent_encl_ty, getter: Option.Some(g), setter: Option.None },
+        _ => pinfo
+    }
+}
+
+pub fn prop_info_drop_getter(pinfo: PropInfo) -> PropInfo {
+    match pinfo.clone() {
+        .FSProp { apparent_encl_ty, setter: .Some(s), .. } =>
+            PropInfo.FSProp { apparent_encl_ty, getter: Option.None, setter: Option.Some(s) },
+        _ => pinfo
+    }
+}
+
+pub fn event_info_add_meth(w: ImportWorld, einfo: EventInfo) -> Option<MethInfo> {
+    match einfo.clone() {
+        .ILEvent { il_event_info } => match il_event_info_add_method(il_event_info) {
+            .Some(mi) => Option.Some(MethInfo.ILMeth {
+                il_meth_info: mi
+                extension_method_priority: Option.None
+            })
+            .None => Option.None
+        }
+        .FSEvent { prop_info, add_method, .. } => Option.Some(MethInfo.FSMeth {
+            enclosing_type: prop_info_apparent_enclosing_type(prop_info)
+            val_ref: add_method
+            extension_method_priority: Option.None
+        })
+    }
+}
+
+pub fn event_info_remove_meth(w: ImportWorld, einfo: EventInfo) -> Option<MethInfo> {
+    match einfo.clone() {
+        .ILEvent { il_event_info } => match il_event_info_remove_method(il_event_info) {
+            .Some(mi) => Option.Some(MethInfo.ILMeth {
+                il_meth_info: mi
+                extension_method_priority: Option.None
+            })
+            .None => Option.None
+        }
+        .FSEvent { prop_info, remove_method, .. } => Option.Some(MethInfo.FSMeth {
+            enclosing_type: prop_info_apparent_enclosing_type(prop_info)
+            val_ref: remove_method
+            extension_method_priority: Option.None
+        })
+    }
+}
+
+pub fn event_info_name(w: ImportWorld, einfo: EventInfo) -> str {
+    match einfo.clone() {
+        .ILEvent { il_event_info } => il_event_info_event_name(il_event_info),
+        .FSEvent { prop_info, .. } => prop_info_property_name(w, prop_info)
+    }
+}
+
+pub fn event_info_is_static(w: ImportWorld, einfo: EventInfo) -> bool {
+    match einfo.clone() {
+        .ILEvent { il_event_info } => il_event_info_is_static(il_event_info),
+        .FSEvent { prop_info, .. } => prop_info_is_static(w, prop_info)
+    }
+}
+
+/// The event delegate type. For IL events this imports `EventType` when present
+/// (with event custom attributes for nullability); for F# events it falls back
+/// to the event property type.
+pub fn event_info_type(w: ImportWorld, einfo: EventInfo) -> Option<TType> {
+    match einfo.clone() {
+        .ILEvent { il_event_info } => {
+            let edef = il_event_info_raw_metadata(il_event_info.clone())
+            match edef.event_type {
+                .None => Option.None
+                .Some(il_ty) => {
+                    let tinfo = il_event_info_il_type_info(il_event_info)
+                    let scope = il_type_info_il_scope_ref(tinfo.clone())
+                    let tinst = il_type_info_type_inst(w, tinfo)
+                    let imported = try {
+                        import_il_type_from_metadata_with_attributes(
+                            w,
+                            scope,
+                            tinst,
+                            Vec.new<TType>(),
+                            edef.custom_attrs.clone(),
+                            il_ty
+                        )?
+                    } catch {
+                        ImportError { .. } => return Option.None
+                    }
+                    Option.Some(imported)
+                }
+            }
+        }
+        .FSEvent { prop_info, .. } => {
+            try {
+                Option.Some(prop_info_property_type(w, prop_info)?)
+            } catch {
+                ImportError { .. } => Option.None
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Property equivalence
+// ---------------------------------------------------------------------------
+
+pub fn prop_infos_equiv_by_name_and_sig(
+    w: ImportWorld,
+    p1: PropInfo,
+    p2: PropInfo,
+) -> bool {
+    if prop_info_property_name(w, p1.clone()) != prop_info_property_name(w, p2.clone()) {
+        return false;
+    }
+    if prop_info_is_static(w, p1.clone()) != prop_info_is_static(w, p2.clone()) {
+        return false;
+    }
+    let args1 = try {
+        prop_info_param_types(w, p1.clone())?
+    } catch {
+        ImportError { .. } => return false
+    }
+    let args2 = try {
+        prop_info_param_types(w, p2.clone())?
+    } catch {
+        ImportError { .. } => return false
+    }
+    if !fm_types_equiv_env(w, TypeEquivEnv.empty(), args1, args2) {
+        return false;
+    }
+    let t1 = try {
+        prop_info_property_type(w, p1)?
+    } catch {
+        ImportError { .. } => return false
+    }
+    let t2 = try {
+        prop_info_property_type(w, p2)?
+    } catch {
+        ImportError { .. } => return false
+    }
+    type_equiv(w, t1, t2)
+}

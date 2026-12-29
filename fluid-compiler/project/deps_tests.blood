@@ -1,0 +1,54 @@
+namespace project
+
+test "deps.json generation matches project and implicit FSharp.Core shape" {
+    provide { std.sys.Host } {
+        let se = load_project_eval("project/fixtures/multiproj/src/App/App.fsproj", EvalOptions.default())
+        assert se.all_errors().len() == 0u64
+        match generate_deps_json(se.clone(), 0u32, Option.None) {
+            .Err(e) => {
+                let _ = e
+                assert false
+            }
+            .Ok(text) => {
+                assert text.contains("\"Fixture.App/3.2.1-alpha.1\"")
+                assert text.contains("\"Fixture.Lib/3.2.1\"")
+                assert text.contains("\"Fixture.Lib.Reference/3.2.1.0\"")
+                assert text.contains("\"FSharp.Core/10.1.405\"")
+                assert text.contains("\"sha512-uHt1YdyTdtPKtcD/OWkaxqRsG4RMOfWWxiCQjJ/VkkkJXHns5T5S/N7vBbz7F9Bsvv54ZJEVPaMLToIAomaocg==\"")
+                assert text.contains("\"assemblyVersion\": \"10.1.0.0\"")
+                assert text.contains("\"fileVersion\": \"10.104.526.57119\"")
+                assert text.contains("\"locale\": \"pt-BR\"")
+                assert !text.ends_with("\n")
+            }
+        }
+        let se_lib = load_project_eval("project/fixtures/multiproj/src/Lib/Lib.fsproj", EvalOptions.default())
+        match generate_deps_json(se_lib, 0u32, Option.None) {
+            .Err(_) => assert false
+            .Ok(text) => {
+                assert text.contains("\"Fixture.Lib/3.2.1\"")
+                assert text.contains("\"Fixture.Lib.dll\": {}")
+                assert !text.contains("Fixture.Lib.Reference")
+                assert !text.contains("Fixture.App")
+            }
+        }
+    }
+}
+
+test "deps.json generation refuses explicit package references until M9" {
+    provide { std.sys.Host } {
+        let se = load_project_eval("project/fixtures/cpm/App.fsproj", EvalOptions.default())
+        assert se.all_errors().len() == 0u64
+        // The cpm fixture has only PackageVersion items (no PackageReference), so this works.
+        assert generate_deps_json(se.clone(), 0u32, Option.None).is_ok()
+        // A project with an explicit PackageReference is refused for M8.
+        let tmp = std.r#test.TempDir.with_prefix("m8deps")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        std.sys.write_text("${dir}/P.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.3\" /></ItemGroup></Project>")?
+        let se2 = load_project_eval("${dir}/P.fsproj", EvalOptions.default())
+        match generate_deps_json(se2, 0u32, Option.None) {
+            .Ok(_) => assert false
+            .Err(e) => assert e.contains("M9")
+        }
+    }
+}

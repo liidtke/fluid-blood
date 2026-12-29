@@ -1,0 +1,217 @@
+/// Tests for entity and typar property helpers.
+namespace typed.tt
+
+fn ep_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn ep_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn ep_test_field(name: str, ty: TType, static_: bool) -> RecdField {
+    RecdField {
+        mutable_: false
+        volatile: false
+        ty: ty.clone()
+        static_
+        secret: false
+        const_: Option.None
+        id: PIdent { text: name.clone(), range: PRange.dummy() }
+        pattribs: Vec.new<Attrib>()
+        fattribs: Vec.new<Attrib>()
+        xmldocsig: "".clone()
+        access: Vec.new<CompilationPath>()
+        xmldoc: PXmlDoc.empty()
+    }
+}
+
+fn ep_test_il_def(additional_flags: u32) -> il.ILTypeDef {
+    il.ILTypeDef {
+        name: "T".clone()
+        attributes: 0u32
+        layout: .Auto
+        implements: Vec.new<il.InterfaceImpl>()
+        generic_params: Vec.new<il.ILGenericParameterDef>()
+        extends: Option.None
+        methods: Vec.new<il.ILMethodDef>()
+        nested_types: Vec.new<il.ILTypeDef>()
+        fields: Vec.new<il.ILFieldDef>()
+        method_impls: Vec.new<il.ILMethodImplDef>()
+        events: Vec.new<il.ILEventDef>()
+        properties: Vec.new<il.ILPropertyDef>()
+        additional_flags
+        security_decls: Vec.new<il.ILSecurityDecl>()
+        custom_attrs: Vec.new<il.ILAttribute>()
+        metadata_index: 0
+    }
+}
+
+test "entity property helpers for flags, kinds and fields" {
+    let w = ImportWorld.new_empty()
+    let int_ty = TType.Measure { measure: Measure.One }
+
+    // Entity flags.
+    let e = default_entity()
+    e.flags = ENTITY_FLAG_MODULE_OR_NAMESPACE | ENTITY_FLAG_PREFIX_DISPLAY | ENTITY_FLAG_PRE_ESTABLISHED_DEFAULT_CTOR |
+        ENTITY_FLAG_HAS_SELF_REFERENTIAL_CTOR | ENTITY_FLAG_STRUCT_RECORD_OR_UNION
+    assert entity_is_module_or_namespace(e.clone())
+    assert entity_prefers_prefix_display(e.clone())
+    assert entity_pre_established_has_default_ctor(e.clone())
+    assert entity_has_self_referential_ctor(e.clone())
+    assert entity_is_struct_record_or_union(e.clone())
+    let e0 = default_entity()
+    assert !entity_is_module_or_namespace(e0.clone())
+    assert !entity_prefers_prefix_display(e0.clone())
+    assert !entity_pre_established_has_default_ctor(e0.clone())
+    assert !entity_has_self_referential_ctor(e0.clone())
+    assert !entity_is_struct_record_or_union(e0.clone())
+
+    // IL entity kinds.
+    let e_il = default_entity()
+    e_il.il_def = Option.Some(ep_test_il_def(2u32))
+    assert entity_is_il_tycon(e_il.clone())
+    assert entity_is_il_struct_or_enum_tycon(e_il.clone())
+    assert !entity_is_il_enum_tycon(e_il.clone())
+    assert !entity_is_il_interface_tycon(e_il.clone())
+    assert entity_is_struct_or_enum_tycon(e_il.clone())
+    let e_ilenum = default_entity()
+    e_ilenum.il_def = Option.Some(ep_test_il_def(8u32))
+    assert entity_is_il_enum_tycon(e_ilenum.clone())
+    assert entity_is_enum_tycon(e_ilenum)
+    let e_iliface = default_entity()
+    e_iliface.il_def = Option.Some(ep_test_il_def(4u32))
+    assert entity_is_il_interface_tycon(e_iliface.clone())
+    assert entity_is_interface_tycon(e_iliface)
+    let e_ilclass = default_entity()
+    e_ilclass.il_def = Option.Some(ep_test_il_def(1u32))
+    assert entity_is_il_tycon(e_ilclass.clone())
+    assert !entity_is_struct_or_enum_tycon(e_ilclass)
+
+    // F# representation kinds.
+    let ef = default_entity()
+    ef.tycon_repr = .FSharp { kind: .Union, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+    assert entity_is_fsharp_tycon(ef.clone())
+    assert entity_is_union_tycon(ef.clone())
+    assert !entity_is_record_tycon(ef.clone())
+    assert !entity_is_fsharp_object_model_tycon(ef.clone())
+    assert !entity_is_struct_or_enum_tycon(ef.clone())
+    ef.flags = ENTITY_FLAG_STRUCT_RECORD_OR_UNION
+    assert entity_is_struct_or_enum_tycon(ef.clone())
+    let er = default_entity()
+    er.tycon_repr = .FSharp { kind: .Record, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+    assert entity_is_record_tycon(er)
+    let ec = default_entity()
+    ec.tycon_repr = .FSharp { kind: .Class, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+    assert entity_is_fsharp_class_tycon(ec.clone())
+    assert entity_is_fsharp_object_model_tycon(ec.clone())
+    assert !entity_is_struct_or_enum_tycon(ec)
+    let ei = default_entity()
+    ei.tycon_repr = .FSharp { kind: .Interface, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+    assert entity_is_fsharp_interface_tycon(ei.clone())
+    assert entity_is_interface_tycon(ei.clone())
+    assert entity_is_fsharp_object_model_tycon(ei)
+    let es = default_entity()
+    es.tycon_repr = .FSharp { kind: .Struct, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+    assert entity_is_fsharp_struct_tycon(es.clone())
+    assert entity_is_fsharp_struct_or_enum_tycon(es.clone())
+    assert entity_is_struct_or_enum_tycon(es)
+    let ee = default_entity()
+    ee.tycon_repr = .FSharp { kind: .Enum, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+    assert entity_is_fsharp_enum_tycon(ee.clone())
+    assert entity_is_enum_tycon(ee.clone())
+    assert entity_is_fsharp_struct_or_enum_tycon(ee)
+    let edel = default_entity()
+    edel.tycon_repr = .FSharp { kind: .Delegate { slot_sig: SlotSig {
+        method_name: "Invoke".clone()
+        declaring_type: int_ty.clone()
+        class_typars: Vec.new<u32>()
+        method_typars: Vec.new<u32>()
+        formal_params: Vec.new<Vec<SlotParam>>()
+        formal_return: Option.None
+    } }, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+    assert entity_is_fsharp_delegate_tycon(edel.clone())
+    assert entity_is_fsharp_object_model_tycon(edel.clone())
+    assert !entity_is_struct_or_enum_tycon(edel)
+
+    // Repr predicates and fields.
+    let em = default_entity()
+    em.tycon_repr = .MeasureableRepr { ty: int_ty.clone() }
+    assert entity_is_measureable_repr_tycon(em.clone())
+    assert entity_is_erased(em.clone())
+    let ea = default_entity()
+    ea.tycon_repr = .AsmRepr { il_type: il.ILType.Void }
+    assert entity_is_asm_repr_tycon(ea)
+    let eh = default_entity()
+    assert entity_is_hidden_repr_tycon(eh.clone())
+    assert entity_is_repr_hidden_tycon(eh.clone())
+    let eab = default_entity()
+    eab.type_abbrev = Option.Some(int_ty.clone())
+    assert entity_is_type_abbreviation(eab.clone())
+    assert !entity_is_hidden_repr_tycon(eab)
+    let efields = default_entity()
+    let rfields = Vec.with_capacity<RecdField>(2u64)
+    rfields.push(ep_test_field("A".clone(), int_ty.clone(), false))
+    rfields.push(ep_test_field("S".clone(), int_ty.clone(), true))
+    efields.tycon_repr = .FSharp { kind: .Record, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields }
+    let inst = entity_instance_fields(efields)
+    assert inst.len() == 1u64
+    assert inst[0u64].id.text == "A"
+    let eexn = default_entity()
+    let ef1 = ep_test_field("X".clone(), int_ty.clone(), false)
+    let ef2 = ep_test_field("Y".clone(), int_ty.clone(), true)
+    eexn.exn_info = .TExnFresh { fields: ep_test_vec2(ef1, ef2) }
+    let inst2 = entity_instance_fields(eexn)
+    assert inst2.len() == 1u64
+    assert inst2[0u64].id.text == "X"
+}
+
+test "typar property helpers for flags and constraints" {
+    let tp = default_typar()
+    tp.flags = TYPAR_FLAG_FROM_ERROR | TYPAR_FLAG_COMP_GEN | TYPAR_FLAG_STATIC_REQ_HEAD | TYPAR_FLAG_MEASURE |
+        TYPAR_FLAG_DYNAMIC_REQ_YES | TYPAR_FLAG_SUPPORTS_NULL_FLEX | 0x60u32
+    assert typar_is_from_error(tp.clone())
+    assert typar_is_comp_gen(tp.clone())
+    assert typar_has_static_head_req(tp.clone())
+    assert typar_data_is_measure(tp.clone())
+    assert typar_dynamic_req_yes(tp.clone())
+    assert typar_supports_null_flex(tp.clone())
+    assert typar_is_flexible(tp.clone())
+    assert !typar_is_rigid(tp.clone())
+    assert !typar_is_anon_rigidity(tp.clone())
+    assert !typar_is_solved(tp.clone())
+    let tp_rigid = default_typar()
+    assert typar_is_rigid(tp_rigid.clone())
+    assert !typar_is_flexible(tp_rigid.clone())
+    let tp_anon = default_typar()
+    tp_anon.flags = 0x80u32
+    assert typar_is_anon_rigidity(tp_anon)
+    assert !typar_data_is_measure(default_typar())
+
+    let cs = Vec.with_capacity<TyparConstraint>(6u64)
+    cs.push(.CoercesTo { ty: TType.Measure { measure: Measure.One } })
+    cs.push(.IsNonNullableStruct)
+    cs.push(.IsReferenceType)
+    cs.push(.SupportsEquality)
+    cs.push(.SupportsComparison)
+    let tpc = default_typar()
+    tpc.constraints = cs
+    assert typar_has_constraint_coerces_to(tpc.clone())
+    assert typar_has_constraint_is_non_nullable_struct(tpc.clone())
+    assert typar_has_constraint_is_reference_type(tpc.clone())
+    assert typar_has_constraint_supports_equality(tpc.clone())
+    assert typar_has_constraint_supports_comparison(tpc.clone())
+    tpc.solution = Option.Some(TType.Measure { measure: Measure.One })
+    assert typar_is_solved(tpc)
+    let empty_tp = default_typar()
+    assert !typar_has_constraint_coerces_to(empty_tp.clone())
+    assert !typar_has_constraint_is_non_nullable_struct(empty_tp.clone())
+    assert !typar_has_constraint_is_reference_type(empty_tp.clone())
+    assert !typar_has_constraint_supports_equality(empty_tp.clone())
+    assert !typar_has_constraint_supports_comparison(empty_tp)
+}

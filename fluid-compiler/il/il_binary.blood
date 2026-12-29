@@ -1,0 +1,209 @@
+/// ECMA-335 binary metadata constants and table schema helpers
+/// (port of reference `AbstractIL/ilbinary.fs` metadata portions).
+namespace il
+
+pub const TAB_MODULE: u32 = 0u32
+pub const TAB_TYPEREF: u32 = 1u32
+pub const TAB_TYPEDEF: u32 = 2u32
+pub const TAB_FIELDPTR: u32 = 3u32
+pub const TAB_FIELD: u32 = 4u32
+pub const TAB_METHODPTR: u32 = 5u32
+pub const TAB_METHOD: u32 = 6u32
+pub const TAB_PARAMPTR: u32 = 7u32
+pub const TAB_PARAM: u32 = 8u32
+pub const TAB_INTERFACEIMPL: u32 = 9u32
+pub const TAB_MEMBERREF: u32 = 10u32
+pub const TAB_CONSTANT: u32 = 11u32
+pub const TAB_CUSTOMATTRIBUTE: u32 = 12u32
+pub const TAB_FIELDMARSHAL: u32 = 13u32
+pub const TAB_DECLSECURITY: u32 = 14u32
+pub const TAB_CLASSLAYOUT: u32 = 15u32
+pub const TAB_FIELDLAYOUT: u32 = 16u32
+pub const TAB_STANDALONESIG: u32 = 17u32
+pub const TAB_EVENTMAP: u32 = 18u32
+pub const TAB_EVENTPTR: u32 = 19u32
+pub const TAB_EVENT: u32 = 20u32
+pub const TAB_PROPERTYMAP: u32 = 21u32
+pub const TAB_PROPERTYPTR: u32 = 22u32
+pub const TAB_PROPERTY: u32 = 23u32
+pub const TAB_METHODSEMANTICS: u32 = 24u32
+pub const TAB_METHODIMPL: u32 = 25u32
+pub const TAB_MODULEREF: u32 = 26u32
+pub const TAB_TYPESPEC: u32 = 27u32
+pub const TAB_IMPLMAP: u32 = 28u32
+pub const TAB_FIELDRVA: u32 = 29u32
+pub const TAB_ASSEMBLY: u32 = 32u32
+pub const TAB_ASSEMBLYREF: u32 = 35u32
+pub const TAB_FILE: u32 = 38u32
+pub const TAB_EXPORTEDTYPE: u32 = 39u32
+pub const TAB_MANIFESTRESOURCE: u32 = 40u32
+pub const TAB_NESTED: u32 = 41u32
+pub const TAB_GENERICPARAM: u32 = 42u32
+pub const TAB_METHODSPEC: u32 = 43u32
+pub const TAB_GENERICPARAMCONSTRAINT: u32 = 44u32
+
+// Tagged index raw tags.
+pub const TDOR_TYPEDEF: u32 = 0u32
+pub const TDOR_TYPEREF: u32 = 1u32
+pub const TDOR_TYPESPEC: u32 = 2u32
+
+pub const HC_FIELD: u32 = 0u32
+pub const HC_PARAM: u32 = 1u32
+pub const HC_PROPERTY: u32 = 2u32
+
+pub const HCA_METHOD: u32 = 0u32
+pub const HCA_FIELD: u32 = 1u32
+pub const HCA_TYPEREF: u32 = 2u32
+pub const HCA_TYPEDEF: u32 = 3u32
+pub const HCA_PARAM: u32 = 4u32
+pub const HCA_INTERFACEIMPL: u32 = 5u32
+pub const HCA_MEMBERREF: u32 = 6u32
+pub const HCA_MODULE: u32 = 7u32
+pub const HCA_PERMISSION: u32 = 8u32
+pub const HCA_PROPERTY: u32 = 9u32
+pub const HCA_EVENT: u32 = 10u32
+pub const HCA_STANDALONESIG: u32 = 11u32
+pub const HCA_MODULEREF: u32 = 12u32
+pub const HCA_TYPESPEC: u32 = 13u32
+pub const HCA_ASSEMBLY: u32 = 14u32
+pub const HCA_ASSEMBLYREF: u32 = 15u32
+pub const HCA_FILE: u32 = 16u32
+pub const HCA_EXPORTEDTYPE: u32 = 17u32
+pub const HCA_MANIFESTRESOURCE: u32 = 18u32
+pub const HCA_GENERICPARAM: u32 = 19u32
+pub const HCA_GENERICPARAMCONSTRAINT: u32 = 20u32
+pub const HCA_METHODSPEC: u32 = 21u32
+
+pub const HFM_FIELD: u32 = 0u32
+pub const HFM_PARAM: u32 = 1u32
+
+pub const HDS_TYPEDEF: u32 = 0u32
+pub const HDS_METHOD: u32 = 1u32
+pub const HDS_ASSEMBLY: u32 = 2u32
+
+pub const MRP_TYPEREF: u32 = 1u32
+pub const MRP_MODULEREF: u32 = 2u32
+pub const MRP_METHODDEF: u32 = 3u32
+pub const MRP_TYPESPEC: u32 = 4u32
+
+pub const HS_EVENT: u32 = 0u32
+pub const HS_PROPERTY: u32 = 1u32
+
+pub const MDOR_METHODDEF: u32 = 0u32
+pub const MDOR_MEMBERREF: u32 = 1u32
+pub const MDOR_METHODSPEC: u32 = 2u32
+
+pub const MF_FIELD: u32 = 0u32
+pub const MF_METHOD: u32 = 1u32
+
+pub const IMPL_FILE: u32 = 0u32
+pub const IMPL_ASSEMBLYREF: u32 = 1u32
+pub const IMPL_EXPORTEDTYPE: u32 = 2u32
+
+pub const CAT_METHODDEF: u32 = 2u32
+pub const CAT_MEMBERREF: u32 = 3u32
+
+pub const RS_MODULE: u32 = 0u32
+pub const RS_MODULEREF: u32 = 1u32
+pub const RS_ASSEMBLYREF: u32 = 2u32
+pub const RS_TYPEREF: u32 = 3u32
+
+pub const TOMD_TYPEDEF: u32 = 0u32
+pub const TOMD_METHODDEF: u32 = 1u32
+
+// Signature element types (ECMA-335 II.23.1.16).
+pub const ET_END: u8 = 0x00u8
+pub const ET_VOID: u8 = 0x01u8
+pub const ET_BOOLEAN: u8 = 0x02u8
+pub const ET_CHAR: u8 = 0x03u8
+pub const ET_I1: u8 = 0x04u8
+pub const ET_U1: u8 = 0x05u8
+pub const ET_I2: u8 = 0x06u8
+pub const ET_U2: u8 = 0x07u8
+pub const ET_I4: u8 = 0x08u8
+pub const ET_U4: u8 = 0x09u8
+pub const ET_I8: u8 = 0x0Au8
+pub const ET_U8: u8 = 0x0Bu8
+pub const ET_R4: u8 = 0x0Cu8
+pub const ET_R8: u8 = 0x0Du8
+pub const ET_STRING: u8 = 0x0Eu8
+pub const ET_PTR: u8 = 0x0Fu8
+pub const ET_BYREF: u8 = 0x10u8
+pub const ET_VALUETYPE: u8 = 0x11u8
+pub const ET_CLASS: u8 = 0x12u8
+pub const ET_VAR: u8 = 0x13u8
+pub const ET_ARRAY: u8 = 0x14u8
+pub const ET_WITH: u8 = 0x15u8
+pub const ET_TYPEDBYREF: u8 = 0x16u8
+pub const ET_I: u8 = 0x18u8
+pub const ET_U: u8 = 0x19u8
+pub const ET_FNPTR: u8 = 0x1Bu8
+pub const ET_OBJECT: u8 = 0x1Cu8
+pub const ET_SZARRAY: u8 = 0x1Du8
+pub const ET_MVAR: u8 = 0x1Eu8
+pub const ET_CMOD_REQD: u8 = 0x1Fu8
+pub const ET_CMOD_OPT: u8 = 0x20u8
+pub const ET_SENTINEL: u8 = 0x41u8
+pub const ET_PINNED: u8 = 0x45u8
+
+// Calling convention bits.
+pub const CC_CDECL: u8 = 0x01u8
+pub const CC_STDCALL: u8 = 0x02u8
+pub const CC_THISCALL: u8 = 0x03u8
+pub const CC_FASTCALL: u8 = 0x04u8
+pub const CC_VARARG: u8 = 0x05u8
+pub const CC_FIELD: u8 = 0x06u8
+pub const CC_LOCAL_SIG: u8 = 0x07u8
+pub const CC_PROPERTY: u8 = 0x08u8
+pub const CC_GENERICINST: u8 = 0x0Au8
+pub const CC_GENERIC: u8 = 0x10u8
+pub const CC_INSTANCE: u8 = 0x20u8
+pub const CC_INSTANCE_EXPLICIT: u8 = 0x40u8
+
+// Native type constants (ECMA-335 II.23.4).
+pub const NT_EMPTY: u8 = 0x0u8
+pub const NT_VOID: u8 = 0x1u8
+pub const NT_BOOLEAN: u8 = 0x2u8
+pub const NT_I1: u8 = 0x3u8
+pub const NT_U1: u8 = 0x4u8
+pub const NT_I2: u8 = 0x5u8
+pub const NT_U2: u8 = 0x6u8
+pub const NT_I4: u8 = 0x7u8
+pub const NT_U4: u8 = 0x8u8
+pub const NT_I8: u8 = 0x9u8
+pub const NT_U8: u8 = 0x0Au8
+pub const NT_R4: u8 = 0x0Bu8
+pub const NT_R8: u8 = 0x0Cu8
+pub const NT_SYSCHAR: u8 = 0x0Du8
+pub const NT_VARIANT: u8 = 0x0Eu8
+pub const NT_CURRENCY: u8 = 0x0Fu8
+pub const NT_PTR: u8 = 0x10u8
+pub const NT_DECIMAL: u8 = 0x11u8
+pub const NT_DATE: u8 = 0x12u8
+pub const NT_BSTR: u8 = 0x13u8
+pub const NT_LPSTR: u8 = 0x14u8
+pub const NT_LPWSTR: u8 = 0x15u8
+pub const NT_LPTSTR: u8 = 0x16u8
+pub const NT_FIXEDSYSSTRING: u8 = 0x17u8
+pub const NT_OBJECTREF: u8 = 0x18u8
+pub const NT_IUNKNOWN: u8 = 0x19u8
+pub const NT_IDISPATCH: u8 = 0x1Au8
+pub const NT_STRUCT: u8 = 0x1Bu8
+pub const NT_INTF: u8 = 0x1Cu8
+pub const NT_SAFEARRAY: u8 = 0x1Du8
+pub const NT_FIXEDARRAY: u8 = 0x1Eu8
+pub const NT_INT: u8 = 0x1Fu8
+pub const NT_UINT: u8 = 0x20u8
+pub const NT_NESTEDSTRUCT: u8 = 0x21u8
+pub const NT_BYVALSTR: u8 = 0x22u8
+pub const NT_ANSIBSTR: u8 = 0x23u8
+pub const NT_TBSTR: u8 = 0x24u8
+pub const NT_VARIANTBOOL: u8 = 0x25u8
+pub const NT_FUNC: u8 = 0x26u8
+pub const NT_ASANY: u8 = 0x28u8
+pub const NT_ARRAY: u8 = 0x2Au8
+pub const NT_LPSTRUCT: u8 = 0x2Bu8
+pub const NT_CUSTOMMARSHALER: u8 = 0x2Cu8
+pub const NT_ERROR: u8 = 0x2Du8
+pub const NT_LPUTF8STR: u8 = 0x30u8
+pub const NT_MAX: u8 = 0x50u8

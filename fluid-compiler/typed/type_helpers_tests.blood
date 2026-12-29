@@ -1,0 +1,180 @@
+/// Tests for common F# type constructors/destructors.
+namespace typed.tt
+
+fn thh_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn thh_test_vec3<T>(move a: T, move b: T, move c: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(3u64)
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v
+}
+
+fn thh_test_ref_name(e: EntityRef) -> str {
+    match e {
+        .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone()
+        .Local { id } => "local:$id".clone()
+    }
+}
+
+fn thh_test_world() -> ImportWorld needs { std.sys.Host } fails { std.sys.IoError, PickleError, ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = unpack_signature(res)?
+    let w = ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    w
+}
+
+fn thh_test_core_ty(w: ImportWorld, name: str) -> TType {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    TType.App {
+        tcref: fsharp_core_tcref(w, path)
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+}
+
+test "common option, list, ref, lazy, nullable and choice helpers" {
+    provide { std.sys.Host } {
+        let w = thh_test_world()?
+        let int_ty = thh_test_core_ty(w, "int")
+        let str_ty = thh_test_core_ty(w, "string")
+        let bool_ty = thh_test_core_ty(w, "bool")
+
+        // option
+        let opt = mk_option_ty(w, int_ty.clone())
+        assert is_option_ty(w, opt.clone())
+        assert !is_value_option_ty(w, opt.clone())
+        assert !is_list_ty(w, opt.clone())
+        match try_dest_option_ty(w, opt.clone()) {
+            .Some(t) => assert type_equiv(w, t, int_ty.clone())
+            .None => assert false
+        }
+        assert dest_option_ty(w, opt.clone()).is_some()
+        assert try_dest_option_ty(w, int_ty.clone()).is_none()
+        match opt {
+            .App { tcref, tinst, nullness } => {
+                assert thh_test_ref_name(tcref) == "option`1"
+                assert tinst.len() == 1u64
+                assert nullness is .WithoutNull
+            }
+            _ => assert false
+        }
+
+        // value option
+        let vopt = mk_value_option_ty(w, str_ty.clone())
+        assert is_value_option_ty(w, vopt.clone())
+        assert !is_option_ty(w, vopt.clone())
+        match try_dest_value_option_ty(w, vopt.clone()) {
+            .Some(t) => assert type_equiv(w, t, str_ty.clone())
+            .None => assert false
+        }
+        assert dest_value_option_ty(w, vopt).is_some()
+
+        // list
+        let lst = mk_list_ty(w, int_ty.clone())
+        assert is_list_ty(w, lst.clone())
+        assert !is_option_ty(w, lst.clone())
+        match try_dest_list_ty(w, lst) {
+            .Some(t) => assert type_equiv(w, t, int_ty.clone())
+            .None => assert false
+        }
+
+        // ref cell and lazy
+        let rc = mk_ref_cell_ty(w, int_ty.clone())
+        assert is_ref_cell_ty(w, rc.clone())
+        match try_dest_ref_cell_ty(w, rc) {
+            .Some(t) => assert type_equiv(w, t, int_ty.clone())
+            .None => assert false
+        }
+        let lz = mk_lazy_ty(w, str_ty.clone())
+        match lz {
+            .App { tcref, tinst, .. } => {
+                assert thh_test_ref_name(tcref) == "Lazy`1"
+                assert tinst.len() == 1u64
+                assert type_equiv(w, tinst[0u64].clone(), str_ty.clone())
+            }
+            _ => assert false
+        }
+
+        // printf format 5
+        let fmt = mk_printf_format_ty(w, int_ty.clone(), str_ty.clone(), bool_ty.clone(), int_ty.clone(), str_ty.clone())
+        match fmt {
+            .App { tcref, tinst, .. } => {
+                assert thh_test_ref_name(tcref) == "PrintfFormat`5"
+                assert tinst.len() == 5u64
+                assert type_equiv(w, tinst[0u64].clone(), int_ty.clone())
+                assert type_equiv(w, tinst[4u64].clone(), str_ty.clone())
+            }
+            _ => assert false
+        }
+
+        // nullable
+        let nullable = mk_nullable_ty(w, int_ty.clone())
+        assert is_nullable_ty(w, nullable.clone())
+        assert !is_nullable_ty(w, opt.clone())
+        match try_dest_nullable_ty(w, nullable) {
+            .Some(t) => assert type_equiv(w, t, int_ty.clone())
+            .None => assert false
+        }
+
+        // bool accepts F# bool and System.Boolean
+        assert is_bool_ty(w, bool_ty)
+        assert !is_bool_ty(w, int_ty.clone())
+        let sys_bool_ref = import_il_type_ref(w, il.ILTypeRef {
+            scope: .Assembly {
+                assembly_ref: il.ILAssemblyRef {
+                    name: "System.Runtime".clone()
+                    hash: Option.None
+                    public_key: Option.None
+                    retargetable: false
+                    version: Option.None
+                    locale: Option.None
+                }
+            }
+            enclosing: Vec.new<str>()
+            name: "System.Boolean".clone()
+        })?
+        let sys_bool = TType.App { tcref: sys_bool_ref, tinst: Vec.new<TType>(), nullness: .Ambivalent }
+        assert is_bool_ty(w, sys_bool)
+
+        // choice 3
+        let cpath = Vec.with_capacity<str>(4u64)
+        cpath.push("Microsoft".clone())
+        cpath.push("FSharp".clone())
+        cpath.push("Core".clone())
+        cpath.push("Choice`3".clone())
+        let ctref = match try_find_fsharp_core_tycon_ref(w, cpath.clone()) {
+            .Some(t) => t
+            .None => fsharp_core_tcref(w, cpath)
+        }
+        let choice = TType.App {
+            tcref: ctref
+            tinst: thh_test_vec3(int_ty.clone(), str_ty.clone(), bool_ty.clone())
+            nullness: .WithoutNull
+        }
+        assert is_choice_ty(w, choice.clone())
+        assert !is_choice_ty(w, opt.clone())
+        match try_dest_choice_ty(w, choice.clone(), 0u64) {
+            .Some(t) => assert type_equiv(w, t, int_ty.clone())
+            .None => assert false
+        }
+        match try_dest_choice_ty(w, choice.clone(), 2u64) {
+            .Some(t) => assert type_equiv(w, t, bool_ty.clone())
+            .None => assert false
+        }
+        assert try_dest_choice_ty(w, choice.clone(), 3u64).is_none()
+        assert dest_choice_ty(w, choice, 1u64).is_some()
+    }
+}

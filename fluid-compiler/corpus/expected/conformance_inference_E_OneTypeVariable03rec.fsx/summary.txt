@@ -1,0 +1,7 @@
+id=conformance/inference/E_OneTypeVariable03rec.fsx
+compile_exit=0
+accepted=true
+error_codes=
+error_count=0
+ran=false
+run_exit=

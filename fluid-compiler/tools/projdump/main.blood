@@ -1,0 +1,161 @@
+/// projdump: evaluate projects/solutions with the M8 project model and print a
+/// deterministic TSV dump for oracle comparison with `dotnet msbuild`.
+namespace projdump
+
+fn escape_field(s: str) -> str {
+    let out = ""
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 0x09u8 { out.push("\\t") }
+        else if b == 0x0Au8 { out.push("\\n") }
+        else if b == 0x0Du8 { out.push("\\r") }
+        else if b == 0x5Cu8 { out.push("\\\\") }
+        else if b < 0x80u8 { std.text.push_byte(mut out, b) }
+        else {
+            let d = std.text.decode_char(s, i)
+            std.text.push_scalar(mut out, d.c)
+            i += d.len
+            continue
+        }
+        i += 1u64
+    }
+    out
+}
+
+fn emit_eval(path: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let ev = project.eval_project(path, project.EvalOptions.default())
+    let keys = Vec.new<str>()
+    for k in ev.properties.values.keys_view() { keys.push(k.clone()) }
+    keys.sort()
+    std.sys.Stdio.write_out("PROJECT\t${ev.path}\n")?
+    for k in keys {
+        let v = ev.properties.values.lookup(k.clone()) ?? ""
+        std.sys.Stdio.write_out("P\t${escape_field(k)}\t${escape_field(v)}\n")?
+    }
+    for item in ev.items {
+        let meta = ""
+        let first = true
+        for m in item.metadata {
+            if !first { meta.push(";") }
+            first = false
+            meta.push(m.name.clone())
+            meta.push("=")
+            meta.push(escape_field(m.value.clone()))
+        }
+        std.sys.Stdio.write_out("I\t${escape_field(item.kind)}\t${escape_field(item.identity)}\t$meta\n")?
+    }
+    for e in ev.errors {
+        let f = project.ProjectError.format(e)
+        std.sys.Stdio.write_out("E\t${escape_field(f)}\n")?
+    }
+    if ev.ok() { 0u8 } else { 1u8 }
+}
+
+
+
+fn emit_copies(path: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let se = project.load_solution_projects(path, project.EvalOptions.default())
+    let errs = se.all_errors()
+    if errs.len() > 0u64 {
+        for e in errs {
+            let f = project.ProjectError.format(e)
+            std.sys.Stdio.write_out("E\t${escape_field(f)}\n")?
+        }
+        return 1u8
+    }
+    let sl = project.compute_solution_layout(se.clone())
+    for i in 0..sl.projects.len() {
+        let proj_path = se.projects[i].path.clone()
+        for c in sl.projects[i].copies {
+            std.sys.Stdio.write_out("COPY\t${proj_path}\t${escape_field(c.target_rel)}\n")?
+        }
+        for c in sl.ref_copies[i] {
+            std.sys.Stdio.write_out("COPY\t${proj_path}\t${escape_field(c.target_rel)}\n")?
+        }
+    }
+    0u8
+}
+
+fn emit_artifacts(path: str, packs: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let se = project.load_project_eval(path, project.EvalOptions.default())
+    let errs = se.all_errors()
+    if errs.len() > 0u64 {
+        for e in errs {
+            let f = project.ProjectError.format(e)
+            std.sys.Stdio.write_out("E\t${escape_field(f)}\n")?
+        }
+        return 1u8
+    }
+    let ev = se.projects[0u64].clone()
+    let layout = project.compute_layout(ev.clone())
+    let written = project.materialize_artifacts(ev, layout.clone(), packs.clone())?
+    for w in written {
+        std.sys.Stdio.write_out("W\t${escape_field(w)}\n")?
+    }
+    match project.write_deps_json(se, 0u32, layout, packs) {
+        .Ok(paths) => {
+            for w in paths {
+                std.sys.Stdio.write_out("W\t${escape_field(w)}\n")?
+            }
+            0u8
+        }
+        .Err(e) => {
+            std.sys.Stdio.write_out("E\t${escape_field(e)}\n")?
+            1u8
+        }
+    }
+}
+
+fn emit_solution(path: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let se = project.load_solution_projects(path, project.EvalOptions.default())
+    std.sys.Stdio.write_out("SOLUTION\t${se.solution.path}\n")?
+    for p in se.solution.projects {
+        std.sys.Stdio.write_out("SP\t${p.name}\t${p.path}\n")?
+    }
+    for i in 0..se.projects.len() {
+        std.sys.Stdio.write_out("EP\t${se.projects[i].path}\t${se.projects[i].name}\n")?
+        let refs = se.project_refs(i.to_u32())
+        for r in refs {
+            std.sys.Stdio.write_out("REF\t${i}\t${r}\n")?
+        }
+    }
+    let errs = se.all_errors()
+    for e in errs {
+        let f = project.ProjectError.format(e)
+        std.sys.Stdio.write_out("E\t${escape_field(f)}\n")?
+    }
+    if errs.len() == 0u64 { 0u8 } else { 1u8 }
+}
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let argv = std.os.args()
+    if argv.len() < 2u64 {
+        std.sys.Stdio.eprintln("usage: projdump eval <project> | projdump solution <sln|slnx> | projdump copies <sln> | projdump artifacts <project> [packs-root]")
+        return 2u8
+    }
+    let cmd = argv[0u64].clone()
+    let path = argv[1u64].clone()
+    if cmd == "eval" { emit_eval(path)? }
+    else if cmd == "solution" { emit_solution(path)? }
+    else if cmd == "copies" { emit_copies(path)? }
+    else if cmd == "artifacts" {
+        let packs: Option<str> = if argv.len() >= 3u64 { Option.Some(argv[2u64].clone()) } else { project.default_packs_root() }
+        emit_artifacts(path, packs)?
+    }
+    else {
+        std.sys.Stdio.eprintln("usage: projdump eval <project> | projdump solution <sln|slnx> | projdump copies <sln> | projdump artifacts <project> [packs-root]")
+        2u8
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        run()?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("projdump: io error")
+            1u8
+        }
+    }
+}

@@ -1,0 +1,303 @@
+/// Tests for record-syntax desugaring helpers.
+namespace check.m5
+
+fn rsxt_ident(name: str) -> syntax.Ident {
+    syntax.Ident { id_text: name.clone(), id_range: util.Range.zero() }
+}
+
+fn rsxt_syn_ident(name: str) -> syntax.SynIdent {
+    syntax.SynIdent.SynIdent { ident: rsxt_ident(name), trivia: Option.None }
+}
+
+fn rsxt_lid(parts: Vec<str>) -> syntax.SynLongIdent {
+    let id = Vec.with_capacity<syntax.Ident>(parts.len())
+    for p in parts { id.push(rsxt_ident(p.clone())) }
+    syntax.SynLongIdent.SynLongIdent {
+        id
+        dot_ranges: Vec.new<util.Range>()
+        trivia: Vec.new<Option<syntax.IdentTrivia>>()
+    }
+}
+
+fn rsxt_const_i32(v: i32) -> syntax.SynExpr {
+    syntax.SynExpr.Const { constant: syntax.SynConst.Int32(v), range: util.Range.zero() }
+}
+
+fn rsxt_record_field(name: str) -> syntax.SynExprRecordFieldOrSpread {
+    let lid = rsxt_lid({
+        let p = Vec.with_capacity<str>(1u64)
+        p.push(name.clone())
+        p
+    })
+    syntax.SynExprRecordFieldOrSpread.Field {
+        field: syntax.SynExprRecordField.SynExprRecordField {
+            field_name: (lid, true)
+            equals_range: Option.None
+            expr: Option.Some(rsxt_const_i32(1i32))
+            range: util.Range.zero()
+        }
+        block_separator: Option.None
+    }
+}
+
+fn rsxt_anon_field(name: str) -> syntax.SynExprAnonRecordFieldOrSpread {
+    let lid = rsxt_lid({
+        let p = Vec.with_capacity<str>(1u64)
+        p.push(name.clone())
+        p
+    })
+    syntax.SynExprAnonRecordFieldOrSpread.Field {
+        field: syntax.SynExprAnonRecordField.SynExprAnonRecordField {
+            field_name: lid
+            equals_range: Option.None
+            expr: rsxt_const_i32(2i32)
+            range: util.Range.zero()
+        }
+        block_separator: Option.None
+    }
+}
+
+fn rsxt_record_fields_names(fields: Vec<syntax.SynExprRecordFieldOrSpread>) -> Vec<str> {
+    let out = Vec.new<str>()
+    let i = 0u64
+    while i < fields.len() {
+        match fields[i].clone() {
+            syntax.SynExprRecordFieldOrSpread.Field { field: syntax.SynExprRecordField.SynExprRecordField { field_name, .. }, .. } => {
+                let (lid, _) = field_name
+                match lid {
+                    syntax.SynLongIdent.SynLongIdent { id, .. } => out.push(id[0u64].id_text.clone())
+                }
+            }
+            syntax.SynExprRecordFieldOrSpread.Spread { .. } => out.push("<spread>".clone())
+        }
+        i += 1u64
+    }
+    out
+}
+
+fn rsxt_anon_fields_names(fields: Vec<syntax.SynExprAnonRecordFieldOrSpread>) -> Vec<str> {
+    let out = Vec.new<str>()
+    let i = 0u64
+    while i < fields.len() {
+        match fields[i].clone() {
+            syntax.SynExprAnonRecordFieldOrSpread.Field { field: syntax.SynExprAnonRecordField.SynExprAnonRecordField { field_name, .. }, .. } => {
+                match field_name {
+                    syntax.SynLongIdent.SynLongIdent { id, .. } => out.push(id[0u64].id_text.clone())
+                }
+            }
+            syntax.SynExprAnonRecordFieldOrSpread.Spread { .. } => out.push("<spread>".clone())
+        }
+        i += 1u64
+    }
+    out
+}
+
+test "record syntax classifies simple and bound expressions" {
+    let ident = syntax.SynExpr.Ident { ident: rsxt_ident("x".clone()) }
+    assert is_simple_or_bound_expr(ident)
+    let bound_lid = rsxt_lid({
+        let p = Vec.with_capacity<str>(1u64)
+        p.push("bind@".clone())
+        p
+    })
+    assert is_simple_or_bound_expr(syntax.SynExpr.LongIdent {
+        is_optional: false
+        long_dot_id: bound_lid
+        alt_name_ref_cell: Option.None
+        range: util.Range.zero()
+    })
+    let bound_lid2 = rsxt_lid({
+        let p = Vec.with_capacity<str>(1u64)
+        p.push("bind@-7".clone())
+        p
+    })
+    assert is_simple_or_bound_expr(syntax.SynExpr.LongIdent {
+        is_optional: false
+        long_dot_id: bound_lid2
+        alt_name_ref_cell: Option.None
+        range: util.Range.zero()
+    })
+    let other_lid = rsxt_lid({
+        let p = Vec.with_capacity<str>(2u64)
+        p.push("M".clone())
+        p.push("f".clone())
+        p
+    })
+    assert !is_simple_or_bound_expr(syntax.SynExpr.LongIdent {
+        is_optional: false
+        long_dot_id: other_lid
+        alt_name_ref_cell: Option.None
+        range: util.Range.zero()
+    })
+    assert !is_simple_or_bound_expr(rsxt_const_i32(1i32))
+    assert !is_simple_or_bound_expr(syntax.SynExpr.App {
+        flag: syntax.ExprAtomicFlag.Atomic
+        is_infix: false
+        func_expr: syntax.SynExpr.Ident { ident: rsxt_ident("f".clone()) }
+        arg_expr: rsxt_const_i32(1i32)
+        range: util.Range.zero()
+    })
+}
+
+test "record syntax binds copy-update sources and wraps lets" {
+    let with_expr = syntax.SynExpr.App {
+        flag: syntax.ExprAtomicFlag.Atomic
+        is_infix: false
+        func_expr: syntax.SynExpr.Ident { ident: rsxt_ident("f".clone()) }
+        arg_expr: syntax.SynExpr.Const { constant: syntax.SynConst.Unit, range: util.Range.zero() }
+        range: util.Range.zero()
+    }
+    let (id, binding) = bind_original_recd_expr_binding(with_expr.clone())
+    assert id.id_text == "bind@"
+    assert id.id_range.is_synthetic()
+    match binding.clone() {
+        syntax.SynBinding.SynBinding { kind, is_inline, is_mutable, head_pat, return_info, expr, range, debug_point, .. } => {
+            assert kind is .Normal
+            assert !is_inline && !is_mutable
+            assert return_info.is_none()
+            assert debug_point is .NoneAtSticky
+            assert range.is_synthetic()
+            match head_pat {
+                syntax.SynPat.Named { ident: syntax.SynIdent.SynIdent { ident: pat_id, .. }, is_this_val, accessibility, .. } => {
+                    assert pat_id.id_text == "bind@"
+                    assert pat_id.id_range == id.id_range
+                    assert !is_this_val
+                    assert accessibility.is_none()
+                }
+                _ => assert false
+            }
+            match expr {
+                syntax.SynExpr.App { func_expr, arg_expr, .. } => {
+                    match func_expr {
+                        syntax.SynExpr.Ident { ident: f } => assert f.id_text == "f"
+                        _ => assert false
+                    }
+                    match arg_expr {
+                        syntax.SynExpr.Const { constant: .Unit, .. } => (),
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+    }
+    // The generated identifier is itself a simple/bound expression.
+    assert is_simple_or_bound_expr(syntax.SynExpr.Ident { ident: id.clone() })
+
+    // wrap_in_let creates a non-recursive compiler-generated LetOrUse.
+    let body = rsxt_const_i32(3i32)
+    let let_expr = wrap_in_let(binding.clone(), body.clone(), util.Range.zero())
+    match let_expr {
+        syntax.SynExpr.LetOrUse(syntax.SynLetOrUse { is_recursive, bindings, body: let_body, is_from_source, trivia, .. }) => {
+            assert !is_recursive
+            assert bindings.len() == 1u64
+            assert !is_from_source
+            assert trivia.in_keyword.is_none()
+            match let_body {
+                syntax.SynExpr.Const { constant: syntax.SynConst.Int32(value), .. } => assert value == 3i32,
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+
+    // Spread sources bind bind@-<counter> and advance the counter.
+    let (next, sid, sbinding) = bind_src_in_binding(1u64, rsxt_const_i32(9i32))
+    assert next == 2u64
+    assert sid.id_text == "bind@-1"
+    assert sid.id_range.is_synthetic()
+    match sbinding.clone() {
+        syntax.SynBinding.SynBinding { head_pat, expr, debug_point, .. } => {
+            match head_pat {
+                syntax.SynPat.Named { ident: syntax.SynIdent.SynIdent { ident: pid, .. }, .. } => assert pid.id_text == "bind@-1",
+                _ => assert false
+            }
+            match expr {
+                syntax.SynExpr.Const { constant: syntax.SynConst.Int32(value), .. } => assert value == 9i32,
+                _ => assert false
+            }
+            assert debug_point is .NoneAtSticky
+        }
+    }
+    let (next2, sid2, _) = bind_src_in_binding(next, rsxt_const_i32(10i32))
+    assert next2 == 3u64
+    assert sid2.id_text == "bind@-2"
+    assert sid2.id_range.is_synthetic()
+}
+
+test "record syntax merges nested record and anonymous-record updates" {
+    let fields1 = Vec.with_capacity<syntax.SynExprRecordFieldOrSpread>(1u64)
+    fields1.push(rsxt_record_field("A".clone()))
+    let fields2 = Vec.with_capacity<syntax.SynExprRecordFieldOrSpread>(1u64)
+    fields2.push(rsxt_record_field("B".clone()))
+    let copy = syntax.SynExpr.Ident { ident: rsxt_ident("x".clone()) }
+    let rec1 = syntax.SynExpr.Record {
+        base_info: Option.None
+        copy_info: Option.Some((Box.new(copy.clone()), (util.Range.zero(), Option.None)))
+        record_fields: fields1
+        range: util.Range.zero()
+    }
+    let rec2 = syntax.SynExpr.Record {
+        base_info: Option.None
+        copy_info: Option.None
+        record_fields: fields2
+        range: util.Range.zero()
+    }
+    match merge_nested_record_update(rec2.clone(), rec1.clone()) {
+        .Some(.Record { copy_info, record_fields, .. }) => {
+            let names = rsxt_record_fields_names(record_fields)
+            assert names.len() == 2u64
+            assert names[0u64] == "A"
+            assert names[1u64] == "B"
+            match copy_info {
+                .Some((boxed, _)) => match boxed.get().clone() {
+                    .Ident { ident } => assert ident.id_text == "x",
+                    _ => assert false
+                }
+                .None => assert false
+            }
+        }
+        _ => assert false
+    }
+
+    let afields1 = Vec.with_capacity<syntax.SynExprAnonRecordFieldOrSpread>(1u64)
+    afields1.push(rsxt_anon_field("P".clone()))
+    let afields2 = Vec.with_capacity<syntax.SynExprAnonRecordFieldOrSpread>(1u64)
+    afields2.push(rsxt_anon_field("Q".clone()))
+    let anon1 = syntax.SynExpr.AnonRecd {
+        is_struct: true
+        copy_info: Option.None
+        record_fields: afields1
+        range: util.Range.zero()
+        trivia: syntax.SynExprAnonRecdTrivia { opening_brace_range: util.Range.zero() }
+    }
+    let anon2 = syntax.SynExpr.AnonRecd {
+        is_struct: false
+        copy_info: Option.None
+        record_fields: afields2
+        range: util.Range.zero()
+        trivia: syntax.SynExprAnonRecdTrivia { opening_brace_range: util.Range.zero() }
+    }
+    match merge_nested_record_update(anon2, anon1) {
+        .Some(.AnonRecd { is_struct, record_fields, .. }) => {
+            assert is_struct
+            let names = rsxt_anon_fields_names(record_fields)
+            assert names.len() == 2u64
+            assert names[0u64] == "P"
+            assert names[1u64] == "Q"
+        }
+        _ => assert false
+    }
+
+    // Mismatched/simple expressions do not merge.
+    let anon_other = syntax.SynExpr.AnonRecd {
+        is_struct: false
+        copy_info: Option.None
+        record_fields: Vec.new<syntax.SynExprAnonRecordFieldOrSpread>()
+        range: util.Range.zero()
+        trivia: syntax.SynExprAnonRecdTrivia { opening_brace_range: util.Range.zero() }
+    }
+    assert merge_nested_record_update(anon_other.clone(), rec1.clone()).is_none()
+    assert merge_nested_record_update(rsxt_const_i32(1i32), rec1).is_none()
+    assert merge_nested_record_update(anon_other, rsxt_const_i32(1i32)).is_none()
+}

@@ -1,0 +1,677 @@
+/// Tests for the M5 checker-context data structures (`check/check_basics.blood`).
+/// Uses `namespace check.m5` explicitly to avoid every legacy `check` type name.
+namespace check.m5
+
+fn cb_ident(name: str) -> typed.tt.PIdent {
+    typed.tt.PIdent {
+        text: name.clone()
+        range: typed.tt.PRange.dummy()
+    }
+}
+
+fn cb_var_ty(id: u32) -> typed.tt.TType {
+    typed.tt.TType.Var {
+        typar: id
+        nullness: typed.tt.NullnessInfo.WithoutNull
+    }
+}
+
+fn cb_arg_info(name: str) -> typed.tt.ArgReprInfo {
+    typed.tt.ArgReprInfo {
+        attribs: Vec.new<typed.tt.Attrib>()
+        name: Option.Some(cb_ident(name))
+    }
+}
+
+fn cb_arg_group(name: str) -> Vec<typed.tt.ArgReprInfo> {
+    let v = Vec.with_capacity<typed.tt.ArgReprInfo>(1u64)
+    v.push(cb_arg_info(name))
+    v
+}
+
+fn cb_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn cb_vec2<A, B>(move a: A, move b: B) -> Vec<(A, B)> {
+    let v = Vec.with_capacity<(A, B)>(2u64)
+    v.push((a, b))
+    v
+}
+
+fn cb_try_typar(e: UnscopedTyparEnv, name: str) -> Option<u32> {
+    UnscopedTyparEnv.try_find(e, name)
+}
+
+fn cb_u32_vec2(a: u32, b: u32) -> Vec<u32> {
+    let v = Vec.with_capacity<u32>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn cb_member_info() -> PrelimMemberInfo {
+    let vm = typed.tt.ValMemberInfo {
+        apparent_enclosing_entity: typed.tt.EntityRef.Local { id: 42u32 }
+        member_flags: typed.tt.SynMemberFlags {
+            is_instance: true
+            is_dispatch_slot: false
+            is_override_or_explicit_impl: false
+            is_final: false
+            member_kind: typed.tt.MemberKind.Member
+        }
+        implemented_slot_sigs: Vec.new<typed.tt.SlotSig>()
+        is_implemented: false
+    }
+    PrelimMemberInfo.make(vm, "Logical".clone(), "Compiled".clone())
+}
+
+fn cb_prelim_val(id_text: str, typar_id: u32, is_mutable: bool) -> PrelimVal1 {
+    let tys = cb_u32_vec2(typar_id, typar_id + 1u32)
+    let eti = ExplicitTyparInfo.make(tys.clone(), tys.clone(), true, true)
+    prelim_val1(
+        cb_ident(id_text)
+        eti
+        cb_var_ty(typar_id)
+        Option.None
+        Option.None
+        is_mutable
+        typed.ValInline.Never
+        ValBaseOrThisInfo.NormalVal
+        ArgAndRetAttribs.empty()
+        Option.None
+        false,
+    )
+}
+
+fn cb_field(name: str) -> typed.tt.RecdField {
+    typed.tt.RecdField {
+        mutable_: false
+        volatile: false
+        ty: typed.tt.TType.Measure { measure: typed.tt.Measure.One }
+        static_: false
+        secret: false
+        const_: Option.None
+        id: cb_ident(name)
+        pattribs: Vec.new<typed.tt.Attrib>()
+        fattribs: Vec.new<typed.tt.Attrib>()
+        xmldocsig: "".clone()
+        access: Vec.new<typed.tt.CompilationPath>()
+        xmldoc: typed.tt.PXmlDoc.empty()
+    }
+}
+
+fn cb_field_ref(name: str) -> typed.tt.RecdFieldRef {
+    typed.tt.RecdFieldRef {
+        tycon: typed.tt.EntityRef.Local { id: 100u32 }
+        field_name: name.clone()
+    }
+}
+
+/// The `check` package does not depend on `il`, so tests may not name
+/// `il.ILScopeRef`. Borrow a real scope value from the loaded FSharp.Core
+/// metadata resource instead (its type is inferred from the field type).
+fn cb_cpath_root() -> typed.tt.CompilationPath needs { std.sys.Host } fails { std.sys.IoError, typed.tt.PickleError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = typed.tt.load_fsharp_core_resources(fscore, "FSharp.Core.dll")?
+    typed.tt.CompilationPath {
+        scope: res.scope.clone()
+        access: Vec.new<(str, typed.tt.ModuleOrNamespaceKind)>()
+    }
+}
+
+fn cb_add_path_part(cp: typed.tt.CompilationPath, part: str) -> typed.tt.CompilationPath {
+    let out = cp.clone()
+    out.access.push((part.clone(), typed.tt.ModuleOrNamespaceKind.Namespace))
+    out
+}
+
+test "prelim repr, member info, explicit typars and attribs" {
+    let curried = Vec.with_capacity<Vec<typed.tt.ArgReprInfo>>(2u64)
+    curried.push(cb_arg_group("a".clone()))
+    curried.push(cb_arg_group("b".clone()))
+    let ret = cb_arg_info("result".clone())
+    let repr = PrelimValReprInfo.make(curried, ret)
+    assert repr.curried_arg_infos.len() == 2u64
+    assert PrelimValReprInfo.arity_groups(repr.clone()) == 2u64
+    assert repr.curried_arg_infos[0u64].len() == 1u64
+    match repr.curried_arg_infos[0u64][0u64].name.clone() {
+        .Some(id) => assert id.text == "a"
+        .None => assert false
+    }
+    match repr.curried_arg_infos[1u64][0u64].name.clone() {
+        .Some(id) => assert id.text == "b"
+        .None => assert false
+    }
+    match repr.return_info.name.clone() {
+        .Some(id) => assert id.text == "result"
+        .None => assert false
+    }
+    assert repr.return_info.attribs.len() == 0u64
+
+    let mi = cb_member_info()
+    assert PrelimMemberInfo.logical_name(mi.clone()) == "Logical"
+    assert PrelimMemberInfo.compiled_name(mi.clone()) == "Compiled"
+    assert mi.logical_name == "Logical" && mi.compiled_name == "Compiled"
+    let vm = PrelimMemberInfo.member_info(mi.clone())
+    match vm.apparent_enclosing_entity.clone() {
+        .Local { id } => assert id == 42u32
+        _ => assert false
+    }
+    assert vm.member_flags.is_instance
+    assert vm.is_implemented == false
+    assert vm.implemented_slot_sigs.len() == 0u64
+
+    let rigid = cb_u32_vec2(10u32, 11u32)
+    let decl = cb_u32_vec2(20u32, 21u32)
+    let eti = ExplicitTyparInfo.make(rigid, decl, true, true)
+    assert eti.rigid_copy_of_declared_typars[0u64] == 10u32
+    assert eti.rigid_copy_of_declared_typars[1u64] == 11u32
+    assert eti.declared_typars[0u64] == 20u32
+    assert eti.declared_typars[1u64] == 21u32
+    assert eti.infer
+    assert eti.has_explicit_typar_decls
+    assert ExplicitTyparInfo.can_infer_more(eti.clone())
+    assert ExplicitTyparInfo.declared_count(eti.clone()) == 2u64
+    let eti2 = ExplicitTyparInfo.make(Vec.new<u32>(), Vec.new<u32>(), false, false)
+    assert ExplicitTyparInfo.can_infer_more(eti2.clone()) == false
+    assert ExplicitTyparInfo.declared_count(eti2) == 0u64
+
+    let empty = ArgAndRetAttribs.empty()
+    assert empty.arg_attribs.len() == 0u64
+    assert empty.ret_attribs.len() == 0u64
+    let groups = Vec.with_capacity<Vec<typed.tt.Attrib>>(1u64)
+    groups.push(Vec.new<typed.tt.Attrib>())
+    let aa = ArgAndRetAttribs.make(groups, Vec.new<typed.tt.Attrib>())
+    assert aa.arg_attribs.len() == 1u64
+    assert aa.arg_attribs[0u64].len() == 0u64
+    assert aa.ret_attribs.len() == 0u64
+}
+
+test "prelim val1 constructor, fields and helpers" {
+    let tys = cb_u32_vec2(1u32, 2u32)
+    let eti = ExplicitTyparInfo.make(tys.clone(), tys.clone(), false, true)
+    let curried = Vec.with_capacity<Vec<typed.tt.ArgReprInfo>>(1u64)
+    curried.push(cb_arg_group("arg".clone()))
+    let repr = PrelimValReprInfo.make(curried, cb_arg_info("ret".clone()))
+    let mi = cb_member_info()
+
+    let v = prelim_val1(
+        cb_ident("x".clone())
+        eti
+        cb_var_ty(5u32)
+        Option.Some(repr)
+        Option.Some(mi)
+        true
+        typed.ValInline.Always
+        ValBaseOrThisInfo.CtorThisVal
+        ArgAndRetAttribs.empty()
+        Option.Some(SynAccess.Private)
+        true,
+    )
+
+    assert v.id.text == "x"
+    assert v.is_mutable
+    assert v.is_comp_gen
+    assert v.inline_flag == typed.ValInline.Always
+    assert v.base_or_this_info == ValBaseOrThisInfo.CtorThisVal
+    assert v.visibility == Option.Some(SynAccess.Private)
+    assert v.prelim_val_repr_info.is_some()
+    assert v.prelim_val_repr_info.is_none() == false
+    match v.prelim_val_repr_info.clone() {
+        .Some(r) => {
+            assert r.curried_arg_infos.len() == 1u64
+            match r.return_info.name.clone() {
+                .Some(id) => assert id.text == "ret"
+                .None => assert false
+            }
+        }
+        .None => assert false
+    }
+    match v.member_info_opt.clone() {
+        .Some(m) => assert m.logical_name == "Logical" && m.compiled_name == "Compiled"
+        .None => assert false
+    }
+
+    let id = prelim_val1_ident(v.clone())
+    assert id.text == "x"
+    let ty = prelim_val1_type(v.clone())
+    match ty {
+        .Var { typar, nullness } => {
+            assert typar == 5u32
+            assert nullness == typed.tt.NullnessInfo.WithoutNull
+        }
+        _ => assert false
+    }
+    assert PrelimVal1.is_ctor_this_val(v.clone())
+    assert PrelimVal1.is_base_val(v.clone()) == false
+
+    let v2 = cb_prelim_val("y".clone(), 7u32, false)
+    assert v2.is_mutable == false
+    assert v2.inline_flag == typed.ValInline.Never
+    assert v2.base_or_this_info == ValBaseOrThisInfo.NormalVal
+    assert v2.prelim_val_repr_info.is_none()
+    assert v2.member_info_opt.is_none()
+    assert v2.visibility.is_none()
+    assert v2.arg_attribs.arg_attribs.len() == 0u64
+    assert PrelimVal1.is_base_val(v2.clone()) == false
+    assert PrelimVal1.is_ctor_this_val(v2) == false
+}
+
+test "check constraints, inline flags and base/this info enums" {
+    assert CheckConstraints.CheckCxs.should_check()
+    assert CheckConstraints.NoCheckCxs.should_check() == false
+    assert CheckConstraints.CheckCxs != CheckConstraints.NoCheckCxs
+
+    assert typed.ValInline.Always != typed.ValInline.Never
+    assert typed.ValInline.Optional != typed.ValInline.InlinedDefinition
+    assert typed.ValInline.InlinedDefinition == typed.ValInline.InlinedDefinition
+
+    assert ValBaseOrThisInfo.NormalVal != ValBaseOrThisInfo.BaseVal
+    assert ValBaseOrThisInfo.CtorThisVal != ValBaseOrThisInfo.BaseVal
+    assert SynAccess.Public != SynAccess.Private
+    assert SynAccess.Private != SynAccess.Internal
+    assert CheckContextInfo.NoContext != CheckContextInfo.Other
+}
+
+test "unscoped typar env add, replace, find, remove and union" {
+    let e0 = UnscopedTyparEnv.empty()
+    assert UnscopedTyparEnv.len(e0.clone()) == 0u64
+    assert cb_try_typar(e0.clone(), "a").is_none()
+    assert UnscopedTyparEnv.contains(e0.clone(), "a") == false
+
+    let e1 = UnscopedTyparEnv.add(e0.clone(), "a".clone(), 1u32)
+    assert UnscopedTyparEnv.len(e1.clone()) == 1u64
+    assert cb_try_typar(e1.clone(), "a") == Option.Some(1u32)
+    assert cb_try_typar(e1.clone(), "b").is_none()
+    // Original is untouched (value semantics).
+    assert cb_try_typar(e0, "a").is_none()
+
+    // Last add wins, replacing in place and keeping insertion order.
+    let e2 = UnscopedTyparEnv.add(e1.clone(), "b".clone(), 2u32)
+    let e3 = UnscopedTyparEnv.add(e2.clone(), "a".clone(), 9u32)
+    assert UnscopedTyparEnv.len(e3.clone()) == 2u64
+    assert cb_try_typar(e3.clone(), "a") == Option.Some(9u32)
+    assert cb_try_typar(e3.clone(), "b") == Option.Some(2u32)
+    assert e3.items[0u64].0 == "a" && e3.items[0u64].1 == 9u32
+    assert e3.items[1u64].0 == "b" && e3.items[1u64].1 == 2u32
+    assert cb_try_typar(e2, "a") == Option.Some(1u32)
+
+    let removed = UnscopedTyparEnv.remove(e3.clone(), "a".clone())
+    assert UnscopedTyparEnv.len(removed.clone()) == 1u64
+    assert cb_try_typar(removed.clone(), "a").is_none()
+    assert cb_try_typar(removed.clone(), "b") == Option.Some(2u32)
+    assert cb_try_typar(UnscopedTyparEnv.remove(removed.clone(), "missing".clone()), "b") == Option.Some(2u32)
+    assert UnscopedTyparEnv.len(e3) == 2u64
+
+    // union(a, b): b overwrites matching names in place, appends new names.
+    let a = UnscopedTyparEnv.add(
+        UnscopedTyparEnv.add(UnscopedTyparEnv.empty(), "x".clone(), 1u32),
+        "y".clone(), 2u32,
+    )
+    let b = UnscopedTyparEnv.add(
+        UnscopedTyparEnv.add(UnscopedTyparEnv.empty(), "y".clone(), 20u32),
+        "z".clone(), 3u32,
+    )
+    let u = UnscopedTyparEnv.union(a.clone(), b.clone())
+    assert UnscopedTyparEnv.len(u.clone()) == 3u64
+    assert u.items[0u64].0 == "x" && u.items[0u64].1 == 1u32
+    assert u.items[1u64].0 == "y" && u.items[1u64].1 == 20u32
+    assert u.items[2u64].0 == "z" && u.items[2u64].1 == 3u32
+    assert cb_try_typar(a, "y") == Option.Some(2u32)
+    assert cb_try_typar(b, "y") == Option.Some(20u32)
+    let u2 = UnscopedTyparEnv.union(u, UnscopedTyparEnv.empty())
+    assert UnscopedTyparEnv.len(u2.clone()) == 3u64
+    assert cb_try_typar(u2, "z") == Option.Some(3u32)
+
+    // Defensive last-added-wins lookup even with duplicate raw entries.
+    let raw_items = Vec.with_capacity<(str, u32)>(2u64)
+    raw_items.push(("d".clone(), 1u32))
+    raw_items.push(("d".clone(), 2u32))
+    let raw = UnscopedTyparEnv { items: raw_items }
+    assert cb_try_typar(raw, "d") == Option.Some(2u32)
+}
+
+test "pattern linear env add, replace, lookup, taken names and typars" {
+    let e = TcPatLinearEnv.empty()
+    assert e.tpenv.items.len() == 0u64
+    assert e.names.len() == 0u64
+    assert e.taken_names.len() == 0u64
+    assert TcPatLinearEnv.has_uses_active_pattern(e.clone()) == false
+    assert TcPatLinearEnv.lookup_name(e.clone(), "x".clone()).is_none()
+    assert TcPatLinearEnv.name_is_taken(e.clone(), "x".clone()) == false
+
+    let v1 = cb_prelim_val("x".clone(), 1u32, false)
+    let v2 = cb_prelim_val("y".clone(), 2u32, false)
+    let v3 = cb_prelim_val("x".clone(), 3u32, true)
+
+    e.add_name("x".clone(), v1)
+    e.add_name("y".clone(), v2)
+    assert e.names.len() == 2u64
+    assert e.taken_names.len() == 2u64
+    assert TcPatLinearEnv.name_is_taken(e.clone(), "x".clone())
+    assert TcPatLinearEnv.name_is_taken(e.clone(), "y".clone())
+    assert TcPatLinearEnv.name_is_taken(e.clone(), "z".clone()) == false
+
+    // Re-adding an existing name replaces in place and keeps taken_names unique.
+    e.add_name("x".clone(), v3)
+    assert e.names.len() == 2u64
+    assert e.names[0u64].0 == "x"
+    assert e.names[1u64].0 == "y"
+    assert e.taken_names.len() == 2u64
+    assert e.taken_names[0u64] == "x"
+    assert e.taken_names[1u64] == "y"
+    match TcPatLinearEnv.lookup_name(e.clone(), "x".clone()) {
+        .Some(v) => {
+            assert v.is_mutable
+            assert PrelimVal1.is_ctor_this_val(v.clone()) == false
+            match prelim_val1_type(v) {
+                .Var { typar, .. } => assert typar == 3u32
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+    match TcPatLinearEnv.lookup_name(e.clone(), "y".clone()) {
+        .Some(v) => match prelim_val1_type(v) {
+            .Var { typar, .. } => assert typar == 2u32
+            _ => assert false
+        }
+        .None => assert false
+    }
+    assert TcPatLinearEnv.lookup_name(e.clone(), "missing".clone()).is_none()
+
+    e.add_typar("T".clone(), 7u32)
+    assert TcPatLinearEnv.lookup_typar(e.clone(), "T".clone()) == Option.Some(7u32)
+    assert TcPatLinearEnv.lookup_typar(e.clone(), "U".clone()).is_none()
+    e.add_typar("T".clone(), 8u32)
+    assert TcPatLinearEnv.lookup_typar(e.clone(), "T".clone()) == Option.Some(8u32)
+    assert e.tpenv.items.len() == 1u64
+    assert e.taken_names.len() == 2u64
+
+    e.set_uses_active_pattern(true)
+    assert TcPatLinearEnv.has_uses_active_pattern(e.clone())
+    e.set_uses_active_pattern(false)
+    assert TcPatLinearEnv.has_uses_active_pattern(e.clone()) == false
+    e.mark_uses_active_pattern()
+    assert TcPatLinearEnv.has_uses_active_pattern(e)
+}
+
+test "phase2 input vals lookup and right path" {
+    let vals = Vec.with_capacity<(str, u32)>(2u64)
+    vals.push(("x".clone(), 3u32))
+    vals.push(("y".clone(), 4u32))
+
+    let p = TcPatPhase2Input.make(vals.clone(), true)
+    assert p.is_right_path
+    assert p.vals.len() == 2u64
+    assert TcPatPhase2Input.lookup_val(p.clone(), "x".clone()) == Option.Some(3u32)
+    assert TcPatPhase2Input.lookup_val(p.clone(), "y".clone()) == Option.Some(4u32)
+    assert TcPatPhase2Input.lookup_val(p.clone(), "z".clone()).is_none()
+
+    let p2 = TcPatPhase2Input.with_right_path(p.clone())
+    assert p2.is_right_path == false
+    assert p.is_right_path
+    assert p2.vals.len() == 2u64
+    assert TcPatPhase2Input.lookup_val(p2.clone(), "x".clone()) == Option.Some(3u32)
+
+    let p3 = TcPatPhase2Input.with_is_right_path(p.clone(), false)
+    assert p3.is_right_path == false
+    let p4 = TcPatPhase2Input.with_is_right_path(p3, true)
+    assert p4.is_right_path
+    let p5 = TcPatPhase2Input.new(vals, false)
+    assert p5.is_right_path == false
+    assert p5.vals.len() == 2u64
+
+    // Last duplicate binding wins, matching NameMap replacement.
+    let dup = Vec.with_capacity<(str, u32)>(2u64)
+    dup.push(("v".clone(), 1u32))
+    dup.push(("v".clone(), 9u32))
+    let pd = TcPatPhase2Input.make(dup, true)
+    assert TcPatPhase2Input.lookup_val(pd, "v".clone()) == Option.Some(9u32)
+}
+
+test "safe init data variants" {
+    let rfref = cb_field_ref("F".clone())
+    let field = cb_field("F".clone())
+    let d = SafeInitData.SafeInitField { rfref, field }
+    assert SafeInitData.is_no_info(d.clone()) == false
+    match SafeInitData.try_field_ref(d.clone()) {
+        .Some(r) => {
+            assert r.field_name == "F"
+            match r.tycon.clone() {
+                .Local { id } => assert id == 100u32
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+    match SafeInitData.try_field(d.clone()) {
+        .Some(f) => {
+            assert f.id.text == "F"
+            assert f.mutable_ == false
+        }
+        .None => assert false
+    }
+    // Clone independence (RecdField payload is not Copy).
+    let d2 = d.clone()
+    match SafeInitData.try_field_ref(d2) {
+        .Some(r) => assert r.field_name == "F"
+        .None => assert false
+    }
+
+    let none = SafeInitData.NoSafeInitInfo
+    assert SafeInitData.is_no_info(none.clone())
+    assert SafeInitData.try_field(none.clone()).is_none()
+    assert SafeInitData.try_field_ref(none).is_none()
+}
+
+test "ctor info initial explicit and counter lifecycle" {
+    let implicit = CtorInfo.initial_implicit()
+    assert implicit.ctor_shape_counter == 0
+    assert implicit.safe_this_val_opt.is_none()
+    assert implicit.ctor_is_implicit
+    assert CtorInfo.is_implicit(implicit.clone())
+    assert CtorInfo.is_active(implicit.clone()) == false
+    assert SafeInitData.is_no_info(implicit.safe_init_info.clone())
+    implicit.decrement_counter()
+    assert implicit.ctor_shape_counter == 0
+
+    let safe_init = SafeInitData.SafeInitField {
+        rfref: cb_field_ref("F".clone())
+        field: cb_field("F".clone())
+    }
+    let base = CtorInfo.initial_explicit(Option.Some(9u32), safe_init)
+    assert base.ctor_shape_counter == 3
+    assert base.ctor_is_implicit == false
+    assert base.safe_this_val_opt == Option.Some(9u32)
+    assert CtorInfo.is_active(base.clone())
+    match SafeInitData.try_field_ref(base.safe_init_info.clone()) {
+        .Some(r) => assert r.field_name == "F"
+        .None => assert false
+    }
+
+    let c = base.clone()
+    c.decrement_counter()
+    assert c.ctor_shape_counter == 2 && CtorInfo.is_active(c.clone())
+    c.decrement_counter()
+    assert c.ctor_shape_counter == 1 && CtorInfo.is_active(c.clone())
+    c.decrement_counter()
+    assert c.ctor_shape_counter == 0 && CtorInfo.is_active(c.clone()) == false
+    c.decrement_counter()
+    assert c.ctor_shape_counter == 0
+    // The source value was not mutated by decrementing a clone.
+    assert base.ctor_shape_counter == 3
+
+    let no_this = CtorInfo.initial_explicit(Option.None, SafeInitData.NoSafeInitInfo)
+    assert no_this.ctor_shape_counter == 3
+    assert no_this.safe_this_val_opt.is_none()
+    assert SafeInitData.is_no_info(no_this.safe_init_info)
+}
+
+test "tc env defaults, updates and accessors" {
+    provide { std.sys.Host } {
+    let root_cp = cb_cpath_root()?
+    let ne = typed.tt.NameResolutionEnv.empty()
+    let cp = root_cp.clone()
+    let e = TcEnv.empty(ne, cp)
+
+    assert e.name_env.unqualified_vals.len() == 0u64
+    assert e.ungeneralizable_items.len() == 0u64
+    assert e.path.len() == 0u64
+    assert e.comp_path.access.len() == 0u64
+    assert e.access_path.access.len() == 0u64
+    assert e.internals_visible_comp_paths.len() == 0u64
+    assert e.context_info == CheckContextInfo.NoContext
+    assert e.family_type.is_none()
+    assert e.ctor_info.is_none()
+    assert e.caller_member_name.is_none()
+    assert e.lambda_arg_infos.len() == 0u64
+    assert e.is_indexer_setter == false
+    assert e.is_control_flow == false
+    assert e.in_name_of == false
+    assert e.in_constant_context == false
+    assert e.in_object_expr == false
+    assert e.caught_exception_val.is_none()
+    assert e.use_bound_val_stamps.len() == 0u64
+
+    // Accessors mirror fields.
+    assert TcEnv.name_env(e.clone()).unqualified_vals.len() == 0u64
+    assert TcEnv.ungeneralizable_items(e.clone()).len() == 0u64
+    assert TcEnv.path(e.clone()).len() == 0u64
+    assert TcEnv.comp_path(e.clone()).access.len() == 0u64
+    assert TcEnv.access_path(e.clone()).access.len() == 0u64
+    assert TcEnv.internals_visible_comp_paths(e.clone()).len() == 0u64
+    assert TcEnv.context_info(e.clone()) == CheckContextInfo.NoContext
+    assert TcEnv.family_type(e.clone()).is_none()
+    assert TcEnv.ctor_info(e.clone()).is_none()
+    assert TcEnv.caller_member_name(e.clone()).is_none()
+    assert TcEnv.lambda_arg_infos(e.clone()).len() == 0u64
+    assert TcEnv.is_indexer_setter(e.clone()) == false
+    assert TcEnv.is_control_flow(e.clone()) == false
+    assert TcEnv.in_name_of(e.clone()) == false
+    assert TcEnv.in_constant_context(e.clone()) == false
+    assert TcEnv.in_object_expr(e.clone()) == false
+    assert TcEnv.caught_exception_val(e.clone()).is_none()
+    assert TcEnv.use_bound_val_stamps(e.clone()).len() == 0u64
+
+    // Name environment update.
+    let ne2 = typed.tt.NameResolutionEnv.empty()
+    ne2.add_val("v".clone(), typed.tt.ValRef.Local { id: 1u32 })
+    let e_ne = TcEnv.with_name_env(e.clone(), ne2)
+    assert typed.tt.NameResolutionEnv.lookup_vals(e_ne.name_env.clone(), "v".clone()).len() == 1u64
+    assert e.name_env.unqualified_vals.len() == 0u64
+    assert TcEnv.name_env(e_ne.clone()).unqualified_vals.len() == 1u64
+
+    // Paths.
+    let path = Vec.with_capacity<typed.tt.PIdent>(1u64)
+    path.push(cb_ident("Mod".clone()))
+    let e_path = TcEnv.with_path(e.clone(), path)
+    assert TcEnv.path(e_path.clone()).len() == 1u64
+    assert TcEnv.path(e_path.clone())[0u64].text == "Mod"
+    assert TcEnv.path(e.clone()).len() == 0u64
+
+    let cp_a = cb_add_path_part(root_cp.clone(), "A".clone())
+    let e_cp = TcEnv.with_comp_path(e.clone(), cp_a)
+    let e_ap = TcEnv.with_access_path(e.clone(), cb_add_path_part(root_cp.clone(), "B".clone()))
+    let internals = Vec.with_capacity<typed.tt.CompilationPath>(1u64)
+    internals.push(cb_add_path_part(root_cp.clone(), "Internal".clone()))
+    let e_int = TcEnv.with_internals_visible_comp_paths(e.clone(), internals)
+    assert TcEnv.comp_path(e_cp.clone()).access.len() == 1u64
+    assert TcEnv.comp_path(e_cp.clone()).access[0u64].0 == "A"
+    assert TcEnv.comp_path(e_cp.clone()).access[0u64].1 == typed.tt.ModuleOrNamespaceKind.Namespace
+    assert TcEnv.access_path(e_ap.clone()).access[0u64].0 == "B"
+    assert TcEnv.internals_visible_comp_paths(e_int.clone()).len() == 1u64
+    assert TcEnv.internals_visible_comp_paths(e_int.clone())[0u64].access[0u64].0 == "Internal"
+    // Original env and sibling updates remain untouched.
+    assert TcEnv.comp_path(e.clone()).access.len() == 0u64
+    assert TcEnv.access_path(e_cp.clone()).access.len() == 0u64
+
+    // Context info, family type and ctor info.
+    let e_ctx = TcEnv.with_context_info(e.clone(), CheckContextInfo.Other)
+    assert TcEnv.context_info(e_ctx.clone()) == CheckContextInfo.Other
+    assert TcEnv.context_info(e.clone()) == CheckContextInfo.NoContext
+
+    let et = TcEnv.with_family_type(e.clone(), Option.Some(typed.tt.EntityRef.Local { id: 5u32 }))
+    match TcEnv.family_type(et.clone()) {
+        .Some(.Local { id }) => assert id == 5u32
+        _ => assert false
+    }
+    assert TcEnv.family_type(e.clone()).is_none()
+
+    let ctor = CtorInfo.initial_implicit()
+    let e_ctor = TcEnv.with_ctor_info(e.clone(), Option.Some(ctor))
+    match TcEnv.ctor_info(e_ctor.clone()) {
+        .Some(c) => {
+            assert c.ctor_shape_counter == 0
+            assert c.ctor_is_implicit
+        }
+        .None => assert false
+    }
+    assert TcEnv.ctor_info(e_ctor.clone()).is_some()
+    assert TcEnv.ctor_info(e.clone()).is_none()
+    let e_ctor_none = TcEnv.with_ctor_info(e_ctor.clone(), Option.None)
+    assert TcEnv.ctor_info(e_ctor_none).is_none()
+
+    // Caller member name and lambda arg infos.
+    let e_caller = TcEnv.with_caller_member_name(e.clone(), Option.Some("Member".clone()))
+    match e_caller.caller_member_name.clone() {
+        .Some(s) => assert s == "Member"
+        .None => assert false
+    }
+    assert TcEnv.caller_member_name(e_caller.clone()).is_some()
+    assert TcEnv.caller_member_name(e.clone()).is_none()
+
+    let lambdas = Vec.with_capacity<Vec<typed.tt.ArgReprInfo>>(1u64)
+    lambdas.push(cb_arg_group("arg".clone()))
+    let e_lam = TcEnv.with_lambda_arg_infos(e.clone(), lambdas)
+    assert TcEnv.lambda_arg_infos(e_lam.clone()).len() == 1u64
+    assert TcEnv.lambda_arg_infos(e_lam.clone())[0u64][0u64].name.is_some()
+    assert TcEnv.lambda_arg_infos(e.clone()).len() == 0u64
+
+    // Ungeneralizable placeholder values and caught exception val id.
+    let items = cb_vec1(typed.tt.ValRef.Local { id: 33u32 })
+    let e_items = TcEnv.with_ungeneralizable_items(e.clone(), items)
+    assert TcEnv.ungeneralizable_items(e_items.clone()).len() == 1u64
+    match TcEnv.ungeneralizable_items(e_items.clone())[0u64].clone() {
+        .Local { id } => assert id == 33u32
+        _ => assert false
+    }
+    assert TcEnv.ungeneralizable_items(e.clone()).len() == 0u64
+
+    let e_exn = TcEnv.with_caught_exception_val(e.clone(), Option.Some(77u32))
+    assert TcEnv.caught_exception_val(e_exn.clone()) == Option.Some(77u32)
+    assert TcEnv.caught_exception_val(e.clone()).is_none()
+
+    // Boolean flags.
+    let e_set = TcEnv.set_flag_is_indexer_setter(e.clone(), true)
+    let e_set = TcEnv.set_flag_is_control_flow(e_set, true)
+    let e_set = TcEnv.set_flag_in_name_of(e_set, true)
+    let e_set = TcEnv.set_flag_in_constant_context(e_set, true)
+    let e_set = TcEnv.set_flag_in_object_expr(e_set, true)
+    assert TcEnv.is_indexer_setter(e_set.clone())
+    assert TcEnv.is_control_flow(e_set.clone())
+    assert TcEnv.in_name_of(e_set.clone())
+    assert TcEnv.in_constant_context(e_set.clone())
+    assert TcEnv.in_object_expr(e_set.clone())
+    assert TcEnv.is_indexer_setter(e.clone()) == false
+    assert TcEnv.is_control_flow(e.clone()) == false
+    assert TcEnv.in_name_of(e.clone()) == false
+    assert TcEnv.in_constant_context(e.clone()) == false
+    assert TcEnv.in_object_expr(e.clone()) == false
+    let e_clear = TcEnv.set_flag_in_object_expr(e_set.clone(), false)
+    assert TcEnv.in_object_expr(e_clear.clone()) == false
+    assert TcEnv.in_object_expr(e_set) == true
+
+    // Bound value stamps: unique, insertion order preserved.
+    let e_st = TcEnv.with_use_bound_val_stamp(e.clone(), 5i64)
+    let e_st = TcEnv.with_use_bound_val_stamp(e_st, 5i64)
+    let e_st = TcEnv.with_use_bound_val_stamp(e_st, 3i64)
+    let stamps = TcEnv.use_bound_val_stamps(e_st.clone())
+    assert stamps.len() == 2u64
+    assert stamps[0u64] == 5i64 && stamps[1u64] == 3i64
+    assert TcEnv.use_bound_val_stamps(e.clone()).len() == 0u64
+    }
+}

@@ -1,0 +1,695 @@
+/// Source positions, ranges, file index tables and line directives.
+///
+/// Ported from the reference compiler's `Utilities/range.fs` and `range.fsi`. The packing and
+/// observable semantics of `Position`/`Range` match the reference bit layout; equality and
+/// hashing of `Range` ignore the synthetic/debug-kind bits exactly as the reference does.
+/// The reference's process-global `FileIndexTable` and `LineDirectives` store become explicit
+/// values owned by the driver, so builds are deterministic and files can be checked in parallel.
+namespace util
+
+/// Size of the 1-based line / 0-based column position encoding.
+pub const POSITION_ENCODING_SIZE: u32 = 53u32
+
+priv const POSITION_COLUMN_MASK: u64 = 0x0000_0000_003f_ffffu64
+priv const POSITION_LINE_COLUMN_MASK: u64 = 0x001f_ffff_ffc0_0000u64
+
+/// A source position: 1-based line, 0-based column. Negative inputs to `mk_pos`/`Position.new`
+/// clamp to zero, and fields are packed into the reference 64-bit encoding (31 line bits, 22
+/// column bits).
+@derive(Copy)
+pub struct Position {
+    code: u64
+}
+
+/// A source range: file index (20 bits), start/end positions, a synthetic flag and a noted
+/// source-construct kind. Equality ignores the synthetic and noted-kind bits.
+@derive(Copy)
+pub struct Range {
+    code1: u64,
+    code2: u64
+}
+
+/// What construct a range was noted as coming from during computation-expression desugaring.
+@derive(Copy, Eq, Hash, Show)
+pub enum NotedSourceConstruct {
+    None,
+    While,
+    For,
+    InOrTo,
+    Try,
+    Binding,
+    Finally,
+    With,
+    Combine,
+    DelayOrQuoteOrRun
+}
+
+priv const FILE_INDEX_MASK: u64 = 0x0000_0000_000f_ffffu64
+priv const START_COLUMN_MASK: u64 = 0x0000_03ff_fff0_0000u64
+priv const END_COLUMN_MASK: u64 = 0xffff_fc00_0000_0000u64
+priv const START_LINE_MASK: u64 = 0x0000_0000_7fff_ffffu64
+priv const HEIGHT_MASK: u64 = 0x03ff_ffff_8000_0000u64
+priv const IS_SYNTHETIC_MASK: u64 = 0x0400_0000_0000_0000u64
+priv const DEBUG_POINT_KIND_MASK: u64 = 0x7800_0000_0000_0000u64
+priv const IGNORED_RANGE_BITS: u64 = 0x7c00_0000_0000_0000u64
+
+/// Reserved file names in the reference `FileIndex` module.
+pub const UNKNOWN_FILE_NAME: str = "unknown"
+pub const STARTUP_FILE_NAME: str = "startup"
+pub const COMMAND_LINE_ARGS_FILE_NAME: str = "commandLineArgs"
+
+pub fn Position.new(line: i32, column: i32) -> Position {
+    let l = if line < 0 { 0 } else { line }
+    let c = if column < 0 { 0 } else { column }
+    let l_bits = l.to_i64().to_u64()
+    let c_bits = c.to_i64().to_u64()
+    let code = (c_bits & POSITION_COLUMN_MASK)
+        | ((l_bits << 22u64) & POSITION_LINE_COLUMN_MASK)
+    Position { code }
+}
+
+pub fn Position.from_encoding(code: i64) -> Position {
+    Position { code: code.to_u64() }
+}
+
+pub fn Position.encoding(p: Position) -> i64 {
+    p.code.to_i64()
+}
+
+pub fn Position.line(p: Position) -> i32 {
+    (p.code >> 22u64).to_i32()
+}
+
+pub fn Position.column(p: Position) -> i32 {
+    (p.code & POSITION_COLUMN_MASK).to_i32()
+}
+
+pub fn Position.is_adjacent_to(p: Position, other: Position) -> bool {
+    Position.line(p) == Position.line(other)
+        && Position.column(p) == Position.column(other) - 1
+}
+
+pub fn Position.from_z(line: i32, column: i32) -> Position {
+    mk_pos(line_from_z(line), column)
+}
+
+pub fn Position.to_z(p: Position) -> (i32, i32) {
+    (line_to_z(Position.line(p)), Position.column(p))
+}
+
+pub fn mk_pos(line: i32, column: i32) -> Position {
+    Position.new(line, column)
+}
+
+pub fn pos_gt(p1: Position, p2: Position) -> bool {
+    let l1 = Position.line(p1)
+    let l2 = Position.line(p2)
+    l1 > l2 || (l1 == l2 && Position.column(p1) > Position.column(p2))
+}
+
+pub fn pos_eq(p1: Position, p2: Position) -> bool {
+    p1.code == p2.code
+}
+
+pub fn pos_geq(p1: Position, p2: Position) -> bool {
+    pos_eq(p1, p2) || pos_gt(p1, p2)
+}
+
+pub fn pos_lt(p1: Position, p2: Position) -> bool {
+    pos_gt(p2, p1)
+}
+
+pub fn pos_leq(p1: Position, p2: Position) -> bool {
+    pos_eq(p1, p2) || pos_lt(p1, p2)
+}
+
+pub fn pos_order(p1: Position, p2: Position) -> std.Ordering {
+    let l1 = Position.line(p1)
+    let l2 = Position.line(p2)
+    if l1 < l2 {
+        return .Less
+    }
+    if l1 > l2 {
+        return .Greater
+    }
+    let c1 = Position.column(p1)
+    let c2 = Position.column(p2)
+    if c1 < c2 {
+        return .Less
+    }
+    if c1 > c2 {
+        return .Greater
+    }
+    .Equal
+}
+
+pub fn pos0() -> Position {
+    mk_pos(1, 0)
+}
+
+pub fn string_of_pos(p: Position) -> str {
+    let out: str = ""
+    out.push("(")
+    std.text.push_i64(mut out, Position.line(p).to_i64())
+    out.push(",")
+    std.text.push_i64(mut out, Position.column(p).to_i64())
+    out.push(")")
+    out
+}
+
+/// Convert a zero-based line number (Visual Studio convention) to one-based.
+@overflow(wrap)
+pub fn line_from_z(line: i32) -> i32 {
+    line + 1
+}
+
+/// Convert a one-based line number to zero-based (Visual Studio convention).
+@overflow(wrap)
+pub fn line_to_z(line: i32) -> i32 {
+    line - 1
+}
+
+pub fn pos_to_z(p: Position) -> (i32, i32) {
+    Position.to_z(p)
+}
+
+@overflow(wrap)
+pub fn Range.make(
+    file_index: u32,
+    start_line: i32,
+    start_column: i32,
+    end_line: i32,
+    end_column: i32,
+) -> Range {
+    let c1 = (file_index.to_u64() & FILE_INDEX_MASK)
+        | ((start_column.to_i64().to_u64() << 20u64) & START_COLUMN_MASK)
+        | ((end_column.to_i64().to_u64() << 42u64) & END_COLUMN_MASK)
+    let height = end_line - start_line
+    let c2 = (start_line.to_i64().to_u64() & START_LINE_MASK)
+        | ((height.to_i64().to_u64() << 31u64) & HEIGHT_MASK)
+    Range { code1: c1, code2: c2 }
+}
+
+pub fn Range.from_positions(file_index: u32, start: Position, end: Position) -> Range {
+    Range.make(
+        file_index,
+        Position.line(start),
+        Position.column(start),
+        Position.line(end),
+        Position.column(end),
+    )
+}
+
+pub fn Range.from_encoding(code1: i64, code2: i64) -> Range {
+    Range { code1: code1.to_u64(), code2: code2.to_u64() }
+}
+
+pub fn Range.zero() -> Range {
+    Range { code1: 0u64, code2: 0u64 }
+}
+
+pub fn Range.code1(r: Range) -> i64 {
+    r.code1.to_i64()
+}
+
+pub fn Range.code2(r: Range) -> i64 {
+    r.code2.to_i64()
+}
+
+pub fn Range.start_line(r: Range) -> i32 {
+    (r.code2 & START_LINE_MASK).to_i32()
+}
+
+@overflow(wrap)
+pub fn Range.end_line(r: Range) -> i32 {
+    let height = ((r.code2 & HEIGHT_MASK) >> 31u64).to_i32()
+    height + (r.code2 & START_LINE_MASK).to_i32()
+}
+
+pub fn Range.start_column(r: Range) -> i32 {
+    ((r.code1 & START_COLUMN_MASK) >> 20u64).to_i32()
+}
+
+pub fn Range.end_column(r: Range) -> i32 {
+    ((r.code1 & END_COLUMN_MASK) >> 42u64).to_i32()
+}
+
+pub fn Range.file_index(r: Range) -> u32 {
+    (r.code1 & FILE_INDEX_MASK).to_u32()
+}
+
+pub fn Range.start(r: Range) -> Position {
+    mk_pos(r.start_line(), r.start_column())
+}
+
+pub fn Range.end(r: Range) -> Position {
+    mk_pos(r.end_line(), r.end_column())
+}
+
+pub fn Range.start_range(r: Range) -> Range {
+    let p = r.start()
+    Range.from_positions(r.file_index(), p, p)
+}
+
+pub fn Range.end_range(r: Range) -> Range {
+    let p = r.end()
+    Range.from_positions(r.file_index(), p, p)
+}
+
+pub fn Range.is_synthetic(r: Range) -> bool {
+    (r.code2 & IS_SYNTHETIC_MASK) != 0u64
+}
+
+pub fn Range.make_synthetic(r: Range) -> Range {
+    Range { code1: r.code1, code2: r.code2 | IS_SYNTHETIC_MASK }
+}
+
+pub fn Range.noted_source_construct(r: Range) -> NotedSourceConstruct {
+    let tag = ((r.code2 & DEBUG_POINT_KIND_MASK) >> 59u64).to_u32()
+    match tag {
+        1u32 => .While,
+        2u32 => .For,
+        3u32 => .Try,
+        4u32 => .Finally,
+        5u32 => .Binding,
+        6u32 => .InOrTo,
+        7u32 => .With,
+        8u32 => .Combine,
+        9u32 => .DelayOrQuoteOrRun,
+        _ => .None,
+    }
+}
+
+pub fn Range.note_source_construct(r: Range, kind: NotedSourceConstruct) -> Range {
+    let tag: u64 = match kind {
+        .None => 0u64,
+        .While => 1u64,
+        .For => 2u64,
+        .Try => 3u64,
+        .Finally => 4u64,
+        .Binding => 5u64,
+        .InOrTo => 6u64,
+        .With => 7u64,
+        .Combine => 8u64,
+        .DelayOrQuoteOrRun => 9u64,
+    }
+    let code2 = (r.code2 & ~DEBUG_POINT_KIND_MASK) | (tag << 59u64)
+    Range { code1: r.code1, code2 }
+}
+
+pub fn Range.is_adjacent_to(r: Range, other: Range) -> bool {
+    r.file_index() == other.file_index()
+        && pos_eq(r.end(), other.start())
+}
+
+pub fn Range.equals(r1: Range, r2: Range) -> bool {
+    r1.code1 == r2.code1 && (r1.code2 & ~IGNORED_RANGE_BITS) == (r2.code2 & ~IGNORED_RANGE_BITS)
+}
+
+/// A deterministic file index table. `new` starts empty; the driver owns one table (or one per
+/// isolated unit) and passes it to `mk_range`/`range0` and friends.
+pub struct FileTable {
+    names: Vec<str>,
+    indices: Map<str, u32>
+}
+
+pub fn FileTable.new() -> FileTable {
+    FileTable { names: Vec.new<str>(), indices: Map.new<str, u32>() }
+}
+
+pub fn FileTable.count(t: FileTable) -> u64 {
+    t.names.len()
+}
+
+/// Reference path normalization for `mkRange`: rooted paths are normalized via the equivalent
+/// of `FileSystem.NormalizePathShim` (host path flavor); relative paths are left untouched and
+/// recorded as given.
+priv fn normalize_range_path(file_path: str) -> str {
+    let flavor = std.path.host_flavor()
+    if std.path.is_abs_in(flavor, file_path) {
+        std.path.normalize_in(flavor, file_path)
+    } else {
+        file_path.clone()
+    }
+}
+
+/// Map a path to its index, recording both the given spelling and its normalized spelling
+/// when `normalize` is true. Mirrors the reference lookup order: an already-recorded spelling
+/// wins even if normalization would produce a different key.
+pub fn FileTable.file_to_index(mut t: FileTable, normalize: bool, file_path: str) -> u32 {
+    match t.indices.lookup_str(file_path) {
+        .Some(idx) => return idx,
+        .None => (),
+    }
+    let normalized = if normalize { normalize_range_path(file_path) } else { file_path.clone() }
+    match t.indices.lookup_str(normalized) {
+        .Some(idx) => {
+            if file_path != normalized {
+                t.indices.insert_str_view(file_path, idx)
+            }
+            return idx
+        },
+        .None => (),
+    }
+    let idx = t.names.len().to_u32()
+    t.names.push(normalized.clone())
+    t.indices.insert_str_view(normalized, idx)
+    if file_path != normalized {
+        t.indices.insert_str_view(file_path, idx)
+    }
+    idx
+}
+
+/// Filename for an index. Fails `std.NotFound` for an index outside the table.
+pub fn FileTable.index_to_file(t: FileTable, index: u32) -> str fails { std.NotFound } {
+    if index.to_u64() >= t.names.len() {
+        fail std.NotFound {}
+    }
+    t.names[index.to_u64()].clone()
+}
+
+/// Reference `fileIndexOfFile`: no normalization, masked to the 20-bit range field.
+pub fn file_index_of_file(mut t: FileTable, file_path: str) -> u32 {
+    t.file_to_index(false, file_path) & 0x000f_ffffu32
+}
+
+/// Make a range with a normalized file path (reference `mkRange`).
+pub fn mk_range(
+    mut t: FileTable,
+    file_path: str,
+    start: Position,
+    end: Position,
+) -> Range {
+    let idx = t.file_to_index(true, file_path) & 0x000f_ffffu32
+    mk_file_index_range(idx, start, end)
+}
+
+pub fn mk_file_index_range(file_index: u32, start: Position, end: Position) -> Range {
+    Range.from_positions(file_index, start, end)
+}
+
+pub fn equals(r1: Range, r2: Range) -> bool {
+    Range.equals(r1, r2)
+}
+
+pub fn range_order(t: FileTable, a: Range, b: Range) -> std.Ordering fails { std.NotFound } {
+    let fa = range_file_name(t, a)?
+    let fb = range_file_name(t, b)?
+    let c = compare_str_utf16(fa, fb)
+    if c is .Equal {
+        let cs = pos_order(a.start(), b.start())
+        if cs is .Equal {
+            pos_order(a.end(), b.end())
+        } else {
+            cs
+        }
+    } else {
+        c
+    }
+}
+
+pub fn range_file_name(t: FileTable, r: Range) -> str fails { std.NotFound } {
+    t.index_to_file(r.file_index())?
+}
+
+pub fn range_short_file_name(t: FileTable, r: Range) -> str fails { std.NotFound } {
+    let name = range_file_name(t, r)?
+    let flavor = std.path.host_flavor()
+    std.path.file_name_in(flavor, name)?
+}
+
+pub fn union_ranges(m1: Range, m2: Range) -> Range {
+    if m1.file_index() != m2.file_index() {
+        return m2
+    }
+    if m1.code1 == m2.code1 && m1.code2 == m2.code2 {
+        return m1
+    }
+    let start = if m1.start_line() > m2.start_line()
+        || (m1.start_line() == m2.start_line() && m1.start_column() > m2.start_column())
+    {
+        m2
+    } else {
+        m1
+    }
+    let finish = if m1.end_line() > m2.end_line()
+        || (m1.end_line() == m2.end_line() && m1.end_column() > m2.end_column())
+    {
+        m1
+    } else {
+        m2
+    }
+    let result = Range.make(
+        m1.file_index(),
+        start.start_line(),
+        start.start_column(),
+        finish.end_line(),
+        finish.end_column(),
+    )
+    if m1.is_synthetic() || m2.is_synthetic() {
+        result.make_synthetic()
+    } else {
+        result
+    }
+}
+
+pub fn with_start_end(start: Position, end: Position, r: Range) -> Range {
+    Range.from_positions(r.file_index(), start, end)
+}
+
+pub fn with_start(start: Position, r: Range) -> Range {
+    let end = r.end()
+    Range.from_positions(r.file_index(), start, end)
+}
+
+pub fn with_end(end: Position, r: Range) -> Range {
+    let start = r.start()
+    Range.from_positions(r.file_index(), start, end)
+}
+
+@overflow(wrap)
+pub fn shift_start(line_delta: i32, column_delta: i32, r: Range) -> Range {
+    let shifted = mk_pos(r.start_line() + line_delta, r.start_column() + column_delta)
+    Range.from_positions(r.file_index(), shifted, r.end())
+}
+
+@overflow(wrap)
+pub fn shift_end(line_delta: i32, column_delta: i32, r: Range) -> Range {
+    let shifted = mk_pos(r.end_line() + line_delta, r.end_column() + column_delta)
+    Range.from_positions(r.file_index(), r.start(), shifted)
+}
+
+pub fn range_contains_range(m1: Range, m2: Range) -> bool {
+    m1.file_index() == m2.file_index()
+        && pos_geq(m2.start(), m1.start())
+        && pos_geq(m1.end(), m2.end())
+}
+
+pub fn range_contains_pos(m1: Range, p: Position) -> bool {
+    pos_geq(p, m1.start()) && pos_geq(m1.end(), p)
+}
+
+pub fn range_before_pos(m1: Range, p: Position) -> bool {
+    pos_geq(p, m1.end())
+}
+
+pub fn range_n(mut t: FileTable, file_name: str, line: i32) -> Range {
+    mk_range(mut t, file_name, mk_pos(line, 0), mk_pos(line, 0))
+}
+
+pub fn range0(mut t: FileTable) -> Range {
+    range_n(mut t, UNKNOWN_FILE_NAME, 1)
+}
+
+pub fn range_startup(mut t: FileTable) -> Range {
+    range_n(mut t, STARTUP_FILE_NAME, 1)
+}
+
+pub fn range_cmd_args(mut t: FileTable) -> Range {
+    range_n(mut t, COMMAND_LINE_ARGS_FILE_NAME, 0)
+}
+
+/// Reference `stringOfRange` format: `FileName(startLine,startCol)-(endLine,endCol)`.
+pub fn string_of_range(t: FileTable, r: Range) -> str fails { std.NotFound } {
+    let name = range_file_name(t, r)?
+    let out: str = ""
+    out.push(name)
+    out.push(string_of_pos(r.start()))
+    out.push("-")
+    out.push(string_of_pos(r.end()))
+    out
+}
+
+pub fn range_to_z(r: Range) -> ((i32, i32), (i32, i32)) {
+    (pos_to_z(r.start()), pos_to_z(r.end()))
+}
+
+pub fn to_z(r: Range) -> ((i32, i32), (i32, i32)) {
+    range_to_z(r)
+}
+
+pub fn to_file_z(t: FileTable, r: Range) -> (str, ((i32, i32), (i32, i32))) fails { std.NotFound } {
+    (range_file_name(t, r)?, range_to_z(r))
+}
+
+@overflow(wrap)
+pub fn trim_range_to_line(r: Range) -> Range {
+    let start_l = r.start_line()
+    let start_c = r.start_column()
+    let end_l = r.end_line()
+    if end_l <= start_l {
+        r
+    } else {
+        Range.make(r.file_index(), start_l, start_c, start_l + 1, 0)
+    }
+}
+
+/// One line-directive mapping: a line in the original file maps to `target_line` of
+/// `file_index`.
+@derive(Copy, Eq, Show)
+pub struct LineDirective {
+    pub line: i32,
+    pub file_index: u32,
+    pub target_line: i32
+}
+
+priv struct LineDirectiveEntry {
+    file_index: u32,
+    directives: Vec<LineDirective>
+}
+
+/// Per-file line-directive table, replacing the reference global `LineDirectives.store`.
+pub struct LineDirectives {
+    entries: Vec<LineDirectiveEntry>
+}
+
+pub fn LineDirectives.new() -> LineDirectives {
+    LineDirectives { entries: Vec.new<LineDirectiveEntry>() }
+}
+
+pub fn LineDirectives.add(mut d: LineDirectives, file_index: u32, directives: Vec<LineDirective>) {
+    let n = d.entries.len()
+    for i in 0..n {
+        if d.entries[i].file_index == file_index {
+            d.entries[i].directives = directives.clone()
+            return
+        }
+    }
+    d.entries.push(LineDirectiveEntry { file_index, directives: directives.clone() })
+}
+
+fn find_line_directives(d: LineDirectives, file_index: u32) -> Option<Vec<LineDirective>> {
+    let n = d.entries.len()
+    for i in 0..n {
+        if d.entries[i].file_index == file_index {
+            return .Some(d.entries[i].directives.clone())
+        }
+    }
+    .None
+}
+
+@overflow(wrap)
+pub fn apply_line_directives(d: LineDirectives, r: Range) -> Range {
+    let directives = match find_line_directives(d, r.file_index()) {
+        .Some(ds) => ds,
+        .None => return r,
+    }
+    let len = directives.len()
+    if len == 0 {
+        return r
+    }
+    let start_line = r.start_line()
+    if start_line <= directives[0].line {
+        return r
+    }
+    let chosen = directives[0]
+    let i = 1u64
+    while i < len {
+        let item = directives[i]
+        if start_line > item.line {
+            chosen = item
+        }
+        i += 1u64
+    }
+    let x_offset: i32 = chosen.target_line - (chosen.line + 1)
+    let shifted = Range.make(
+        chosen.file_index,
+        start_line + x_offset,
+        r.start_column(),
+        r.end_line() + x_offset,
+        r.end_column(),
+    )
+    let synthetic = if r.is_synthetic() { shifted.make_synthetic() } else { shifted }
+    synthetic.note_source_construct(r.noted_source_construct())
+}
+
+pub fn LineDirectives.apply(d: LineDirectives, r: Range) -> Range {
+    apply_line_directives(d, r)
+}
+
+pub fn string_of_range_with_directives(
+    t: FileTable,
+    d: LineDirectives,
+    r: Range,
+) -> str fails { std.NotFound } {
+    let directed = apply_line_directives(d, r)
+    string_of_range(t, directed)?
+}
+
+impl std.Eq for Position {
+    fn eq(a: Self, b: Self) -> bool {
+        a.code == b.code
+    }
+}
+
+impl std.Ord for Position {
+    fn cmp(a: Self, b: Self) -> std.Ordering {
+        pos_order(a, b)
+    }
+    fn unordered(_v: Self) -> bool {
+        false
+    }
+}
+
+impl std.Hash for Position {
+    fn hash(p: Self) -> u64 {
+        std.hash.mix64(p.code)
+    }
+}
+
+impl std.Show for Position {
+    fn show(p: Self, mut s: str) {
+        s.push("(")
+        std.text.push_i64(mut s, Position.line(p).to_i64())
+        s.push(",")
+        std.text.push_i64(mut s, Position.column(p).to_i64())
+        s.push(")")
+    }
+}
+
+impl std.Eq for Range {
+    fn eq(a: Self, b: Self) -> bool {
+        Range.equals(a, b)
+    }
+}
+
+impl std.Hash for Range {
+    fn hash(r: Self) -> u64 {
+        let code2 = r.code2 & ~IGNORED_RANGE_BITS
+        std.hash.mix64(r.code1 ^ std.hash.mix64(code2))
+    }
+}
+
+impl std.Show for Range {
+    fn show(r: Self, mut s: str) {
+        s.push("(")
+        std.text.push_i64(mut s, r.start_line().to_i64())
+        s.push(",")
+        std.text.push_i64(mut s, r.start_column().to_i64())
+        s.push("--")
+        std.text.push_i64(mut s, r.end_line().to_i64())
+        s.push(",")
+        std.text.push_i64(mut s, r.end_column().to_i64())
+        s.push(")")
+    }
+}

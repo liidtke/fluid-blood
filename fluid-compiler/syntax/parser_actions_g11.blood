@@ -1,0 +1,651 @@
+namespace syntax
+
+// ---------------------------------------------------------------------------
+// Local helpers for group g11 actions (productions 682..752).
+// ---------------------------------------------------------------------------
+
+// Unpack `ceBindingCore`: (pat, mPat, isInline, isMutable, returnInfo).
+fn g11_ce_binding_core(move v: ParseValue) -> (SynPat, util.Range, bool, bool, Option<SynBindingReturnInfo>) {
+    let parts = as_tuple_vec(v)
+    let pat = as_pat(pv_take_tuple(mut parts, 0u64))
+    let m_pat = as_range(pv_take_tuple(mut parts, 1u64))
+    let is_inline = as_bool(pv_take_tuple(mut parts, 2u64))
+    let is_mutable = as_bool(pv_take_tuple(mut parts, 3u64))
+    let return_info: Option<SynBindingReturnInfo> = match as_opt(pv_take_tuple(mut parts, 4u64)) {
+        POpt.None => .None
+        POpt.Some(x) => .Some(as_binding_return_info(x))
+    }
+    (pat, m_pat, is_inline, is_mutable, return_info)
+}
+
+// Unpack `moreBinders`: list of `SynBinding`.
+fn g11_bindings_from_list(move v: ParseValue) -> Vec<SynBinding> {
+    let xs = as_any_list_vec(v)
+    let out = Vec.with_capacity<SynBinding>(xs.len())
+    for x in move xs { out.push(as_binding(x)) }
+    out
+}
+
+// Unpack `hardwhiteDefnBindingsTerminator`: (reporter, mIn, mToken).
+fn g11_terminator_parts(move v: ParseValue) -> (ParseFn, Option<util.Range>, Option<util.Range>) {
+    let parts = as_tuple_vec(v)
+    let report = as_fn(pv_take_tuple(mut parts, 0u64))
+    let m_in = as_opt_range(pv_take_tuple(mut parts, 1u64))
+    let m_token = as_opt_range(pv_take_tuple(mut parts, 2u64))
+    (report, m_in, m_token)
+}
+
+fn g11_discard_reporter(move f: ParseFn) {
+    match f {
+        ParseFn.ReporterNoop => ()
+        ParseFn.ReporterUnmatched => ()
+        _ => { assert false }
+    }
+}
+
+fn g11_discard_expr(move e: SynExpr) {
+    match e { _ => () }
+}
+
+// Safe replacement for `rhs parseState i` when the reference accesses a slot
+// beyond the production's RHS length (fsyacc's zeroed arrays yield a default
+// zero position there).
+fn g11_safe_rhs_range(c: ReduceCtx, i: u64) -> util.Range {
+    if i >= 1u64 && i <= c.arg_starts.len() {
+        c.rhs_range(i)
+    } else {
+        mk_syn_range(
+            ParsePos { file_index: 0u32, line: 0i32, column: 0i32 },
+            ParsePos { file_index: 0u32, line: 0i32, column: 0i32 },
+        )
+    }
+}
+
+fn g11_infix_lit_binary(mut ctx: ReduceCtx, m_op: util.Range, op: str) -> ParseValue {
+    let l = ctx.arg_expr(1)
+    let r = ctx.arg_expr(3)
+    pv_expr(mk_syn_infix(m_op, l, op, r))
+}
+
+fn g11_infix_tok_binary(mut ctx: ReduceCtx, m_op: util.Range) -> ParseValue {
+    let l = ctx.arg_expr(1)
+    let op = ctx.arg_str(2)
+    let r = ctx.arg_expr(3)
+    pv_expr(mk_syn_infix(m_op, l, op, r))
+}
+
+fn g11_infix_lit_recover(mut env: ParseEnv, mut ctx: ReduceCtx, m_op: util.Range, op: str, debug: str, m_arb: util.Range) -> ParseValue {
+    let l = ctx.arg_expr(1)
+    report_parse_error_at(mut env, m_op, util.fscomp.pars_unfinished_expression(op))
+    let r = arb_expr(debug, m_arb)
+    pv_expr(mk_syn_infix(m_op, l, op, r))
+}
+
+fn g11_infix_tok_recover(mut env: ParseEnv, mut ctx: ReduceCtx, m_op: util.Range, debug: str, m_arb: util.Range) -> ParseValue {
+    let l = ctx.arg_expr(1)
+    let op = ctx.arg_str(2)
+    report_parse_error_at(mut env, m_op, util.fscomp.pars_unfinished_expression(op))
+    let r = arb_expr(debug, m_arb)
+    pv_expr(mk_syn_infix(m_op, l, op, r))
+}
+
+pub fn reduce_g11(prod: u32, mut ctx: ReduceCtx, mut env: ParseEnv) -> ParseValue fails { ParseAbort } {
+    match prod {
+        682u32 => {
+            let kw_text = ctx.arg_str(1)
+            let core = ctx.arg(2)
+            let (pat, _m_pat, is_inline, is_mutable, return_info) = g11_ce_binding_core(core)
+            if is_inline {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_invalid_declaration_syntax())
+            }
+            if is_mutable {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_invalid_declaration_syntax())
+            }
+            let m_keyword = ctx.rhs_range(1)
+            let keyword = if kw_text == "let" {
+                SynLeadingKeyword.LetBang { let_bang_range: m_keyword }
+            } else {
+                SynLeadingKeyword.UseBang { use_bang_range: m_keyword }
+            }
+            let m_equals: Option<util.Range> = .Some(ctx.rhs_range(3))
+            let rhs_expr = ctx.arg_expr(4)
+            let m_in = ctx.rhs_range(5)
+            let more_binders = g11_bindings_from_list(ctx.arg(7))
+            let body = ctx.arg_expr(8)
+            let m = util.union_ranges(m_keyword, SynExpr.range(body))
+            let is_use = kw_text == "use"
+            pv_expr(mk_syn_let_bang_expression(
+                .Some(m_in), m, body, pat, return_info, rhs_expr, more_binders, keyword, m_equals, is_use,
+            ))
+        }
+        683u32 => {
+            let kw_text = ctx.arg_str(1)
+            let core = ctx.arg(2)
+            let (pat, _m_pat, is_inline, is_mutable, return_info) = g11_ce_binding_core(core)
+            if is_inline {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_invalid_declaration_syntax())
+            }
+            if is_mutable {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_invalid_declaration_syntax())
+            }
+            let term = ctx.arg(5)
+            let (report, m_in, _m_token) = g11_terminator_parts(term)
+            let report_kwd = if kw_text == "use" { "use!" } else { "let!" }
+            apply_reporter(mut env, report, report_kwd, ctx.rhs_range(1))
+            let m_keyword = ctx.rhs_range(1)
+            let keyword = if kw_text == "let" {
+                SynLeadingKeyword.LetBang { let_bang_range: m_keyword }
+            } else {
+                SynLeadingKeyword.UseBang { use_bang_range: m_keyword }
+            }
+            let m_equals: Option<util.Range> = .Some(ctx.rhs_range(3))
+            let rhs_expr = ctx.arg_expr(4)
+            let more_binders = g11_bindings_from_list(ctx.arg(7))
+            let body = ctx.arg_expr(8)
+            let m = util.union_ranges(m_keyword, SynExpr.range(body))
+            let is_use = kw_text == "use"
+            pv_expr(mk_syn_let_bang_expression(
+                m_in, m, body, pat, return_info, rhs_expr, more_binders, keyword, m_equals, is_use,
+            ))
+        }
+        684u32 => {
+            let kw_text = ctx.arg_str(1)
+            let core = ctx.arg(2)
+            let (pat, _m_pat, is_inline, is_mutable, return_info) = g11_ce_binding_core(core)
+            if is_inline {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_invalid_declaration_syntax())
+            }
+            if is_mutable {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_invalid_declaration_syntax())
+            }
+            report_error_r(
+                mut env,
+                ctx.rhs_range(1),
+                util.fscomp.pars_let_bang_cannot_be_last_in_c_e("${kw_text}!"),
+            )
+            let m_keyword = ctx.rhs_range(1)
+            let keyword = if kw_text == "let" {
+                SynLeadingKeyword.LetBang { let_bang_range: m_keyword }
+            } else {
+                SynLeadingKeyword.UseBang { use_bang_range: m_keyword }
+            }
+            let m_equals: Option<util.Range> = .Some(ctx.rhs_range(3))
+            let rhs_expr = ctx.arg_expr(4)
+            let m_all = util.union_ranges(m_keyword, ctx.rhs_range(7))
+            let m = util.Range.end_range(SynExpr.range(rhs_expr))
+            let term = ctx.arg(5)
+            let (report, m_in, _m_token) = g11_terminator_parts(term)
+            g11_discard_reporter(report)
+            let is_use = kw_text == "use"
+            let body = SynExpr.ImplicitZero { range: m }
+            pv_expr(mk_syn_let_bang_expression(
+                m_in, m_all, body, pat, return_info, rhs_expr, Vec.new<SynBinding>(), keyword, m_equals, is_use,
+            ))
+        }
+        685u32 => {
+            let kw_text = ctx.arg_str(1)
+            let core = ctx.arg(2)
+            let (pat, _m_pat, is_inline, is_mutable, return_info) = g11_ce_binding_core(core)
+            if is_inline {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_invalid_declaration_syntax())
+            }
+            if is_mutable {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_invalid_declaration_syntax())
+            }
+            report_error_r(
+                mut env,
+                ctx.rhs_range(1),
+                util.fscomp.pars_let_bang_cannot_be_last_in_c_e("${kw_text}!"),
+            )
+            let m_keyword = ctx.rhs_range(1)
+            let keyword = if kw_text == "let" {
+                SynLeadingKeyword.LetBang { let_bang_range: m_keyword }
+            } else {
+                SynLeadingKeyword.UseBang { use_bang_range: m_keyword }
+            }
+            let m_equals: Option<util.Range> = .Some(ctx.rhs_range(3))
+            let rhs_expr = ctx.arg_expr(4)
+            let m_all = util.union_ranges(m_keyword, ctx.rhs_range(8))
+            let m = util.Range.end_range(SynExpr.range(rhs_expr))
+            let term = ctx.arg(5)
+            let (report, m_in, _m_token) = g11_terminator_parts(term)
+            g11_discard_reporter(report)
+            let more_binders = g11_bindings_from_list(ctx.arg(7))
+            let is_use = kw_text == "use"
+            let body = SynExpr.ImplicitZero { range: m }
+            pv_expr(mk_syn_let_bang_expression(
+                m_in, m_all, body, pat, return_info, rhs_expr, more_binders, keyword, m_equals, is_use,
+            ))
+        }
+        686u32 => {
+            let trivia = SynExprDoBangTrivia { do_bang_keyword: ctx.rhs_range(1) }
+            let m_keyword = ctx.rhs_range(1)
+            let expr_dobang = ctx.arg_expr(2)
+            let tail = ctx.arg_expr(5)
+            let m = util.union_ranges(m_keyword, SynExpr.range(tail))
+            g11_discard_expr(tail)
+            pv_expr(SynExpr.DoBang { expr: expr_dobang, range: m, trivia })
+        }
+        687u32 => {
+            let trivia = SynExprDoBangTrivia { do_bang_keyword: ctx.rhs_range(1) }
+            let m_keyword = ctx.rhs_range(1)
+            let body = ctx.arg_expr(2)
+            let m = util.union_ranges(m_keyword, SynExpr.range(body))
+            pv_expr(SynExpr.DoBang { expr: body, range: m, trivia })
+        }
+        688u32 => {
+            let m_keyword = ctx.rhs_range(1)
+            let e = ctx.arg_expr(2)
+            let m = util.union_ranges(m_keyword, SynExpr.range(e))
+            pv_expr(SynExpr.Fixed { expr: e, range: m })
+        }
+        689u32 => {
+            report_error_r(mut env, ctx.lhs_range(), util.fscomp.pars_arrow_use_is_limited())
+            let m_arrow = ctx.rhs_range(1)
+            let f = ctx.arg_fn(2)
+            let expr = apply_expr_from_range(f, m_arrow)
+            let trivia = SynExprYieldOrReturnTrivia { yield_or_return_keyword: ctx.rhs_range(1) }
+            let m = util.union_ranges(m_arrow, SynExpr.range(expr))
+            pv_expr(SynExpr.YieldOrReturn {
+                flags: (true, true)
+                expr
+                range: m
+                trivia
+            })
+        }
+        690u32 => {
+            let e = ctx.arg_expr(1)
+            let ty = ctx.arg_type(3)
+            let m = util.union_ranges(SynExpr.range(e), SynType.range(ty))
+            pv_expr(SynExpr.TypeTest { expr: e, target_type: ty, range: m })
+        }
+        691u32 => {
+            let e = ctx.arg_expr(1)
+            let m_colon = ctx.rhs_range(2)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_colon) }
+            let m = util.union_ranges(SynExpr.range(e), m_colon)
+            pv_expr(SynExpr.TypeTest { expr: e, target_type: ty, range: m })
+        }
+        692u32 => {
+            let e = ctx.arg_expr(1)
+            let ty = ctx.arg_type(3)
+            let m = util.union_ranges(SynExpr.range(e), SynType.range(ty))
+            pv_expr(SynExpr.Upcast { expr: e, target_type: ty, range: m })
+        }
+        693u32 => {
+            let e = ctx.arg_expr(1)
+            let m_op = ctx.rhs_range(2)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_op) }
+            let m = util.union_ranges(SynExpr.range(e), m_op)
+            pv_expr(SynExpr.Upcast { expr: e, target_type: ty, range: m })
+        }
+        694u32 => {
+            let e = ctx.arg_expr(1)
+            let ty = ctx.arg_type(3)
+            let m = util.union_ranges(SynExpr.range(e), SynType.range(ty))
+            pv_expr(SynExpr.Downcast { expr: e, target_type: ty, range: m })
+        }
+        695u32 => {
+            let e = ctx.arg_expr(1)
+            let m_op = ctx.rhs_range(2)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_op) }
+            let m = util.union_ranges(SynExpr.range(e), m_op)
+            pv_expr(SynExpr.Downcast { expr: e, target_type: ty, range: m })
+        }
+        696u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_lit_binary(mut ctx, m_op, ":=")
+        }
+        697u32 => {
+            let l = ctx.arg_expr(1)
+            let r = ctx.arg_expr(3)
+            pv_expr(mk_syn_assign(l, r))
+        }
+        698u32 => {
+            let parts = ctx.arg_tuple(1)
+            let exprs = as_expr_list(pv_take_tuple(mut parts, 0u64))
+            let commas = as_range_list(pv_take_tuple(mut parts, 1u64))
+            let m = if exprs.len() > 0u64 {
+                util.union_ranges(SynExpr.range(exprs[0u64]), SynExpr.range(exprs[exprs.len() - 1u64]))
+            } else {
+                range0()
+            }
+            std.Vec.reverse(mut exprs)
+            std.Vec.reverse(mut commas)
+            pv_expr(SynExpr.Tuple {
+                is_struct: false
+                exprs
+                comma_ranges: commas
+                range: m
+            })
+        }
+        699u32 => {
+            let l = ctx.arg_expr(1)
+            let m_op = ctx.rhs_range(2)
+            let r = ctx.arg_expr(3)
+            let m = util.union_ranges(SynExpr.range(l), SynExpr.range(r))
+            pv_expr(SynExpr.JoinIn { lhs_expr: l, lhs_range: m_op, rhs_expr: r, range: m })
+        }
+        700u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "@in", "declExprInfixJoinIn", m_arb)
+        }
+        701u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "@in", "declExprInfixJoinIn2", m_arb)
+        }
+        702u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_lit_binary(mut ctx, m_op, "||")
+        }
+        703u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "||", "declExprInfixBarBar", m_arb)
+        }
+        704u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "||", "declExprInfixBarBar2", m_arb)
+        }
+        705u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_tok_binary(mut ctx, m_op)
+        }
+        706u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_tok_recover(mut env, mut ctx, m_op, "declExprInfixBarOp", m_arb)
+        }
+        707u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_tok_recover(mut env, mut ctx, m_op, "declExprInfixBarOp2", m_arb)
+        }
+        708u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_lit_binary(mut ctx, m_op, "&&")
+        }
+        709u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "&&", "declExprInfixAmpAmp", m_arb)
+        }
+        710u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "&&", "declExprInfixAmpAmp2", m_arb)
+        }
+        711u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_tok_binary(mut ctx, m_op)
+        }
+        712u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.start_range(ctx.rhs_range(3))
+            g11_infix_tok_recover(mut env, mut ctx, m_op, "declExprInfixAmpOp", m_arb)
+        }
+        713u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.start_range(g11_safe_rhs_range(ctx, 3u64))
+            g11_infix_tok_recover(mut env, mut ctx, m_op, "declExprInfixAmpOp2", m_arb)
+        }
+        714u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_lit_binary(mut ctx, m_op, "=")
+        }
+        715u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "=", "declExprInfixEquals", m_arb)
+        }
+        716u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "=", "declExprInfixEquals2", m_arb)
+        }
+        717u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_tok_binary(mut ctx, m_op)
+        }
+        718u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_tok_recover(mut env, mut ctx, m_op, "declExprInfix", m_arb)
+        }
+        719u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_tok_recover(mut env, mut ctx, m_op, "declExprInfix2", m_arb)
+        }
+        720u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_lit_binary(mut ctx, m_op, "$")
+        }
+        721u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "$", "declExprInfixDollar", m_arb)
+        }
+        722u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "$", "declExprInfixDollar2", m_arb)
+        }
+        723u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_lit_binary(mut ctx, m_op, "<")
+        }
+        724u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "<", "declExprInfixLess", m_arb)
+        }
+        725u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "<", "declExprInfixLess2", m_arb)
+        }
+        726u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_lit_binary(mut ctx, m_op, ">")
+        }
+        727u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, ">", "declExprInfixGreater", m_arb)
+        }
+        728u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, ">", "declExprInfixGreater2", m_arb)
+        }
+        729u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_tok_binary(mut ctx, m_op)
+        }
+        730u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_tok_recover(mut env, mut ctx, m_op, "declExprInfix", m_arb)
+        }
+        731u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_tok_binary(mut ctx, m_op)
+        }
+        732u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_tok_recover(mut env, mut ctx, m_op, "declExprInfixPercent", m_arb)
+        }
+        733u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_tok_recover(mut env, mut ctx, m_op, "declExprInfixPercent2", m_arb)
+        }
+        734u32 => {
+            let l = ctx.arg_expr(1)
+            let m_op = ctx.rhs_range(2)
+            let r = ctx.arg_expr(3)
+            let m = util.union_ranges(SynExpr.range(l), SynExpr.range(r))
+            let exprs = Vec.with_capacity<SynExpr>(2u64)
+            exprs.push(l)
+            exprs.push(r)
+            let commas = Vec.with_capacity<util.Range>(1u64)
+            commas.push(m_op)
+            let tup_expr = SynExpr.Tuple {
+                is_struct: false
+                exprs
+                comma_ranges: commas
+                range: m
+            }
+            let ident_expr = mk_syn_operator(m_op, "::")
+            pv_expr(SynExpr.App {
+                flag: .NonAtomic
+                is_infix: true
+                func_expr: ident_expr
+                arg_expr: tup_expr
+                range: m
+            })
+        }
+        735u32 => {
+            let l = ctx.arg_expr(1)
+            let m_op = ctx.rhs_range(2)
+            let m = util.union_ranges(SynExpr.range(l), m_op)
+            report_parse_error_at(mut env, m_op, util.fscomp.pars_unfinished_expression("::"))
+            let ident_expr = mk_syn_operator(m_op, "::")
+            let exprs = Vec.with_capacity<SynExpr>(2u64)
+            exprs.push(l)
+            exprs.push(arb_expr("declExprInfixColonColon", util.Range.end_range(m_op)))
+            let commas = Vec.with_capacity<util.Range>(1u64)
+            commas.push(m_op)
+            let tup_expr = SynExpr.Tuple {
+                is_struct: false
+                exprs
+                comma_ranges: commas
+                range: m
+            }
+            pv_expr(SynExpr.App {
+                flag: .NonAtomic
+                is_infix: true
+                func_expr: ident_expr
+                arg_expr: tup_expr
+                range: m
+            })
+        }
+        736u32 => {
+            let l = ctx.arg_expr(1)
+            let m_op = ctx.rhs_range(2)
+            let m = util.union_ranges(SynExpr.range(l), m_op)
+            report_parse_error_at(mut env, m_op, util.fscomp.pars_unfinished_expression("::"))
+            let ident_expr = mk_syn_operator(m_op, "::")
+            let exprs = Vec.with_capacity<SynExpr>(2u64)
+            exprs.push(l)
+            exprs.push(arb_expr("declExprInfixColonColon2", util.Range.end_range(m_op)))
+            let commas = Vec.with_capacity<util.Range>(1u64)
+            commas.push(m_op)
+            let tup_expr = SynExpr.Tuple {
+                is_struct: false
+                exprs
+                comma_ranges: commas
+                range: m
+            }
+            pv_expr(SynExpr.App {
+                flag: .NonAtomic
+                is_infix: true
+                func_expr: ident_expr
+                arg_expr: tup_expr
+                range: m
+            })
+        }
+        737u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_tok_binary(mut ctx, m_op)
+        }
+        738u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_tok_recover(mut env, mut ctx, m_op, "declExprInfixPlusMinus", m_arb)
+        }
+        739u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_tok_recover(mut env, mut ctx, m_op, "declExprInfixPlusMinus2", m_arb)
+        }
+        740u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_lit_binary(mut ctx, m_op, "-")
+        }
+        741u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "-", "declExprInfixMinus", m_arb)
+        }
+        742u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "-", "declExprInfixMinus2", m_arb)
+        }
+        743u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_lit_binary(mut ctx, m_op, "*")
+        }
+        744u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "*", "declExprInfixStar", m_arb)
+        }
+        745u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_lit_recover(mut env, mut ctx, m_op, "*", "declExprInfixStar2", m_arb)
+        }
+        746u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_tok_binary(mut ctx, m_op)
+        }
+        747u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_tok_recover(mut env, mut ctx, m_op, "declExprInfixStarDivMod", m_arb)
+        }
+        748u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_tok_recover(mut env, mut ctx, m_op, "declExprInfixStarDivMod2", m_arb)
+        }
+        749u32 => {
+            let m_op = ctx.rhs_range(2)
+            g11_infix_tok_binary(mut ctx, m_op)
+        }
+        750u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_tok_recover(mut env, mut ctx, m_op, "declExprInfixStarStar", m_arb)
+        }
+        751u32 => {
+            let m_op = ctx.rhs_range(2)
+            let m_arb = util.Range.end_range(m_op)
+            g11_infix_tok_recover(mut env, mut ctx, m_op, "declExprInfixStarStar2", m_arb)
+        }
+        752u32 => {
+            let m_whole = ctx.rhs2_range(1, 3)
+            let m_operator = ctx.rhs_range(2)
+            let range1 = ctx.rhs_range(1)
+            let range2 = ctx.rhs_range(3)
+            let l = ctx.arg_expr(1)
+            let r = ctx.arg_expr(3)
+            pv_expr(SynExpr.IndexRange {
+                expr1: .Some(l)
+                opm: m_operator
+                expr2: .Some(r)
+                range1
+                range2
+                range: m_whole
+            })
+        }
+        _ => { assert false }
+    }
+}

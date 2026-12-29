@@ -1,0 +1,223 @@
+/// Tests for constant-term checking and rational/measure constants.
+namespace check.m5
+
+fn tct_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn tct_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn tct_core_ty(w: typed.tt.ImportWorld, name: str) -> typed.tt.TType {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    typed.tt.TType.App {
+        tcref: typed.tt.EntityRef.NonLocal { nlr: typed.tt.NonLocalName { assembly: "FSharp.Core".clone(), path } }
+        tinst: Vec.new<typed.tt.TType>()
+        nullness: typed.tt.known_without_null(w)
+    }
+}
+
+fn tct_tref_name(ty: typed.tt.TType) -> str {
+    match ty {
+        .App { tcref, .. } => match tcref {
+            .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone(),
+            .Local { .. } => "local".clone()
+        }
+        _ => "".clone()
+    }
+}
+
+test "constant terms map to typed constants and literal types" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let cases = Vec.new<(syntax.SynConst, str)>()
+    cases.push((syntax.SynConst.Unit, "unit".clone()))
+    cases.push((syntax.SynConst.Bool(true), "bool".clone()))
+    cases.push((syntax.SynConst.SByte(-5i8), "sbyte".clone()))
+    cases.push((syntax.SynConst.Byte(7u8), "byte".clone()))
+    cases.push((syntax.SynConst.Int16(-12i16), "int16".clone()))
+    cases.push((syntax.SynConst.UInt16(13u16), "uint16".clone()))
+    cases.push((syntax.SynConst.Int32(42i32), "int".clone()))
+    cases.push((syntax.SynConst.UInt32(43u32), "uint32".clone()))
+    cases.push((syntax.SynConst.Int64(-44i64), "int64".clone()))
+    cases.push((syntax.SynConst.UInt64(45u64), "uint64".clone()))
+    cases.push((syntax.SynConst.IntPtr(46i64), "nativeint".clone()))
+    cases.push((syntax.SynConst.UIntPtr(47u64), "unativeint".clone()))
+    cases.push((syntax.SynConst.Single(1.5f32), "float32".clone()))
+    cases.push((syntax.SynConst.Double(2.5f64), "float".clone()))
+    cases.push((syntax.SynConst.Char(65u16), "char".clone()))
+    cases.push((syntax.SynConst.String { text: "hi".clone(), syn_string_kind: .Regular, range: util.Range.zero() }, "string".clone()))
+    cases.push((syntax.SynConst.SourceIdentifier { constant: "x".clone(), value: "line.fs".clone(), range: util.Range.zero() }, "string".clone()))
+    let i = 0u64
+    while i < cases.len() {
+        let syn = cases[i].0.clone()
+        let expected = cases[i].1.clone()
+        match tc_const(w, syn.clone()) {
+            .Some((_, ty)) => assert tct_tref_name(ty) == expected,
+            .None => assert false
+        }
+        match tc_const_expr(w, syn) {
+            .Some(.Const { value, ty }) => {
+                assert tct_tref_name(ty) == expected
+                match value {
+                    .Unit | .Bool { .. } | .SByte { .. } | .Byte { .. } | .Int16 { .. } | .UInt16 { .. } |
+                    .Int32 { .. } | .UInt32 { .. } | .Int64 { .. } | .UInt64 { .. } | .IntPtr { .. } |
+                    .UIntPtr { .. } | .Single { .. } | .Double { .. } | .Char { .. } | .String { .. } => ()
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+        i += 1u64
+    }
+
+    // Exact constant payload checks for representative types.
+    match tc_const(w, syntax.SynConst.Int32(123i32)) {
+        .Some((.Int32 { value }, ty)) => {
+            assert value == 123i32
+            assert tct_tref_name(ty) == "int"
+        }
+        _ => assert false
+    }
+    match tc_const(w, syntax.SynConst.String { text: "abc".clone(), syn_string_kind: .Regular, range: util.Range.zero() }) {
+        .Some((.String { value }, _)) => assert value == "abc"
+        _ => assert false
+    }
+    match tc_const(w, syntax.SynConst.SourceIdentifier { constant: "x".clone(), value: "resolved".clone(), range: util.Range.zero() }) {
+        .Some((.String { value }, _)) => assert value == "resolved"
+        _ => assert false
+    }
+    // Decimal bits preserve the four words.
+    let dec = util.Decimal.from_parts(10u32, 20u32, 30u32, true, 2u8)?
+    match tc_const(w, syntax.SynConst.Decimal(dec)) {
+        .Some((.Decimal { bits }, ty)) => {
+            assert tct_tref_name(ty) == "decimal"
+            assert bits.len() == 4u64
+            assert bits[0u64] == 10i32 && bits[1u64] == 20i32 && bits[2u64] == 30i32
+        }
+        _ => assert false
+    }
+
+    // Expected-type check ignores nullness but detects mismatches.
+    let int_ty = tct_core_ty(w, "int".clone())
+    match tc_const_with_expected(w, int_ty.clone(), syntax.SynConst.Int32(1i32)) {
+        .Some((_, ok)) => assert ok
+        .None => assert false
+    }
+    match tc_const_with_expected(w, int_ty.clone(), syntax.SynConst.Bool(true)) {
+        .Some((_, ok)) => assert !ok
+        .None => assert false
+    }
+    let int_null = typed.tt.add_nullness_to_ty(w, int_ty, .WithNull)
+    match tc_const_with_expected(w, int_null, syntax.SynConst.Int32(1i32)) {
+        .Some((_, ok)) => assert ok
+        .None => assert false
+    }
+
+    // Unsupported constants return None.
+    assert tc_const(w, syntax.SynConst.UserNum { value: "1".clone(), suffix: "N".clone() }).is_none()
+    assert tc_const(w, syntax.SynConst.UInt16s(Vec.new<u16>())).is_none()
+    assert tc_const(w, syntax.SynConst.Bytes { bytes: Vec.new<u8>(), syn_byte_string_kind: .Regular, range: util.Range.zero() }).is_none()
+}
+
+test "rational and measure constants and IL field initializers" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let rr = util.Range.zero()
+    let r_int = tc_syn_rational_const(syntax.SynRationalConst.Integer { value: 3i32, range: rr })
+    assert r_int.numerator == 3i64 && r_int.denominator == 1i64
+    let r_rat = tc_syn_rational_const(syntax.SynRationalConst.Rational {
+        numerator: 2i32
+        numerator_range: rr
+        div_range: rr
+        denominator: 4i32
+        denominator_range: rr
+        range: rr
+    })
+    assert r_rat.numerator == 1i64 && r_rat.denominator == 2i64
+    let r_neg = tc_syn_rational_const(syntax.SynRationalConst.Negate {
+        rational_const: syntax.SynRationalConst.Paren { rational_const: syntax.SynRationalConst.Rational {
+            numerator: 1i32
+            numerator_range: rr
+            div_range: rr
+            denominator: 3i32
+            denominator_range: rr
+            range: rr
+        }, range: rr }, range: rr
+    })
+    assert r_neg.numerator == -1i64 && r_neg.denominator == 3i64
+
+    let m_one = tc_syn_measure_ones(w, syntax.SynMeasure.One { range: rr })
+    match m_one {
+        .Some(.One) => ()
+        _ => assert false
+    }
+    let m_prod = tc_syn_measure_ones(w, syntax.SynMeasure.Product {
+        measure1: syntax.SynMeasure.One { range: rr }
+        m_asterisk: rr
+        measure2: syntax.SynMeasure.Paren { measure: syntax.SynMeasure.One { range: rr }, range: rr }
+        range: rr
+    })
+    match m_prod {
+        .Some(.Prod { left, right }) => match (left.get().clone(), right.get().clone()) {
+            (.One, .One) => ()
+            _ => assert false
+        }
+        _ => assert false
+    }
+    let m_pow = tc_syn_measure_ones(w, syntax.SynMeasure.Power {
+        measure: syntax.SynMeasure.One { range: rr }
+        caret_range: rr
+        power: syntax.SynRationalConst.Integer { value: 2i32, range: rr }
+        range: rr
+    })
+    match m_pow {
+        .Some(.RationalPower { power, .. }) => assert power.numerator == 2i64 && power.denominator == 1i64,
+        _ => assert false
+    }
+    let m_div = tc_syn_measure_ones(w, syntax.SynMeasure.Divide {
+        measure1: Option.None
+        m_slash: rr
+        measure2: syntax.SynMeasure.One { range: rr }
+        range: rr
+    })
+    match m_div {
+        .Some(.Prod { right, .. }) => match right.get().clone() {
+            .Inv { arg } => match arg.get().clone() {
+                .One => ()
+                _ => assert false
+            }
+            _ => assert false
+        }
+        _ => assert false
+    }
+    assert tc_syn_measure_ones(w, syntax.SynMeasure.Anon { range: rr }).is_none()
+
+    match tc_field_init(w, .Int32 { value: 7i32 }) {
+        .Some((.Int32 { value }, ty)) => {
+            assert value == 7i32
+            assert tct_tref_name(ty) == "int"
+        }
+        _ => assert false
+    }
+    match tc_field_init(w, .String { value: "s".clone() }) {
+        .Some((.String { value }, _)) => assert value == "s"
+        _ => assert false
+    }
+    match tc_field_init(w, .Single { bits: 0x3F800000u32 }) {
+        .Some((.Single { bits }, ty)) => {
+            assert bits == 0x3F800000u32
+            assert tct_tref_name(ty) == "float32"
+        }
+        _ => assert false
+    }
+    assert tc_field_init(w, .Null).is_none()
+}

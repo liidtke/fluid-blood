@@ -1,0 +1,872 @@
+/// Tests for printf format-string parsing (`CheckFormatStrings` port).
+namespace check.m5
+
+fn fst_core_ty(w: typed.tt.ImportWorld, name: str) -> typed.tt.TType {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    typed.tt.TType.App {
+        tcref: typed.tt.EntityRef.NonLocal { nlr: typed.tt.NonLocalName { assembly: "FSharp.Core".clone(), path } }
+        tinst: Vec.new<typed.tt.TType>()
+        nullness: typed.tt.known_without_null(w)
+    }
+}
+
+fn fst_type_name(ty: typed.tt.TType) -> str {
+    match ty {
+        .App { tcref, .. } => match tcref {
+            .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone()
+            .Local { .. } => "local".clone()
+        }
+        .Var { .. } => "var".clone()
+        .Fun { .. } => "fun".clone()
+        .Tuple { .. } => "tuple".clone()
+        .Forall { .. } => "forall".clone()
+        .Anon { .. } => "anon".clone()
+        .Ucase { .. } => "ucase".clone()
+        .Measure { .. } => "measure".clone()
+    }
+}
+
+fn fst_printer_arg(w: typed.tt.ImportWorld) -> typed.tt.TType {
+    fst_core_ty(w, "string".clone())
+}
+
+fn fst_printer_residue(w: typed.tt.ImportWorld) -> typed.tt.TType {
+    fst_core_ty(w, "unit".clone())
+}
+
+fn fst_printer_result(w: typed.tt.ImportWorld) -> typed.tt.TType {
+    fst_core_ty(w, "string".clone())
+}
+
+fn fst_parse(mut w: typed.tt.ImportWorld, fmt: str) -> Result<ParsedFormatString, str> {
+    let arg = fst_printer_arg(w)
+    let residue = fst_printer_residue(w)
+    let result = fst_printer_result(w)
+    parse_format_string(
+        mut w,
+        util.Range.zero(),
+        Vec.new<util.Range>(),
+        false,
+        false,
+        Option.None,
+        fmt,
+        arg,
+        residue,
+        result,
+        false,
+    )
+}
+
+fn fst_parse_interp(
+    mut w: typed.tt.ImportWorld,
+    fmt: str,
+    is_formattable: bool,
+) -> Result<ParsedFormatString, str> {
+    let arg = fst_printer_arg(w)
+    let residue = fst_printer_residue(w)
+    let result = fst_printer_result(w)
+    parse_format_string(
+        mut w,
+        util.Range.zero(),
+        Vec.new<util.Range>(),
+        true,
+        is_formattable,
+        Option.None,
+        fmt,
+        arg,
+        residue,
+        result,
+        false,
+    )
+}
+
+fn fst_ok(res: Result<ParsedFormatString, str>) -> ParsedFormatString {
+    match res {
+        .Ok(p) => p.clone()
+        .Err(_) => {
+            assert false
+            ParsedFormatString {
+                arg_tys: Vec.new<(Option<u64>, typed.tt.TType)>()
+                printer_ty: typed.tt.TType.Tuple { is_struct: false, tys: Vec.new<typed.tt.TType>() }
+                printer_tuple_ty: typed.tt.TType.Tuple { is_struct: false, tys: Vec.new<typed.tt.TType>() }
+                percent_a_tys: Vec.new<typed.tt.TType>()
+                specifier_locations: Vec.new<(util.Range, u64)>()
+                dotnet_format_string: "".clone()
+            }
+        }
+    }
+}
+
+fn fst_err(res: Result<ParsedFormatString, str>) -> str {
+    match res {
+        .Ok(_) => {
+            assert false
+            "".clone()
+        }
+        .Err(e) => e.clone()
+    }
+}
+
+fn fst_err_is(res: Result<ParsedFormatString, str>, expected: str) {
+    let e = fst_err(res.clone())
+    assert e == expected
+}
+
+fn fst_err_contains(res: Result<ParsedFormatString, str>, needle: str) {
+    let e = fst_err(res.clone())
+    assert e.contains(needle)
+}
+
+fn fst_tp_of(ty: typed.tt.TType) -> u32 {
+    match ty {
+        .Var { typar, .. } => typar
+        _ => 0xFFFF_FFFFu32
+    }
+}
+
+fn fst_is_var(ty: typed.tt.TType) -> bool {
+    match ty {
+        .Var { .. } => true
+        _ => false
+    }
+}
+
+fn fst_choice_names(w: typed.tt.ImportWorld, tp_id: u32) -> Vec<str> {
+    let out = Vec.new<str>()
+    let d = w.model.typar(tp_id)
+    for c in d.constraints.clone() {
+        match c {
+            .SimpleChoice { tys } => {
+                for t in tys {
+                    out.push(fst_type_name(t.clone()))
+                }
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+fn fst_default_name(w: typed.tt.ImportWorld, tp_id: u32) -> str {
+    let d = w.model.typar(tp_id)
+    for c in d.constraints.clone() {
+        match c {
+            .DefaultsTo { priority, ty } => {
+                assert priority == 0i64
+                return fst_type_name(ty)
+            }
+            _ => ()
+        }
+    }
+    "".clone()
+}
+
+fn fst_is_int_choice(w: typed.tt.ImportWorld, tp_id: u32) -> bool {
+    let names = fst_choice_names(w, tp_id)
+    let expected = Vec.new<str>()
+    expected.push("byte".clone())
+    expected.push("int16".clone())
+    expected.push("int".clone())
+    expected.push("int64".clone())
+    expected.push("sbyte".clone())
+    expected.push("uint16".clone())
+    expected.push("uint32".clone())
+    expected.push("uint64".clone())
+    expected.push("nativeint".clone())
+    expected.push("unativeint".clone())
+    if names.len() != expected.len() { return false }
+    let i = 0u64
+    while i < names.len() {
+        if names[i] != expected[i] { return false }
+        i += 1u64
+    }
+    return fst_default_name(w, tp_id) == "int"
+}
+
+fn fst_is_float_choice(w: typed.tt.ImportWorld, tp_id: u32) -> bool {
+    let names = fst_choice_names(w, tp_id)
+    if names.len() != 3u64 { return false }
+    if names[0u64] != "float" || names[1u64] != "float32" || names[2u64] != "decimal" { return false }
+    fst_default_name(w, tp_id) == "float"
+}
+
+fn fst_is_decimal_choice(w: typed.tt.ImportWorld, tp_id: u32) -> bool {
+    let names = fst_choice_names(w, tp_id)
+    if names.len() != 1u64 || names[0u64] != "decimal" { return false }
+    fst_default_name(w, tp_id) == "decimal"
+}
+
+test "format strings escape dotnet braces" {
+    assert escape_dotnet_format_string("") == ""
+    assert escape_dotnet_format_string("abc") == "abc"
+    assert escape_dotnet_format_string("{x}") == "{{x}}"
+    assert escape_dotnet_format_string("a{b}c{d}") == "a{{b}}c{{d}}"
+    assert escape_dotnet_format_string("{{}}") == "{{{{}}}}"
+    assert escape_dotnet_format_string("é{x}") == "é{{x}}"
+
+    // Escaping is applied when no format-check context is available.
+    let w = typed.tt.ImportWorld.new_empty()
+    let p = fst_ok(fst_parse(mut w, "{a}%%{b}".clone()))
+    assert p.arg_tys.len() == 0u64
+    assert p.dotnet_format_string == "{{a}}%{{b}}"
+}
+
+test "format strings empty and literal-only input" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let p = fst_ok(fst_parse(mut w, "".clone()))
+    assert p.arg_tys.len() == 0u64
+    assert p.dotnet_format_string == ""
+    assert p.percent_a_tys.len() == 0u64
+    assert p.specifier_locations.len() == 0u64
+    // foldBack over zero args leaves the printer result type unchanged.
+    let result = fst_printer_result(w)
+    assert typed.tt.type_equiv(w, p.printer_ty.clone(), result.clone())
+    // mkRefTupledTy for zero args is unit.
+    assert fst_type_name(p.printer_tuple_ty.clone()) == "unit"
+
+    let literal = fst_ok(fst_parse(mut w, "hello".clone()))
+    assert literal.arg_tys.len() == 0u64
+    assert literal.dotnet_format_string == "hello"
+    assert typed.tt.type_equiv(w, literal.printer_ty.clone(), result.clone())
+
+    let single = fst_ok(fst_parse(mut w, "%d".clone()))
+    assert single.arg_tys.len() == 1u64
+    assert typed.tt.type_equiv(w, single.printer_tuple_ty.clone(), single.arg_tys[0u64].1.clone())
+}
+
+test "format strings basic specifier type mappings" {
+    let w = typed.tt.ImportWorld.new_empty()
+
+    // Integer specifiers all create flexible integer format typars.
+    let int_specs = Vec.new<str>()
+    int_specs.push("d".clone())
+    int_specs.push("i".clone())
+    int_specs.push("u".clone())
+    int_specs.push("B".clone())
+    int_specs.push("o".clone())
+    int_specs.push("x".clone())
+    int_specs.push("X".clone())
+    for spec in int_specs {
+        let fmt = "%"
+        fmt.push(spec.clone())
+        let p = fst_ok(fst_parse(mut w, fmt))
+        assert p.arg_tys.len() == 1u64
+        assert p.arg_tys[0u64].0.is_none()
+        let tp = fst_tp_of(p.arg_tys[0u64].1.clone())
+        assert tp != 0xFFFF_FFFFu32
+        assert w.model.typar(tp).flags == 100u32
+        assert w.model.typar(tp).constraints.len() == 2u64
+        assert fst_is_int_choice(w, tp)
+    }
+
+    // Float specifiers.
+    let float_specs = Vec.new<str>()
+    float_specs.push("f".clone())
+    float_specs.push("F".clone())
+    float_specs.push("e".clone())
+    float_specs.push("E".clone())
+    float_specs.push("g".clone())
+    float_specs.push("G".clone())
+    for spec in float_specs {
+        let fmt = "%"
+        fmt.push(spec.clone())
+        let p = fst_ok(fst_parse(mut w, fmt))
+        assert p.arg_tys.len() == 1u64
+        let tp = fst_tp_of(p.arg_tys[0u64].1.clone())
+        assert w.model.typar(tp).flags == 100u32
+        assert fst_is_float_choice(w, tp)
+    }
+
+    // Decimal specifier.
+    let pm = fst_ok(fst_parse(mut w, "%M".clone()))
+    assert pm.arg_tys.len() == 1u64
+    let tpm = fst_tp_of(pm.arg_tys[0u64].1.clone())
+    assert w.model.typar(tpm).flags == 100u32
+    assert fst_is_decimal_choice(w, tpm)
+
+    // Simple concrete mappings.
+    let pb = fst_ok(fst_parse(mut w, "%b".clone()))
+    assert fst_type_name(pb.arg_tys[0u64].1.clone()) == "bool"
+    let pc = fst_ok(fst_parse(mut w, "%c".clone()))
+    assert fst_type_name(pc.arg_tys[0u64].1.clone()) == "char"
+    let ps = fst_ok(fst_parse(mut w, "%s".clone()))
+    match ps.arg_tys[0u64].1.clone() {
+        .App { tcref: _, nullness, .. } => assert nullness is .Ambivalent,
+        _ => assert false
+    }
+    // stringFormatTy is ambivalent only with nullness checking enabled.
+    let normal_str = string_format_ty(w)
+    match normal_str {
+        .App { nullness, .. } => assert nullness is .Ambivalent,
+        _ => assert false
+    }
+    let w2 = typed.tt.ImportWorld.new_empty()
+    w2.check_nullness = false
+    match string_format_ty(w2) {
+        .App { nullness, .. } => assert nullness is .WithoutNull,
+        _ => assert false
+    }
+
+    // %O and %A allocate fresh unconstrained inference typars.
+    let po = fst_ok(fst_parse(mut w, "%O".clone()))
+    assert po.arg_tys.len() == 1u64
+    assert fst_is_var(po.arg_tys[0u64].1.clone())
+    let tpo = fst_tp_of(po.arg_tys[0u64].1.clone())
+    assert w.model.typar(tpo).constraints.len() == 0u64
+    assert w.model.typar(tpo).flags == 100u32
+
+    let pa = fst_ok(fst_parse(mut w, "%A".clone()))
+    assert pa.arg_tys.len() == 1u64
+    assert pa.percent_a_tys.len() == 1u64
+    assert fst_tp_of(pa.arg_tys[0u64].1.clone()) == fst_tp_of(pa.percent_a_tys[0u64].clone())
+    assert w.model.typar(fst_tp_of(pa.percent_a_tys[0u64].clone())).constraints.len() == 0u64
+
+    // Multiple %A create distinct tracked inference types.
+    let paa = fst_ok(fst_parse(mut w, "%A %A".clone()))
+    assert paa.arg_tys.len() == 2u64
+    assert paa.percent_a_tys.len() == 2u64
+    assert fst_tp_of(paa.percent_a_tys[0u64].clone()) != fst_tp_of(paa.percent_a_tys[1u64].clone())
+}
+
+test "format strings function specifiers a t and interpolated P" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let arg = fst_printer_arg(w)
+    let residue = fst_printer_residue(w)
+    let result = fst_printer_result(w)
+
+    // %t : printerArgTy -> printerResidueTy
+    let pt = fst_ok(parse_format_string(
+        mut w,
+        util.Range.zero(),
+        Vec.new<util.Range>(),
+        false,
+        false,
+        Option.None,
+        "%t".clone(),
+        arg.clone(),
+        residue.clone(),
+        result.clone(),
+        false,
+    ))
+    assert pt.arg_tys.len() == 1u64
+    match pt.arg_tys[0u64].1.clone() {
+        .Fun { domain, range, .. } => {
+            assert typed.tt.type_equiv(w, domain.get().clone(), arg.clone())
+            assert typed.tt.type_equiv(w, range.get().clone(), residue.clone())
+        }
+        _ => assert false
+    }
+
+    // %a : (printerArgTy -> aTy -> printerResidueTy), aTy
+    let pa = fst_ok(parse_format_string(
+        mut w,
+        util.Range.zero(),
+        Vec.new<util.Range>(),
+        false,
+        false,
+        Option.None,
+        "%a".clone(),
+        arg.clone(),
+        residue.clone(),
+        result.clone(),
+        false,
+    ))
+    assert pa.arg_tys.len() == 2u64
+    let a_ty = pa.arg_tys[1u64].1.clone()
+    match pa.arg_tys[0u64].1.clone() {
+        .Fun { domain, range, .. } => {
+            assert typed.tt.type_equiv(w, domain.get().clone(), arg.clone())
+            match range.get().clone() {
+                .Fun { domain: a_dom, range: a_res, .. } => {
+                    assert typed.tt.type_equiv(w, a_dom.get().clone(), a_ty.clone())
+                    assert typed.tt.type_equiv(w, a_res.get().clone(), residue.clone())
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+
+    // Width star adds a leading int argument before the conversion arguments.
+    let pstar = fst_ok(fst_parse(mut w, "%*t".clone()))
+    assert pstar.arg_tys.len() == 2u64
+    assert fst_type_name(pstar.arg_tys[0u64].1.clone()) == "int"
+    match pstar.arg_tys[1u64].1.clone() {
+        .Fun { .. } => ()
+        _ => assert false
+    }
+
+    // FormatItem enum shape is retained for API parity (the reference parser itself
+    // does not emit FormatItem values; %P produces a fresh inference type, not FuncAndVal).
+    let simple_item = FormatItem.Simple(fst_core_ty(w, "int".clone()))
+    match simple_item {
+        .Simple(ty) => assert fst_type_name(ty) == "int",
+        _ => assert false
+    }
+    let func_item = FormatItem.FuncAndVal
+    match func_item {
+        .FuncAndVal => ()
+        _ => assert false
+    }
+
+    // %P is only valid in interpolated strings and is a fresh inference type.
+    let pnn = fst_ok(parse_format_string(
+        mut w,
+        util.Range.zero(),
+        Vec.new<util.Range>(),
+        true,
+        false,
+        Option.None,
+        "%P()".clone(),
+        arg.clone(),
+        residue.clone(),
+        result.clone(),
+        false,
+    ))
+    assert pnn.arg_tys.len() == 1u64
+    assert fst_is_var(pnn.arg_tys[0u64].1.clone())
+    assert w.model.typar(fst_tp_of(pnn.arg_tys[0u64].1.clone())).constraints.len() == 0u64
+    assert pnn.dotnet_format_string == "{0}"
+    assert pnn.specifier_locations.len() == 0u64
+
+    // Width and .NET number format are translated to a FormattableString placeholder.
+    let pfmt = fst_ok(parse_format_string(
+        mut w,
+        util.Range.zero(),
+        Vec.new<util.Range>(),
+        true,
+        false,
+        Option.None,
+        "%5P(N5)".clone(),
+        arg.clone(),
+        residue.clone(),
+        result.clone(),
+        false,
+    ))
+    assert pfmt.dotnet_format_string == "{0,5:N5}"
+    let pfmt2 = fst_ok(parse_format_string(
+        mut w,
+        util.Range.zero(),
+        Vec.new<util.Range>(),
+        true,
+        false,
+        Option.None,
+        "%-5P()".clone(),
+        arg.clone(),
+        residue.clone(),
+        result.clone(),
+        false,
+    ))
+    assert pfmt2.dotnet_format_string == "{0,-5}"
+    // Sequential holes increment the .NET placeholder index.
+    let pseq = fst_ok(parse_format_string(
+        mut w,
+        util.Range.zero(),
+        Vec.new<util.Range>(),
+        true,
+        false,
+        Option.None,
+        "%P() %P()".clone(),
+        arg.clone(),
+        residue.clone(),
+        result.clone(),
+        false,
+    ))
+    assert pseq.arg_tys.len() == 2u64
+    assert pseq.dotnet_format_string == "{0} {1}"
+}
+
+test "format strings width precision flags and modifiers" {
+    let w = typed.tt.ImportWorld.new_empty()
+
+    // Flags applied to integer formatting.
+    let p1 = fst_ok(fst_parse(mut w, "%+05d".clone()))
+    assert p1.arg_tys.len() == 1u64
+    assert fst_is_int_choice(w, fst_tp_of(p1.arg_tys[0u64].1.clone()))
+    let p2 = fst_ok(fst_parse(mut w, "%-10s".clone()))
+    assert p2.arg_tys.len() == 1u64
+    assert fst_type_name(p2.arg_tys[0u64].1.clone()) == "string"
+    let p3 = fst_ok(fst_parse(mut w, "%.3f".clone()))
+    assert p3.arg_tys.len() == 1u64
+    assert fst_is_float_choice(w, fst_tp_of(p3.arg_tys[0u64].1.clone()))
+    let p4 = fst_ok(fst_parse(mut w, "%10.2f".clone()))
+    assert p4.arg_tys.len() == 1u64
+    assert fst_is_float_choice(w, fst_tp_of(p4.arg_tys[0u64].1.clone()))
+    // Leading space is a prefix flag (not padding) and is rejected for %s.
+    let perr_space = fst_err(fst_parse(mut w, "% -10s".clone()))
+    assert perr_space == util.fscomp.for_does_not_support_prefix_flag("s".clone(), " ".clone())
+
+    // Star width/precision consume leading int arguments.
+    let ps1 = fst_ok(fst_parse(mut w, "%*d".clone()))
+    assert ps1.arg_tys.len() == 2u64
+    assert fst_type_name(ps1.arg_tys[0u64].1.clone()) == "int"
+    assert fst_is_int_choice(w, fst_tp_of(ps1.arg_tys[1u64].1.clone()))
+
+    let ps2 = fst_ok(fst_parse(mut w, "%.*e".clone()))
+    assert ps2.arg_tys.len() == 2u64
+    assert fst_type_name(ps2.arg_tys[0u64].1.clone()) == "int"
+    assert fst_is_float_choice(w, fst_tp_of(ps2.arg_tys[1u64].1.clone()))
+
+    let ps3 = fst_ok(fst_parse(mut w, "%*.*f".clone()))
+    assert ps3.arg_tys.len() == 3u64
+    assert fst_type_name(ps3.arg_tys[0u64].1.clone()) == "int"
+    assert fst_type_name(ps3.arg_tys[1u64].1.clone()) == "int"
+    assert fst_is_float_choice(w, fst_tp_of(ps3.arg_tys[2u64].1.clone()))
+
+    // Literal %% and flags+% accepted (reference emits warning 3376 for the latter).
+    let pct = fst_ok(fst_parse(mut w, "a%%b".clone()))
+    assert pct.arg_tys.len() == 0u64
+    assert pct.dotnet_format_string == "a%b"
+    let pct2 = fst_ok(fst_parse(mut w, "%-4.2%".clone()))
+    assert pct2.arg_tys.len() == 0u64
+    assert pct2.dotnet_format_string == "%"
+
+    // FormatInfoRegister flags and reset.
+    let info = FormatInfoRegister.new()
+    assert !info.left_justify && !info.add_zeros && !info.precision && info.num_prefix_if_pos.is_none()
+    match parse_format_flags(mut info, "+05d".clone(), 0u64) {
+        .Ok(pos) => assert pos == 2u64,
+        .Err(_) => assert false
+    }
+    assert info.num_prefix_if_pos == Option.Some(43u8)
+    assert info.add_zeros
+    assert !info.left_justify && !info.precision
+    info.reset()
+    assert !info.left_justify && !info.add_zeros && !info.precision && info.num_prefix_if_pos.is_none()
+    match parse_format_flags(mut info, "-10s".clone(), 0u64) {
+        .Ok(pos) => assert pos == 1u64,
+        .Err(_) => assert false
+    }
+    assert info.left_justify
+}
+
+test "format strings reject duplicate flags and bad format specifiers" {
+    let w = typed.tt.ImportWorld.new_empty()
+
+    fst_err_is(fst_parse(mut w, "%--d".clone()), util.fscomp.for_flag_set_twice("-".clone()))
+    fst_err_is(fst_parse(mut w, "%++d".clone()), util.fscomp.for_prefix_flag_space_plus_set_twice())
+    fst_err_is(fst_parse(mut w, "%+ d".clone()), util.fscomp.for_prefix_flag_space_plus_set_twice())
+    fst_err_is(fst_parse(mut w, "%00d".clone()), util.fscomp.for_flag_set_twice("0".clone()))
+    fst_err_is(fst_parse(mut w, "%#d".clone()), util.fscomp.for_hash_specifier_is_invalid())
+    fst_err_is(fst_parse(mut w, "%".clone()), util.fscomp.for_missing_format_specifier())
+    fst_err_is(fst_parse(mut w, "abc%".clone()), util.fscomp.for_missing_format_specifier())
+    fst_err_is(fst_parse(mut w, "%+".clone()), util.fscomp.for_missing_format_specifier())
+    fst_err_is(fst_parse(mut w, "%y".clone()), util.fscomp.for_bad_format_specifier_general("y".clone()))
+    fst_err_is(fst_parse(mut w, "%/".clone()), util.fscomp.for_bad_format_specifier_general("/".clone()))
+
+    // Float precision is allowed, integer/other precision is rejected.
+    fst_err_is(fst_parse(mut w, "%.3d".clone()), util.fscomp.for_format_doesnt_support_precision("d".clone()))
+    fst_err_is(fst_parse(mut w, "%.3x".clone()), util.fscomp.for_format_doesnt_support_precision("x".clone()))
+    fst_err_is(fst_parse(mut w, "%.3b".clone()), util.fscomp.for_format_doesnt_support_precision("b".clone()))
+    fst_err_is(fst_parse(mut w, "%.3s".clone()), util.fscomp.for_format_doesnt_support_precision("s".clone()))
+    fst_err_is(fst_parse(mut w, "%.3c".clone()), util.fscomp.for_format_doesnt_support_precision("c".clone()))
+    fst_err_is(fst_parse(mut w, "%.3O".clone()), util.fscomp.for_format_doesnt_support_precision("O".clone()))
+    fst_err_is(fst_parse(mut w, "%.3t".clone()), util.fscomp.for_format_doesnt_support_precision("t".clone()))
+    fst_err_is(fst_parse(mut w, "%.3a".clone()), util.fscomp.for_format_doesnt_support_precision("a".clone()))
+
+    // Zero/prefix flags rejected where unsupported.
+    fst_err_is(fst_parse(mut w, "%05s".clone()), util.fscomp.for_does_not_support_zero_flag("s".clone()))
+    fst_err_is(fst_parse(mut w, "%05c".clone()), util.fscomp.for_does_not_support_zero_flag("c".clone()))
+    fst_err_is(fst_parse(mut w, "%05b".clone()), util.fscomp.for_does_not_support_zero_flag("b".clone()))
+    fst_err_is(fst_parse(mut w, "%+s".clone()), util.fscomp.for_does_not_support_prefix_flag("s".clone(), "+".clone()))
+    fst_err_is(fst_parse(mut w, "%+t".clone()), util.fscomp.for_does_not_support_prefix_flag("t".clone(), "+".clone()))
+    fst_err_is(fst_parse(mut w, "% A".clone()), util.fscomp.for_does_not_support_prefix_flag("A".clone(), " ".clone()))
+    // %+A is permitted (binding flags public|nonpublic).
+    let pplusA = fst_ok(fst_parse(mut w, "%+A".clone()))
+    assert pplusA.percent_a_tys.len() == 1u64
+
+    // Obsolete l/L and h/H modifiers.
+    fst_err_is(fst_parse(mut w, "%l".clone()), util.fscomp.for_bad_format_specifier())
+    fst_err_is(fst_parse(mut w, "%ld".clone()), util.fscomp.for_l_is_unnecessary())
+    fst_err_is(fst_parse(mut w, "%Lx".clone()), util.fscomp.for_l_is_unnecessary())
+    fst_err_is(fst_parse(mut w, "%h".clone()), util.fscomp.for_h_is_unnecessary())
+    fst_err_is(fst_parse(mut w, "%Hd".clone()), util.fscomp.for_h_is_unnecessary())
+
+    // Malformed width/precision.
+    fst_err_is(fst_parse(mut w, "%.".clone()), util.fscomp.for_bad_width())
+    fst_err_is(fst_parse(mut w, "%.d".clone()), util.fscomp.for_precision_missing_after_dot())
+    fst_err_is(fst_parse(mut w, "%5".clone()), util.fscomp.for_bad_precision())
+    fst_err_is(fst_parse(mut w, "%5.".clone()), util.fscomp.for_bad_width())
+
+    // Positional specifiers parse but are rejected at the end.
+    fst_err_is(fst_parse(mut w, "%1$$d".clone()), util.fscomp.for_positional_specifiers_not_permitted())
+    fst_err_is(fst_parse(mut w, "%2$$s".clone()), util.fscomp.for_positional_specifiers_not_permitted())
+    // Without '$', a leading digit is a width.
+    let pw = fst_ok(fst_parse(mut w, "%1d".clone()))
+    assert pw.arg_tys.len() == 1u64
+
+    // %P is not a valid printf specifier outside interpolated strings.
+    fst_err_is(fst_parse(mut w, "%P".clone()), util.fscomp.for_bad_format_specifier_general("P".clone()))
+    fst_err_is(fst_parse(mut w, "%P()".clone()), util.fscomp.for_bad_format_specifier_general("P".clone()))
+
+    // Reflection-free codegen rejects %A; %A itself is fine (tested earlier).
+    let arg = fst_printer_arg(w)
+    let res = fst_printer_residue(w)
+    let result = fst_printer_result(w)
+    match parse_format_string(
+        mut w,
+        util.Range.zero(),
+        Vec.new<util.Range>(),
+        false,
+        false,
+        Option.None,
+        "%A".clone(),
+        arg,
+        res,
+        result,
+        true,
+    ) {
+        .Ok(_) => assert false
+        .Err(e) => assert e == util.fscomp.for_percent_a_in_reflection_free_code()
+    }
+}
+
+test "format strings interpolated hole validation" {
+    let w = typed.tt.ImportWorld.new_empty()
+
+    // Typed specifier in an interpolated string must be followed by the %P() gap marker.
+    fst_err_is(fst_parse_interp(mut w, "%d".clone(), false), util.fscomp.for_format_invalid_for_interpolated())
+    fst_err_is(fst_parse_interp(mut w, "%d%P(x)".clone(), false), util.fscomp.for_format_invalid_for_interpolated2())
+    fst_err_is(fst_parse_interp(mut w, "%d%P()".clone(), true), util.fscomp.for_format_invalid_for_interpolated4())
+
+    // Valid typed gaps are skipped without consuming dotnet placeholders.
+    let ok = fst_ok(fst_parse_interp(mut w, "%d%P()".clone(), false))
+    assert ok.arg_tys.len() == 1u64
+    assert ok.dotnet_format_string == ""
+
+    // %P itself requires ( ... ) and emits the placeholder.
+    fst_err_is(fst_parse_interp(mut w, "%P".clone(), false), util.fscomp.for_format_invalid_for_interpolated3())
+    fst_err_is(fst_parse_interp(mut w, "%P(".clone(), false), util.fscomp.for_format_invalid_for_interpolated3())
+    fst_err_is(fst_parse_interp(mut w, "%P(x".clone(), false), util.fscomp.for_format_invalid_for_interpolated3())
+    let hole = fst_ok(fst_parse_interp(mut w, "%P(0.00)".clone(), false))
+    assert hole.dotnet_format_string == "{0:0.00}"
+    assert hole.arg_tys.len() == 1u64
+}
+
+test "format strings try count arguments" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let arg = fst_printer_arg(w)
+    let res = fst_printer_residue(w)
+
+    let c0 = try_count_format_string_arguments(mut w, util.Range.zero(), false, "".clone(), arg.clone(), res.clone(), false)
+    assert c0 == Option.Some(0u64)
+    let c1 = try_count_format_string_arguments(mut w, util.Range.zero(), false, "%%".clone(), arg.clone(), res.clone(), false)
+    assert c1 == Option.Some(0u64)
+    let c2 = try_count_format_string_arguments(mut w, util.Range.zero(), false, "%d %s %f %M".clone(), arg.clone(), res.clone(), false)
+    assert c2 == Option.Some(4u64)
+    let c3 = try_count_format_string_arguments(mut w, util.Range.zero(), false, "%*.*f".clone(), arg.clone(), res.clone(), false)
+    assert c3 == Option.Some(3u64)
+    let c4 = try_count_format_string_arguments(mut w, util.Range.zero(), false, "%a".clone(), arg.clone(), res.clone(), false)
+    assert c4 == Option.Some(2u64)
+    let c5 = try_count_format_string_arguments(mut w, util.Range.zero(), false, "%t".clone(), arg.clone(), res.clone(), false)
+    assert c5 == Option.Some(1u64)
+    let c6 = try_count_format_string_arguments(mut w, util.Range.zero(), false, "%A %A".clone(), arg.clone(), res.clone(), false)
+    assert c6 == Option.Some(2u64)
+
+    // Interpolated typed gap counts one argument.
+    let c7 = try_count_format_string_arguments(mut w, util.Range.zero(), true, "%d%P()".clone(), arg.clone(), res.clone(), false)
+    assert c7 == Option.Some(1u64)
+
+    // Invalid formats return None.
+    let e1 = try_count_format_string_arguments(mut w, util.Range.zero(), false, "%y".clone(), arg.clone(), res.clone(), false)
+    assert e1.is_none()
+    let e2 = try_count_format_string_arguments(mut w, util.Range.zero(), false, "%".clone(), arg.clone(), res.clone(), false)
+    assert e2.is_none()
+    let e3 = try_count_format_string_arguments(mut w, util.Range.zero(), false, "%1$$d".clone(), arg.clone(), res.clone(), false)
+    assert e3.is_none()
+    let e4 = try_count_format_string_arguments(mut w, util.Range.zero(), false, "%P()".clone(), arg.clone(), res.clone(), false)
+    assert e4.is_none()
+    let e5 = try_count_format_string_arguments(mut w, util.Range.zero(), false, "%A".clone(), arg.clone(), res.clone(), true)
+    assert e5.is_none()
+}
+
+test "format strings make_fmts strips string and interpolation delimiters" {
+    // Single regular string literal fragment (offset 1, nQuotes 1, delimLen 0).
+    let src1 = "\"abc\""
+    let ctx1 = FormatStringCheckContext.new(src1.clone())
+    let ranges1 = Vec.with_capacity<util.Range>(1u64)
+    ranges1.push(util.Range.make(0u32, 1i32, 0i32, 1i32, src1.len().to_i32()))
+    let (f1, d1) = make_fmts(ctx1, ranges1, "abc".clone())
+    assert d1 == 0u64
+    assert f1.len() == 1u64
+    assert f1[0u64].offset == 1u64
+    assert f1[0u64].text == "abc"
+
+    // Single interpolated string literal with $" prefix (offset 2, delimLen 1).
+    let src2 = "$\"abc\""
+    let ctx2 = FormatStringCheckContext.new(src2.clone())
+    let ranges2 = Vec.with_capacity<util.Range>(1u64)
+    ranges2.push(util.Range.make(0u32, 1i32, 0i32, 1i32, src2.len().to_i32()))
+    let (f2, d2) = make_fmts(ctx2, ranges2, "abc".clone())
+    assert d2 == 1u64
+    assert f2[0u64].offset == 2u64
+    assert f2[0u64].text == "abc"
+
+    // Verbatim and interpolated-verbatim prefixes.
+    let src3 = "$@\"abc\""
+    let ctx3 = FormatStringCheckContext.new(src3.clone())
+    let ranges3 = Vec.with_capacity<util.Range>(1u64)
+    ranges3.push(util.Range.make(0u32, 1i32, 0i32, 1i32, src3.len().to_i32()))
+    let (f3, d3) = make_fmts(ctx3, ranges3, "abc".clone())
+    assert d3 == 1u64
+    assert f3[0u64].offset == 3u64
+    assert f3[0u64].text == "abc"
+
+    let src4 = "@$\"abc\""
+    let ctx4 = FormatStringCheckContext.new(src4.clone())
+    let ranges4 = Vec.with_capacity<util.Range>(1u64)
+    ranges4.push(util.Range.make(0u32, 1i32, 0i32, 1i32, src4.len().to_i32()))
+    let (f4, d4) = make_fmts(ctx4, ranges4, "abc".clone())
+    // Leading '@' means the reference dollar-prefix count is 0 for @$"...".
+    assert d4 == 0u64
+    assert f4[0u64].offset == 3u64
+    assert f4[0u64].text == "abc"
+
+    let src5 = "@\"abc\""
+    let ctx5 = FormatStringCheckContext.new(src5.clone())
+    let ranges5 = Vec.with_capacity<util.Range>(1u64)
+    ranges5.push(util.Range.make(0u32, 1i32, 0i32, 1i32, src5.len().to_i32()))
+    let (f5, d5) = make_fmts(ctx5, ranges5, "abc".clone())
+    assert d5 == 0u64
+    assert f5[0u64].offset == 2u64
+    assert f5[0u64].text == "abc"
+
+    // Triple-quoted interpolation strips the closing three quotes (nQuotes = 3).
+    let src6 = "$\"\"\"abc\"\"\""
+    let ctx6 = FormatStringCheckContext.new(src6.clone())
+    let ranges6 = Vec.with_capacity<util.Range>(1u64)
+    ranges6.push(util.Range.make(0u32, 1i32, 0i32, 1i32, src6.len().to_i32()))
+    let (f6, d6) = make_fmts(ctx6, ranges6, "abc".clone())
+    assert d6 == 1u64
+    assert f6[0u64].offset == 4u64
+    assert f6[0u64].text == "abc"
+
+    // Multi-'$' triple-quoted interpolation sets delimLen to the dollar count.
+    let src7 = "$$$$\"\"\"abc\"\"\""
+    let ctx7 = FormatStringCheckContext.new(src7.clone())
+    let ranges7 = Vec.with_capacity<util.Range>(1u64)
+    ranges7.push(util.Range.make(0u32, 1i32, 0i32, 1i32, src7.len().to_i32()))
+    let (f7, d7) = make_fmts(ctx7, ranges7, "abc".clone())
+    assert d7 == 2u64
+    assert f7[0u64].offset == 5u64
+    assert f7[0u64].text == "abc"
+
+    // Multi-fragment interpolated string: strip quotes/braces on each fragment.
+    let src8 = "$\"abc %d{\n} def %s{\n} xyz\""
+    let ctx8 = FormatStringCheckContext.new(src8.clone())
+    let ranges8 = Vec.with_capacity<util.Range>(3u64)
+    ranges8.push(util.Range.make(0u32, 1i32, 0i32, 1i32, 9i32))
+    ranges8.push(util.Range.make(0u32, 2i32, 0i32, 2i32, 9i32))
+    ranges8.push(util.Range.make(0u32, 3i32, 0i32, 3i32, 6i32))
+    let (f8, d8) = make_fmts(ctx8, ranges8, "abc %d def %s xyz".clone())
+    assert d8 == 1u64
+    assert f8.len() == 3u64
+    assert f8[0u64].offset == 2u64 && f8[0u64].text == "abc %d"
+    assert f8[1u64].offset == 1u64 && f8[1u64].text == " def %s"
+    assert f8[2u64].offset == 1u64 && f8[2u64].text == " xyz"
+}
+
+test "format strings check context joins fragments and reports locations" {
+    let w = typed.tt.ImportWorld.new_empty()
+
+    // Regular string through the source-context path: strip quotes and locate %%.
+    let src1 = "\"abc%%def\""
+    let ctx1 = FormatStringCheckContext.new(src1.clone())
+    let frags1 = Vec.with_capacity<util.Range>(1u64)
+    frags1.push(util.Range.make(0u32, 1i32, 0i32, 1i32, src1.len().to_i32()))
+    let arg = fst_printer_arg(w)
+    let res = fst_printer_residue(w)
+    let result = fst_printer_result(w)
+    match parse_format_string_internal(
+        mut w,
+        util.Range.zero(),
+        frags1,
+        false,
+        false,
+        Option.Some(ctx1),
+        "abc%%def".clone(),
+        arg.clone(),
+        res.clone(),
+        false,
+    ) {
+        .Ok(p) => {
+            assert p.arg_tys.len() == 0u64
+            assert p.dotnet_format_string == "abc%def"
+            assert p.specifier_locations.len() == 1u64
+            let loc = p.specifier_locations[0u64]
+            assert loc.1 == 0u64
+            assert loc.0.start_line() == 1i32
+            assert loc.0.start_column() == 4i32
+            assert loc.0.end_line() == 1i32
+            assert loc.0.end_column() == 6i32
+        }
+        .Err(_) => assert false
+    }
+
+    // Multi-fragment interpolated string: parse joined `%P()` gaps.
+    let src2 = "$\"abc %d{\n} def %s{\n} xyz\""
+    let ctx2 = FormatStringCheckContext.new(src2.clone())
+    let frags2 = Vec.with_capacity<util.Range>(3u64)
+    frags2.push(util.Range.make(0u32, 1i32, 0i32, 1i32, 9i32))
+    frags2.push(util.Range.make(0u32, 2i32, 0i32, 2i32, 9i32))
+    frags2.push(util.Range.make(0u32, 3i32, 0i32, 3i32, 6i32))
+    match parse_format_string_internal(
+        mut w,
+        util.Range.zero(),
+        frags2,
+        true,
+        false,
+        Option.Some(ctx2),
+        "abc %d def %s xyz".clone(),
+        arg.clone(),
+        res.clone(),
+        false,
+    ) {
+        .Ok(p) => {
+            assert p.arg_tys.len() == 2u64
+            assert fst_is_int_choice(w, fst_tp_of(p.arg_tys[0u64].1.clone()))
+            assert fst_type_name(p.arg_tys[1u64].1.clone()) == "string"
+            assert p.dotnet_format_string == "abc  def  xyz"
+            assert p.specifier_locations.len() == 2u64
+            let l0 = p.specifier_locations[0u64]
+            assert l0.1 == 1u64
+            assert l0.0.start_line() == 1i32 && l0.0.start_column() == 6i32
+            assert l0.0.end_line() == 1i32 && l0.0.end_column() == 8i32
+            let l1 = p.specifier_locations[1u64]
+            assert l1.1 == 1u64
+            assert l1.0.start_line() == 2i32 && l1.0.start_column() == 6i32
+            assert l1.0.end_line() == 2i32 && l1.0.end_column() == 8i32
+        }
+        .Err(_) => assert false
+    }
+
+    // Full entry point with context preserves literal text and printer type shape.
+    let src3 = "$\"abc\""
+    let ctx3 = FormatStringCheckContext.new(src3.clone())
+    let frags3 = Vec.with_capacity<util.Range>(1u64)
+    frags3.push(util.Range.make(0u32, 1i32, 0i32, 1i32, src3.len().to_i32()))
+    match parse_format_string(
+        mut w,
+        util.Range.zero(),
+        frags3,
+        true,
+        false,
+        Option.Some(ctx3),
+        "abc".clone(),
+        arg,
+        res,
+        result.clone(),
+        false,
+    ) {
+        .Ok(p) => {
+            assert p.arg_tys.len() == 0u64
+            assert p.dotnet_format_string == "abc"
+            assert typed.tt.type_equiv(w, p.printer_ty.clone(), result.clone())
+        }
+        .Err(_) => assert false
+    }
+}

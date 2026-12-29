@@ -1,0 +1,95 @@
+namespace project
+
+fn xml_ok(src: str) -> XmlDocument {
+    match parse_xml(src) {
+        .Ok(doc) => doc
+        .Err(e) => {
+            assert false
+            XmlDocument { nodes: Vec.new<XmlNode>(), root: 0u32 }
+        }
+    }
+}
+
+fn xml_err_at(src: str) -> XmlError {
+    match parse_xml(src) {
+        .Ok(_) => {
+            assert false
+            XmlError { line: 0u32, col: 0u32, message: "".clone() }
+        }
+        .Err(e) => e
+    }
+}
+
+test "xml parses declaration, comments, nested elements, attributes and entities" {
+    let src = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- header -->\n<Project Sdk=\"Microsoft.NET.Sdk\" ToolsVersion='17.0'>\n  <PropertyGroup Condition=\" '$(Configuration)' == 'Release' \">\n    <TargetFramework>net10.0</TargetFramework>\n  </PropertyGroup>\n  <ItemGroup>\n    <Compile Include=\"A.fs&#59;B.fs\" />\n    <Compile Include=\"C&lt;D.fs\"><Link>x &amp; y</Link></Compile>\n  </ItemGroup>\n</Project>\n"
+    let doc = xml_ok(src)
+    assert doc.is_element(doc.root)
+    assert doc.element_name(doc.root) == "Project"
+    assert (doc.attr(doc.root, "Sdk") ?? "") == "Microsoft.NET.Sdk"
+    assert (doc.attr_ci(doc.root, "sdk") ?? "") == "Microsoft.NET.Sdk"
+    assert (doc.attr(doc.root, "ToolsVersion") ?? "") == "17.0"
+    let pg = doc.child(doc.root, "PropertyGroup") ?? 0u32
+    assert doc.is_element(pg)
+    assert (doc.attr(pg, "Condition") ?? "") == " '$(Configuration)' == 'Release' "
+    let tf = doc.child(pg, "TargetFramework") ?? 0u32
+    assert doc.text_content(tf) == "net10.0"
+    let groups = doc.child_elements_named(doc.root, "ItemGroup")
+    assert groups.len() == 1u64
+    let compiles = doc.child_elements_named(groups[0u64], "Compile")
+    assert compiles.len() == 2u64
+    assert (doc.attr(compiles[0u64], "Include") ?? "") == "A.fs;B.fs"
+    assert (doc.attr(compiles[1u64], "Include") ?? "") == "C<D.fs"
+    let link = doc.child(compiles[1u64], "Link") ?? 0u32
+    assert doc.text_content(link) == "x & y"
+    // Positions are 1-based and point at '<'.
+    assert doc.nodes[doc.root.to_u64()].line == 3u32
+    assert doc.nodes[doc.root.to_u64()].col == 1u32
+    assert doc.nodes[pg.to_u64()].line == 4u32
+    assert doc.nodes[tf.to_u64()].line == 5u32
+}
+
+test "xml handles cdata, self-closing elements, numeric entities and UTF-16 columns" {
+    let src = "<Root a=\"é\"><Empty /><Raw><![CDATA[a < b & c]]></Raw><N>&#65;&#x42;&#x1F600;</N></Root>"
+    let doc = xml_ok(src)
+    assert doc.attr(doc.root, "a") == .Some("é")
+    let empty = doc.child(doc.root, "Empty") ?? 0u32
+    assert doc.text_content(empty) == ""
+    let raw = doc.child(doc.root, "Raw") ?? 0u32
+    assert doc.text_content(raw) == "a < b & c"
+    let n = doc.child(doc.root, "N") ?? 0u32
+    assert doc.text_content(n) == "AB😀"
+    // 'é' is 2 bytes but 1 UTF-16 column: the end of a="é" is col 10.
+    assert doc.nodes[doc.root.to_u64()].end_col > 10u32
+}
+
+test "xml rejects malformed documents with positions" {
+    let e1 = xml_err_at("<A>\n  <B>\n</A>")
+    assert e1.line == 3u32
+    assert e1.message.contains("does not match")
+    let e2 = xml_err_at("<A><B></A>")
+    assert e2.line == 1u32
+    let e3 = xml_err_at("<A>")
+    assert e3.message.contains("unclosed")
+    let e4 = xml_err_at("<A x=1/>")
+    assert e4.message.contains("quoted")
+    let e5 = xml_err_at("<A>&bogus;</A>")
+    assert e5.message.contains("invalid entity") || e5.message.contains("unknown entity")
+    let e6 = xml_err_at("<A/><B/>")
+    assert e6.message.contains("multiple root")
+    let e7 = xml_err_at("<A a='1' a='2'/>")
+    assert e7.message.contains("duplicate attribute")
+    let e8 = xml_err_at("<A><!-- bad -- comment --></A>")
+    assert e8.message.contains("--")
+    let e9 = xml_err_at("text only")
+    assert e9.message.contains("root")
+    let e10 = xml_err_at("<A><B></A></B>")
+    assert e10.message.contains("does not match")
+}
+
+test "xml namespaces local names and text" {
+    let src = "<msb:Project xmlns:msb=\"urn:x\"><msb:PropertyGroup><msb:X>1</msb:X></msb:PropertyGroup></msb:Project>"
+    let doc = xml_ok(src)
+    assert doc.local_name(doc.root) == "Project"
+    let pg = doc.child_ci(doc.root, "propertygroup") ?? 0u32
+    assert doc.local_name(pg) == "PropertyGroup"
+}

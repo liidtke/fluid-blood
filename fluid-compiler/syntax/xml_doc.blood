@@ -1,0 +1,320 @@
+/// XML documentation values and lexer-side collector (foundation slice of SyntaxTree/XmlDoc.fs).
+/// XML include expansion and full validation diagnostics are deferred; the PreXmlDoc shape matches
+/// the reference so SyntaxTree AST nodes can carry documentation.
+namespace syntax
+
+@derive(Copy, Eq, Show)
+pub enum XmlDocRefKind {
+    Param
+    ParamRef
+    TypeParam
+    TypeParamRef
+}
+
+@derive(Eq, Show)
+pub struct XmlDocRef {
+    pub kind: XmlDocRefKind
+    pub text: str
+    pub range: util.Range
+}
+
+fn is_blank_line(s: str) -> bool {
+    s.trim().is_empty()
+}
+
+fn escape_xml_text(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+pub struct XmlDoc {
+    pub unprocessed_lines: Vec<str>
+    pub line_ranges: Vec<util.Range>
+    pub range: util.Range
+}
+
+pub fn XmlDoc.empty() -> XmlDoc {
+    XmlDoc {
+        unprocessed_lines: Vec.new<str>()
+        line_ranges: Vec.new<util.Range>()
+        range: util.Range.make(0u32, 1, 0, 1, 0)
+    }
+}
+
+pub fn XmlDoc.new(move lines: Vec<str>, move line_ranges: Vec<util.Range>, range: util.Range) -> XmlDoc {
+    XmlDoc { unprocessed_lines: lines, line_ranges, range }
+}
+
+pub fn XmlDoc.is_empty(doc: XmlDoc) -> bool {
+    for line in doc.unprocessed_lines {
+        if !is_blank_line(line) { return false }
+    }
+    true
+}
+
+pub fn XmlDoc.non_empty(doc: XmlDoc) -> bool {
+    !doc.is_empty()
+}
+
+/// Add implicit <summary> around plain-text doc lines, matching XmlDoc.processLines.
+pub fn XmlDoc.get_elaborated_xml_lines(doc: XmlDoc) -> Vec<str> {
+    let out = Vec.new<str>()
+    let n = doc.unprocessed_lines.len()
+    let start: u64 = 0
+    while start < n && is_blank_line(doc.unprocessed_lines[start]) { start += 1 }
+    if start >= n { return out }
+    let first = doc.unprocessed_lines[start].trim_start()
+    if first.starts_with("<") {
+        for i in start..n {
+            out.push(doc.unprocessed_lines[i].clone())
+        }
+        return out
+    }
+    out.push("<summary>")
+    for i in start..n {
+        out.push(escape_xml_text(doc.unprocessed_lines[i]))
+    }
+    out.push("</summary>")
+    out
+}
+
+pub fn XmlDoc.get_xml_text(doc: XmlDoc) -> str {
+    if doc.is_empty() { return "" }
+    let lines = doc.get_elaborated_xml_lines()
+    std.text.join(lines, "\n")
+}
+
+pub fn XmlDoc.merge(doc1: XmlDoc, doc2: XmlDoc) -> XmlDoc {
+    let range = if doc1.is_empty() {
+        doc2.range
+    } else if doc2.is_empty() {
+        doc1.range
+    } else {
+        util.union_ranges(doc1.range, doc2.range)
+    }
+    let lines = Vec.with_capacity<str>(doc1.unprocessed_lines.len() + doc2.unprocessed_lines.len())
+    for l in doc1.unprocessed_lines { lines.push(l.clone()) }
+    for l in doc2.unprocessed_lines { lines.push(l.clone()) }
+    let line_ranges = Vec.with_capacity<util.Range>(doc1.line_ranges.len() + doc2.line_ranges.len())
+    if doc1.line_ranges.len() == doc1.unprocessed_lines.len()
+        && doc2.line_ranges.len() == doc2.unprocessed_lines.len()
+    {
+        for r in doc1.line_ranges { line_ranges.push(r) }
+        for r in doc2.line_ranges { line_ranges.push(r) }
+    }
+    XmlDoc { unprocessed_lines: lines, line_ranges, range }
+}
+
+@derive(Copy)
+struct GrabPoint {
+    start_index: u64
+    end_index: u64
+    is_valid: bool
+}
+
+pub struct XmlDocCollector {
+    saved_lines: Vec<(str, util.Range)>
+    saved_grab_points: Map<u64, u64>
+    grab_data: Vec<GrabPoint>
+    current_grab_point_comments_count: u64
+    delayed_grab_point: Option<u64>
+    last_non_comment_token_line: i32
+}
+
+fn position_key(p: util.Position) -> u64 {
+    util.Position.encoding(p).to_u64()
+}
+
+pub fn XmlDocCollector.new() -> XmlDocCollector {
+    XmlDocCollector {
+        saved_lines: Vec.new<(str, util.Range)>()
+        saved_grab_points: Map.new<u64, u64>()
+        grab_data: Vec.new<GrabPoint>()
+        current_grab_point_comments_count: 0
+        delayed_grab_point: .None
+        last_non_comment_token_line: 0
+    }
+}
+
+pub fn XmlDocCollector.add_grab_point(mut c: XmlDocCollector, pos: util.Position) {
+    if c.current_grab_point_comments_count == 0 { return }
+    let key = position_key(pos)
+    let start_index = c.saved_lines.len() - c.current_grab_point_comments_count
+    let end_index = c.saved_lines.len() - 1
+    let idx = c.grab_data.len()
+    c.grab_data.push(GrabPoint { start_index, end_index, is_valid: false })
+    c.saved_grab_points.insert(key, idx)
+    c.current_grab_point_comments_count = 0
+    c.delayed_grab_point = .None
+}
+
+pub fn XmlDocCollector.add_grab_point_delayed(mut c: XmlDocCollector, pos: util.Position) {
+    if c.current_grab_point_comments_count == 0 { return }
+    if c.delayed_grab_point.is_none() {
+        c.delayed_grab_point = .Some(position_key(pos))
+    }
+}
+
+pub fn XmlDocCollector.add_xml_doc_line(mut c: XmlDocCollector, line: str, range: util.Range) {
+    match c.delayed_grab_point {
+        .Some(key) => {
+            // Reconstruct a position key add: commit pending delayed grab point.
+            let pos = util.Position.from_encoding(key.to_i64())
+            c.add_grab_point(pos)
+        }
+        .None => ()
+    }
+    c.saved_lines.push((line.clone(), range))
+    c.current_grab_point_comments_count += 1
+}
+
+pub fn XmlDocCollector.lines_before(c: XmlDocCollector, grab_point_pos: util.Position) -> Vec<(str, util.Range)> {
+    let out = Vec.new<(str, util.Range)>()
+    match c.saved_grab_points.lookup(position_key(grab_point_pos)) {
+        .Some(idx) => {
+            let gp = c.grab_data[idx]
+            let i = gp.start_index
+            while i <= gp.end_index {
+                let (line, r) = c.saved_lines[i].clone()
+                out.push((line, r))
+                i += 1
+            }
+        }
+        .None => ()
+    }
+    out
+}
+
+pub fn XmlDocCollector.lines_range(c: XmlDocCollector, grab_point_pos: util.Position) -> util.Range {
+    match c.saved_grab_points.lookup(position_key(grab_point_pos)) {
+        .Some(idx) => {
+            let gp = c.grab_data[idx]
+            if gp.start_index <= gp.end_index {
+                let (_, r1) = c.saved_lines[gp.start_index]
+                let (_, r2) = c.saved_lines[gp.end_index]
+                util.union_ranges(r1, r2)
+            } else {
+                util.Range.make(0u32, 1, 0, 1, 0)
+            }
+        }
+        .None => util.Range.make(0u32, 1, 0, 1, 0)
+    }
+}
+
+pub fn XmlDocCollector.has_comments(c: XmlDocCollector, grab_point_pos: util.Position) -> bool {
+    c.saved_grab_points.lookup(position_key(grab_point_pos)).is_some()
+}
+
+pub fn XmlDocCollector.set_xml_doc_validity(mut c: XmlDocCollector, grab_point_pos: util.Position, valid: bool) {
+    match c.saved_grab_points.lookup(position_key(grab_point_pos)) {
+        .Some(idx) => {
+            let old = c.grab_data[idx]
+            c.grab_data[idx] = GrabPoint { start_index: old.start_index, end_index: old.end_index, is_valid: valid }
+        }
+        .None => ()
+    }
+}
+
+pub fn XmlDocCollector.set_last_non_comment_token_line(mut c: XmlDocCollector, line: i32) {
+    c.last_non_comment_token_line = line
+}
+
+pub fn XmlDocCollector.last_non_comment_token_line(c: XmlDocCollector) -> i32 {
+    c.last_non_comment_token_line
+}
+
+pub fn XmlDocCollector.check_invalid_xml_doc_positions(c: XmlDocCollector) -> Vec<util.Range> {
+    let out = Vec.new<util.Range>()
+    for gp in c.grab_data {
+        if !gp.is_valid {
+            let i = gp.start_index
+            while i <= gp.end_index {
+                let (_, r) = c.saved_lines[i]
+                out.push(r)
+                i += 1
+            }
+        }
+    }
+    out
+}
+
+/// Documentation attached to a syntax node before conversion to XmlDoc.
+/// `Collector` carries the pre-collected lines for the grab point; later parser work can replace
+/// this with the shared collector reference if needed.
+pub enum PreXmlDoc {
+    Direct { lines: Vec<str>, line_ranges: Vec<util.Range>, range: util.Range }
+    Merge(PreXmlDoc, PreXmlDoc)
+    Collected { pos: util.Position, lines: Vec<str>, line_ranges: Vec<util.Range>, range: util.Range }
+    Empty
+    PairedWith { inner: PreXmlDoc, extra_param_names: Vec<str> }
+}
+
+pub fn PreXmlDoc.empty() -> PreXmlDoc {
+    .Empty
+}
+
+pub fn PreXmlDoc.create_from_grab_point(c: XmlDocCollector, grab_point_pos: util.Position) -> PreXmlDoc {
+    let lines = c.lines_before(grab_point_pos)
+    let range = c.lines_range(grab_point_pos)
+    let unprocessed = Vec.with_capacity<str>(lines.len())
+    let line_ranges = Vec.with_capacity<util.Range>(lines.len())
+    for (l, r) in lines {
+        unprocessed.push(l.clone())
+        line_ranges.push(r)
+    }
+    .Collected { pos: grab_point_pos, lines: unprocessed, line_ranges, range }
+}
+
+pub fn PreXmlDoc.create(move lines: Vec<str>, range: util.Range) -> PreXmlDoc {
+    .Direct { lines, line_ranges: Vec.new<util.Range>(), range }
+}
+
+pub fn PreXmlDoc.merge(move a: PreXmlDoc, move b: PreXmlDoc) -> PreXmlDoc {
+    .Merge(move a, move b)
+}
+
+pub fn PreXmlDoc.with_extra_params_for_check(move doc: PreXmlDoc, move extra_param_names: Vec<str>) -> PreXmlDoc {
+    if extra_param_names.len() == 0 { return move doc }
+    .PairedWith { inner: move doc, extra_param_names }
+}
+
+pub fn PreXmlDoc.range(doc: PreXmlDoc) -> util.Range {
+    match doc {
+        .Direct { range: r, .. } => r
+        .Merge(a, b) => {
+            if a.is_empty() { b.range() } else if b.is_empty() { a.range() } else { util.union_ranges(a.range(), b.range()) }
+        }
+        .Collected { range: r, .. } => r
+        .Empty => util.Range.make(0u32, 1, 0, 1, 0)
+        .PairedWith { inner: inner, .. } => inner.range()
+    }
+}
+
+pub fn PreXmlDoc.is_empty(doc: PreXmlDoc) -> bool {
+    match doc {
+        .Direct { lines: lines, .. } => {
+            for l in lines { if !is_blank_line(l) { return false } }
+            true
+        }
+        .Merge(a, b) => a.is_empty() && b.is_empty()
+        .Collected { lines: lines, .. } => {
+            for l in lines { if !is_blank_line(l) { return false } }
+            true
+        }
+        .Empty => true
+        .PairedWith { inner: inner, .. } => inner.is_empty()
+    }
+}
+
+pub fn PreXmlDoc.to_xml_doc(doc: PreXmlDoc) -> XmlDoc {
+    match doc {
+        .Direct { lines: lines, line_ranges: line_ranges, range: range } => XmlDoc { unprocessed_lines: lines.clone(), line_ranges: line_ranges.clone(), range }
+        .Merge(a, b) => XmlDoc.merge(a.to_xml_doc(), b.to_xml_doc())
+        .Collected { lines: lines, line_ranges: line_ranges, range: range, .. } => XmlDoc { unprocessed_lines: lines.clone(), line_ranges: line_ranges.clone(), range }
+        .Empty => XmlDoc.empty()
+        .PairedWith { inner: inner, .. } => inner.to_xml_doc()
+    }
+}
+
+pub fn PreXmlDoc.to_xml_text(doc: PreXmlDoc) -> str {
+    doc.to_xml_doc().get_xml_text()
+}

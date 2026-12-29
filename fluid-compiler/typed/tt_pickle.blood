@@ -1,0 +1,4053 @@
+/// Reader/writer for the reference TypedTreePickle format (M4).
+namespace typed.tt
+
+pub struct Phase2Data {
+    pub ccu_names: Vec<str>
+    pub ntycons: u32
+    pub ntypars: u32
+    pub nvals: u32
+    pub nanoninfos: u32
+    pub string_rows: Vec<str>
+    pub pubpath_rows: Vec<Vec<str>>
+    pub nleref_rows: Vec<NonLocalName>
+    pub simpletype_rows: Vec<EntityRef>
+    pub phase1: Vec<u8>
+}
+
+pub fn empty_tables() -> ReaderTables {
+    ReaderTables {
+        ccu_names: Vec.new<str>()
+        strings: Vec.new<str>()
+        pubpaths: Vec.new<Vec<str>>()
+        nlerefs: Vec.new<NonLocalName>()
+        simpletypes: Vec.new<EntityRef>()
+    }
+}
+
+fn r_raw_int_array(mut r: PickleReader) -> Vec<i32> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative array length" } }
+    let out = Vec.with_capacity<i32>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        out.push(r_int32(mut r)?)
+        i += 1
+    }
+    out
+}
+
+pub fn parse_phase2(move phase2: Vec<u8>, scope: il.ILScopeRef) -> Phase2Data fails { PickleError } {
+    let r = PickleReader.new(
+        move phase2
+        Vec.new<u8>()
+        empty_tables()
+        PickleModel.new(0u32, 0u32, 0u32, 0u32)
+        scope
+        false
+        true
+    )
+    // CCU name table: array of encoded CCU refs (tag byte 0 + UTF-8 string).
+    let nccus = r_int32(mut r)?
+    if nccus < 0i32 { fail PickleError { message: "negative CCU table" } }
+    let ccu_names = Vec.with_capacity<str>(nccus.to_u64())
+    let ci = 0i32
+    while ci < nccus {
+        let tag = r_byte(mut r)?
+        if tag != 0u8 { fail PickleError { message: "unsupported CCU reference encoding" } }
+        ccu_names.push(r_prim_string(mut r)?)
+        ci += 1
+    }
+    let z1 = r_int32(mut r)?
+    let ntycons_i: i32 = if z1 < 0i32 { -z1 - 1i32 } else { z1 }
+    let ntypars_i = r_int32(mut r)?
+    let nvals_i = r_int32(mut r)?
+    let nanon_i = if z1 < 0i32 { r_int32(mut r)? } else { 0i32 }
+    if ntycons_i < 0i32 || ntypars_i < 0i32 || nvals_i < 0i32 || nanon_i < 0i32 {
+        fail PickleError { message: "negative table count in pickle header" }
+    }
+    // string table: array of encoded primitive strings
+    let nstrings = r_int32(mut r)?
+    if nstrings < 0i32 { fail PickleError { message: "negative string table" } }
+    let string_rows = Vec.with_capacity<str>(nstrings.to_u64())
+    let si = 0i32
+    while si < nstrings {
+        string_rows.push(r_prim_string(mut r)?)
+        si += 1
+    }
+    // pubpath table: array of arrays of string-table indices
+    let npub = r_int32(mut r)?
+    if npub < 0i32 { fail PickleError { message: "negative pubpath table" } }
+    let pubpath_rows = Vec.with_capacity<Vec<str>>(npub.to_u64())
+    let pi = 0i32
+    while pi < npub {
+        let idxs = r_raw_int_array(mut r)?
+        let row = Vec.with_capacity<str>(idxs.len())
+        for idx in idxs {
+            if idx < 0i32 || idx.to_u64() >= string_rows.len() {
+                fail PickleError { message: "pubpath string index out of range" }
+            }
+            row.push(string_rows[idx.to_u64()].clone())
+        }
+        pubpath_rows.push(row)
+        pi += 1
+    }
+    // nleref table: array of (ccu-index, array of string-table indices)
+    let nnl = r_int32(mut r)?
+    if nnl < 0i32 { fail PickleError { message: "negative nleref table" } }
+    let nleref_rows = Vec.with_capacity<NonLocalName>(nnl.to_u64())
+    let ni = 0i32
+    while ni < nnl {
+        let ccu_idx = r_int32(mut r)?
+        if ccu_idx < 0i32 || ccu_idx.to_u64() >= ccu_names.len() {
+            fail PickleError { message: "nleref CCU index out of range" }
+        }
+        let pidx = r_raw_int_array(mut r)?
+        let path = Vec.with_capacity<str>(pidx.len())
+        for idx in pidx {
+            if idx < 0i32 || idx.to_u64() >= string_rows.len() {
+                fail PickleError { message: "nleref path string index out of range" }
+            }
+            path.push(string_rows[idx.to_u64()].clone())
+        }
+        nleref_rows.push(NonLocalName { assembly: ccu_names[ccu_idx.to_u64()].clone(), path })
+        ni += 1
+    }
+    // simple type table: array of nleref indices
+    let nsimp = r_int32(mut r)?
+    if nsimp < 0i32 { fail PickleError { message: "negative simple type table" } }
+    let simpletype_rows = Vec.with_capacity<EntityRef>(nsimp.to_u64())
+    let yi = 0i32
+    while yi < nsimp {
+        let idx = r_int32(mut r)?
+        if idx < 0i32 || idx.to_u64() >= nleref_rows.len() {
+            fail PickleError { message: "simple type nleref index out of range" }
+        }
+        simpletype_rows.push(EntityRef.NonLocal { nlr: nleref_rows[idx.to_u64()].clone() })
+        yi += 1
+    }
+    let phase1 = r_bytes(mut r)?
+    Phase2Data {
+        ccu_names
+        ntycons: ntycons_i.to_u32()
+        ntypars: ntypars_i.to_u32()
+        nvals: nvals_i.to_u32()
+        nanoninfos: nanon_i.to_u32()
+        string_rows
+        pubpath_rows
+        nleref_rows
+        simpletype_rows
+        phase1
+    }
+}
+
+pub fn reader_from_phase2(
+    move p2: Phase2Data,
+    move phase1_b: Vec<u8>,
+    scope: il.ILScopeRef,
+    compiling_fsharp_core: bool,
+    lang_feature_nullness: bool,
+) -> PickleReader {
+    let tables = ReaderTables {
+        ccu_names: p2.ccu_names
+        strings: p2.string_rows
+        pubpaths: p2.pubpath_rows
+        nlerefs: p2.nleref_rows
+        simpletypes: p2.simpletype_rows
+    }
+    let model = PickleModel.new(p2.ntycons, p2.ntypars, p2.nvals, p2.nanoninfos)
+    PickleReader.new(move p2.phase1, move phase1_b, tables, model, scope, compiling_fsharp_core, lang_feature_nullness)
+}
+
+// ---------------------------------------------------------------------------
+// Table interning used by the writer
+// ---------------------------------------------------------------------------
+
+fn intern_ccu(mut t: WriteTables, assembly: str) -> u32 {
+    match t.ccu_names.lookup(assembly) {
+        .Some(i) => i
+        .None => {
+            let i = t.ccu_rows.len().to_u32()
+            t.ccu_names.insert(assembly.clone(), i)
+            t.ccu_rows.push(assembly.clone())
+            i
+        }
+    }
+}
+
+fn intern_nleref(mut t: WriteTables, nlr: NonLocalName) -> u32 {
+    let key = map_key_nleref(nlr)
+    match t.nlerefs.lookup(key) {
+        .Some(i) => i
+        .None => {
+            let _ccu = intern_ccu(mut t, nlr.assembly.clone())
+            let stored_path = Vec.with_capacity<str>(nlr.path.len())
+            for s in nlr.path {
+                let _idx = intern_string(mut t, s)
+                stored_path.push(s.clone())
+            }
+            let idx = t.nleref_rows.len().to_u32()
+            t.nlerefs.insert(key, idx)
+            t.nleref_rows.push(NonLocalName { assembly: nlr.assembly.clone(), path: stored_path })
+            idx
+        }
+    }
+}
+
+fn intern_pubpath(mut t: WriteTables, path: Vec<str>) -> u32 {
+    let key = map_key_strings(path)
+    match t.pubpaths.lookup(key) {
+        .Some(i) => i
+        .None => {
+            let stored = Vec.with_capacity<str>(path.len())
+            for s in path {
+                let _idx = intern_string(mut t, s)
+                stored.push(s.clone())
+            }
+            let idx = t.pubpath_rows.len().to_u32()
+            t.pubpaths.insert(key, idx)
+            t.pubpath_rows.push(stored)
+            idx
+        }
+    }
+}
+
+fn intern_simpletyp(mut t: WriteTables, nlr: NonLocalName) -> u32 {
+    let key = map_key_nleref(nlr)
+    match t.simpletypes.lookup(key) {
+        .Some(i) => i
+        .None => {
+            let _nlr_idx = intern_nleref(mut t, nlr.clone())
+            let idx = t.simpletype_rows.len().to_u32()
+            t.simpletypes.insert(key, idx)
+            t.simpletype_rows.push(EntityRef.NonLocal { nlr: nlr.clone() })
+            idx
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared model values: ranges, identifiers, docs, references
+// ---------------------------------------------------------------------------
+
+pub fn r_range(mut r: PickleReader) -> PRange fails { PickleError } {
+    let file = r_string(mut r)?
+    let sl = r_int32(mut r)?
+    let sc = r_int32(mut r)?
+    let el = r_int32(mut r)?
+    let ec = r_int32(mut r)?
+    PRange { file, start_line: sl, start_col: sc, end_line: el, end_col: ec }
+}
+
+pub fn w_range(mut w: PickleWriter, x: PRange) {
+    w_string(mut w, x.file)
+    w_int32(mut w, x.start_line)
+    w_int32(mut w, x.start_col)
+    w_int32(mut w, x.end_line)
+    w_int32(mut w, x.end_col)
+}
+
+pub fn r_ident(mut r: PickleReader) -> PIdent fails { PickleError } {
+    let text = r_string(mut r)?
+    let range = r_range(mut r)?
+    PIdent { text, range }
+}
+
+pub fn w_ident(mut w: PickleWriter, x: PIdent) {
+    w_string(mut w, x.text)
+    w_range(mut w, x.range)
+}
+
+pub fn r_ident_array(mut r: PickleReader) -> Vec<PIdent> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative identifier array" } }
+    let out = Vec.with_capacity<PIdent>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        out.push(r_ident(mut r)?)
+        i += 1
+    }
+    out
+}
+
+pub fn w_ident_array(mut w: PickleWriter, xs: Vec<PIdent>) {
+    w_int32(mut w, xs.len().to_i32())
+    for x in xs { w_ident(mut w, x) }
+}
+
+pub fn r_option_range_pair(mut r: PickleReader) -> Option<(PRange, PRange)> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 {
+        .None
+    } else if tag == 1u8 {
+        let a = r_range(mut r)?
+        let b = r_range(mut r)?
+        .Some((a, b))
+    } else {
+        fail PickleError { message: "invalid range option tag" }
+    }
+}
+
+pub fn w_option_range_pair(mut w: PickleWriter, x: Option<(PRange, PRange)>) {
+    match x {
+        .None => w_byte(mut w, 0u8)
+        .Some(p) => {
+            w_byte(mut w, 1u8)
+            w_range(mut w, p.0)
+            w_range(mut w, p.1)
+        }
+    }
+}
+
+pub fn r_tcref(mut r: PickleReader) -> EntityRef fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 {
+        let id = r_int32(mut r)?
+        if id < 0i32 || id.to_u64() >= r.model.entities.len() {
+            fail PickleError { message: "local entity reference out of range" }
+        }
+        .Local { id: id.to_u32() }
+    } else if tag == 1u8 {
+        let idx = r_int32(mut r)?
+        if idx < 0i32 || idx.to_u64() >= r.tables.nlerefs.len() {
+            fail PickleError { message: "non-local entity reference out of range" }
+        }
+        .NonLocal { nlr: r.tables.nlerefs[idx.to_u64()].clone() }
+    } else {
+        fail PickleError { message: "invalid entity reference tag" }
+    }
+}
+
+pub fn w_nleref(mut w: PickleWriter, nlr: NonLocalName) {
+    let idx = intern_nleref(mut w.tables, nlr)
+    w_int32(mut w, idx.to_i32())
+}
+
+pub fn w_tcref(mut w: PickleWriter, e: EntityRef) {
+    match e {
+        .Local { id } => {
+            w_byte(mut w, 0u8)
+            let idx = map_find_or_add(mut w.entity_map, id)
+            w_int32(mut w, idx.to_i32())
+        }
+        .NonLocal { nlr } => {
+            w_byte(mut w, 1u8)
+            w_nleref(mut w, nlr)
+        }
+    }
+}
+
+pub fn w_simpletyp(mut w: PickleWriter, nlr: NonLocalName) {
+    let idx = intern_simpletyp(mut w.tables, nlr)
+    w_int32(mut w, idx.to_i32())
+}
+
+pub fn w_ucref(mut w: PickleWriter, x: UnionCaseRef) {
+    w_tcref(mut w, x.tycon)
+    w_string(mut w, x.case_name)
+}
+
+pub fn w_rfref(mut w: PickleWriter, x: RecdFieldRef) {
+    w_tcref(mut w, x.tycon)
+    w_string(mut w, x.field_name)
+}
+
+pub fn r_ucref(mut r: PickleReader) -> UnionCaseRef fails { PickleError } {
+    let tycon = r_tcref(mut r)?
+    let case_name = r_string(mut r)?
+    UnionCaseRef { tycon, case_name }
+}
+
+pub fn r_rfref(mut r: PickleReader) -> RecdFieldRef fails { PickleError } {
+    let tycon = r_tcref(mut r)?
+    let field_name = r_string(mut r)?
+    RecdFieldRef { tycon, field_name }
+}
+
+pub fn r_tpref(mut r: PickleReader) -> u32 fails { PickleError } {
+    let id = r_int32(mut r)?
+    if id < 0i32 || id.to_u64() >= r.model.typars.len() {
+        fail PickleError { message: "typar reference out of range" }
+    }
+    id.to_u32()
+}
+
+pub fn w_tpref(mut w: PickleWriter, id: u32) {
+    let idx = map_find_or_add(mut w.typar_map, id)
+    w_int32(mut w, idx.to_i32())
+}
+
+pub fn r_local_val_ref(mut r: PickleReader) -> ValRef fails { PickleError } {
+    let id = r_int32(mut r)?
+    if id < 0i32 || id.to_u64() >= r.model.vals.len() {
+        fail PickleError { message: "local value reference out of range" }
+    }
+    .Local { id: id.to_u32() }
+}
+
+pub fn r_nonlocal_val_ref(mut r: PickleReader) -> NonLocalValRef fails { PickleError } {
+    let enclosing_entity = r_tcref(mut r)?
+    let member_parent_mangled_name = r_option_string(mut r)?
+    let member_is_override = r_bool(mut r)?
+    let logical_name = r_string(mut r)?
+    let total_arg_count = r_int32(mut r)?
+    let type_for_linkage = r_option_ty(mut r)?
+    NonLocalValRef {
+        enclosing_entity
+        item_key: ValLinkageFullKey {
+            member_parent_mangled_name
+            member_is_override
+            logical_name
+            total_arg_count
+            type_for_linkage
+        }
+    }
+}
+
+pub fn r_vref(mut r: PickleReader) -> ValRef fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 {
+        r_local_val_ref(mut r)?
+    } else if tag == 1u8 {
+        .NonLocal { nlr: r_nonlocal_val_ref(mut r)? }
+    } else {
+        fail PickleError { message: "invalid value reference tag" }
+    }
+}
+
+pub fn w_vref(mut w: PickleWriter, v: ValRef) {
+    match v {
+        .Local { id } => {
+            w_byte(mut w, 0u8)
+            let idx = map_find_or_add(mut w.val_map, id)
+            w_int32(mut w, idx.to_i32())
+        }
+        .NonLocal { nlr } => {
+            w_byte(mut w, 1u8)
+            w_tcref(mut w, nlr.enclosing_entity)
+            w_option_string(mut w, nlr.item_key.member_parent_mangled_name)
+            w_bool(mut w, nlr.item_key.member_is_override)
+            w_string(mut w, nlr.item_key.logical_name)
+            w_int32(mut w, nlr.item_key.total_arg_count)
+            let is_struct_this = match nlr.item_key.type_for_linkage {
+                .Some(ty) => check_for_in_ref_struct_this_arg(w, ty)
+                .None => false
+            }
+            match nlr.item_key.type_for_linkage {
+                .None => w_byte(mut w, 0u8)
+                .Some(ty) => {
+                    w_byte(mut w, 1u8)
+                    w_ty2(mut w, ty, is_struct_this)
+                }
+            }
+        }
+    }
+}
+
+fn map_find_or_add(mut m: Map<u32, u32>, id: u32) -> u32 {
+    match m.lookup(id) {
+        .Some(idx) => idx
+        .None => {
+            let idx = m.len().to_u32()
+            m.insert(id, idx)
+            idx
+        }
+    }
+}
+
+pub fn r_anon_info_id(mut r: PickleReader) -> u32 fails { PickleError } {
+    let idx = r_int32(mut r)?
+    if idx < 0i32 || idx.to_u64() >= r.model.anon_infos.len() {
+        fail PickleError { message: "anonymous record info reference out of range" }
+    }
+    idx.to_u32()
+}
+
+pub fn w_anon_info_ref(mut w: PickleWriter, id: u32) {
+    let idx = map_find_or_add(mut w.anon_map, id)
+    w_int32(mut w, idx.to_i32())
+}
+
+// ---------------------------------------------------------------------------
+// Measures and types
+// ---------------------------------------------------------------------------
+
+pub fn r_rational(mut r: PickleReader) -> Rat fails { PickleError } {
+    let a = r_int32(mut r)?
+    let b = r_int32(mut r)?
+    if b == 0i32 { fail PickleError { message: "zero rational denominator" } }
+    Rat.make(a.to_i64(), b.to_i64())
+}
+
+pub fn w_rational(mut w: PickleWriter, q: Rat) {
+    w_int32(mut w, q.numerator.to_i32())
+    w_int32(mut w, q.denominator.to_i32())
+}
+
+pub fn r_measure_expr(mut r: PickleReader) -> Measure fails { PickleError } {
+    let tag = r_byte(mut r)?
+    match tag {
+        0u8 => Measure.Const { entity: r_tcref(mut r)? }
+        1u8 => Measure.Inv { arg: Box.new(r_measure_expr(mut r)?) }
+        2u8 => {
+            let a = r_measure_expr(mut r)?
+            let b = r_measure_expr(mut r)?
+            Measure.Prod { left: Box.new(a.clone()), right: Box.new(b.clone()) }
+        }
+        3u8 => Measure.Var { typar: r_tpref(mut r)? }
+        4u8 => .One
+        5u8 => {
+            let a = r_measure_expr(mut r)?
+            let b = r_rational(mut r)?
+            Measure.RationalPower { arg: Box.new(a), power: b }
+        }
+        _ => fail PickleError { message: "invalid measure expression tag" }
+    }
+}
+
+pub fn r_ttype(mut r: PickleReader) -> TType fails { PickleError } {
+    let tag = r_byte(mut r)?
+    match tag {
+        0u8 => TType.Tuple { is_struct: false, tys: r_tys(mut r)? }
+        1u8 => {
+            let tag_b = r_byte_b(mut r)
+            let sty = r_simpletyp(mut r)?
+            match (sty, tag_b) {
+                (TType.App { tcref, tinst, .. }, 0u8) => TType.App { tcref, tinst, nullness: .Ambivalent }
+                (TType.App { tcref, tinst, .. }, 9u8) => TType.App { tcref, tinst, nullness: .WithNull }
+                (TType.App { tcref, tinst, .. }, 10u8) => TType.App { tcref, tinst, nullness: .WithoutNull }
+                (TType.App { tcref, tinst, .. }, 11u8) => TType.App { tcref, tinst, nullness: .Ambivalent }
+                _ => fail PickleError { message: "invalid simple type nullness tag" }
+            }
+        }
+        2u8 => {
+            let tag_b = r_byte_b(mut r)
+            let tcref = r_tcref(mut r)?
+            let tinst = r_tys(mut r)?
+            let nullness: NullnessInfo = if tag_b == 12u8 { .WithNull }
+                else if tag_b == 13u8 { .WithoutNull }
+                else if tag_b == 0u8 || tag_b == 14u8 { .Ambivalent }
+                else { fail PickleError { message: "invalid app type nullness tag" } }
+            TType.App { tcref, tinst, nullness }
+        }
+        3u8 => {
+            let tag_b = r_byte_b(mut r)
+            let d = r_ttype(mut r)?
+            let rr = r_ttype(mut r)?
+            let nullness: NullnessInfo = if tag_b == 15u8 { .WithNull }
+                else if tag_b == 16u8 { .WithoutNull }
+                else if tag_b == 0u8 || tag_b == 17u8 { .Ambivalent }
+                else { fail PickleError { message: "invalid fun type nullness tag" } }
+            TType.Fun { domain: Box.new(d), range: Box.new(rr), nullness }
+        }
+        4u8 => {
+            let tag_b = r_byte_b(mut r)
+            let tp = r_tpref(mut r)?
+            let nullness: NullnessInfo = if tag_b == 18u8 { .WithNull }
+                else if tag_b == 19u8 { .WithoutNull }
+                else if tag_b == 0u8 || tag_b == 20u8 { .Ambivalent }
+                else { fail PickleError { message: "invalid var type nullness tag" } }
+            TType.Var { typar: tp, nullness }
+        }
+        5u8 => {
+            let typars = r_typar_specs(mut r)?
+            let body = r_ttype(mut r)?
+            TType.Forall { typars, body: Box.new(body) }
+        }
+        6u8 => TType.Measure { measure: r_measure_expr(mut r)? }
+        7u8 => {
+            let ucref = r_ucref(mut r)?
+            let tinst = r_tys(mut r)?
+            TType.Ucase { ucref, tinst }
+        }
+        8u8 => TType.Tuple { is_struct: true, tys: r_tys(mut r)? }
+        9u8 => {
+            let anon_info = r_anon_info_id(mut r)?
+            let tys = r_tys(mut r)?
+            TType.Anon { anon_info, tys }
+        }
+        _ => fail PickleError { message: "invalid TType tag" }
+    }
+}
+
+pub fn r_simpletyp(mut r: PickleReader) -> TType fails { PickleError } {
+    let idx = r_int32(mut r)?
+    if idx < 0i32 || idx.to_u64() >= r.tables.simpletypes.len() {
+        fail PickleError { message: "simple type table index out of range" }
+    }
+    let tcref = r.tables.simpletypes[idx.to_u64()].clone()
+    TType.App { tcref, tinst: Vec.new<TType>(), nullness: .Ambivalent }
+}
+
+pub fn r_tys(mut r: PickleReader) -> Vec<TType> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative type list" } }
+    let out = Vec.with_capacity<TType>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        out.push(r_ttype(mut r)?)
+        i += 1
+    }
+    out
+}
+
+pub fn w_tys(mut w: PickleWriter, tys: Vec<TType>) {
+    w_int32(mut w, tys.len().to_i32())
+    for t in tys {
+        w_ttype(mut w, t, false)
+    }
+}
+
+pub fn w_ttype(mut w: PickleWriter, ty: TType, is_struct_this_arg: bool) {
+    w_ty2(mut w, ty, is_struct_this_arg)
+}
+
+pub fn w_ty2(mut w: PickleWriter, ty: TType, is_struct_this_arg: bool) {
+    // Unpickled typars have no solutions, so stripTyparEqns is the identity here.
+    let ty2 = if is_struct_this_arg && is_in_byref_ty(w, ty) {
+        mk_byref_ty(w, dest_byref_ty(ty))
+    } else {
+        ty.clone()
+    }
+    match ty2 {
+        TType.Tuple { is_struct, tys } => {
+            if is_struct {
+                w_byte(mut w, 8u8)
+                w_tys(mut w, tys)
+            } else {
+                w_byte(mut w, 0u8)
+                w_tys(mut w, tys)
+            }
+        }
+        TType.App { tcref, tinst, nullness } => {
+            match tcref {
+                EntityRef.NonLocal { nlr } if tinst.len() == 0u64 => {
+                    w_nullness_b(mut w, 9u32, nullness)
+                    w_byte(mut w, 1u8)
+                    w_simpletyp(mut w, nlr)
+                }
+                _ => {
+                    w_nullness_b(mut w, 12u32, nullness)
+                    w_byte(mut w, 2u8)
+                    w_tcref(mut w, tcref)
+                    w_tys(mut w, tinst)
+                }
+            }
+        }
+        TType.Fun { domain, range, nullness } => {
+            w_nullness_b(mut w, 15u32, nullness)
+            w_byte(mut w, 3u8)
+            w_ty2(mut w, domain.get().clone(), is_struct_this_arg)
+            w_ttype(mut w, range.get().clone(), false)
+        }
+        TType.Var { typar, nullness } => {
+            w_nullness_b(mut w, 18u32, nullness)
+            w_byte(mut w, 4u8)
+            w_tpref(mut w, typar)
+        }
+        TType.Forall { typars, body } => {
+            w_byte(mut w, 5u8)
+            w_tyar_specs(mut w, typars)
+            w_ty2(mut w, body.get().clone(), is_struct_this_arg)
+        }
+        TType.Measure { measure } => {
+            w_byte(mut w, 6u8)
+            w_measure_expr_normalized(mut w, measure)
+        }
+        TType.Ucase { ucref, tinst } => {
+            w_byte(mut w, 7u8)
+            w_ucref(mut w, ucref)
+            w_tys(mut w, tinst)
+        }
+        TType.Anon { anon_info, tys } => {
+            w_byte(mut w, 9u8)
+            w_anon_info_ref(mut w, anon_info)
+            w_tys(mut w, tys)
+        }
+    }
+}
+
+pub fn w_nullness_b(mut w: PickleWriter, base_tag: u32, nullness: NullnessInfo) {
+    if w.lang_feature_nullness {
+        let tag = match nullness {
+            .WithNull => base_tag
+            .WithoutNull => base_tag + 1u32
+            .Ambivalent => base_tag + 2u32
+        }
+        w_byte_b(mut w, tag.to_u8())
+    } else {
+        w_byte_b(mut w, 0u8)
+    }
+}
+
+pub fn r_option_ty(mut r: PickleReader) -> Option<TType> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_ttype(mut r)?) }
+    else { fail PickleError { message: "invalid type option tag" } }
+}
+
+pub fn w_option_ty(mut w: PickleWriter, x: Option<TType>, is_struct_this: bool) {
+    match x {
+        .None => w_byte(mut w, 0u8)
+        .Some(ty) => {
+            w_byte(mut w, 1u8)
+            w_ty2(mut w, ty, is_struct_this)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Abbreviation/well-known type helpers used by p_ty2/p_nonlocal_val_ref
+// ---------------------------------------------------------------------------
+
+pub fn resolve_entity(w: PickleWriter, e: EntityRef) -> Option<EntityData> {
+    match e {
+        .Local { id } => match w.model.entities.get_view(id.to_u64()) {
+            .Some(.Some(x)) => .Some(x.clone())
+            _ => .None
+        }
+        .NonLocal { nlr } => {
+            let key = map_key_strings(nlr.path)
+            match w.entity_by_path.lookup(key) {
+                .Some(id) => match w.model.entities.get_view(id.to_u64()) {
+                    .Some(.Some(x)) => .Some(x.clone())
+                    _ => .None
+                }
+                .None => {
+                    if nlr.path.len() == 0u64 { return .None }
+                    let last = nlr.path[nlr.path.len() - 1u64]
+                    match w.entity_by_name.lookup(last) {
+                        .Some(id) => match w.model.entities.get_view(id.to_u64()) {
+                            .Some(.Some(x)) => .Some(x.clone())
+                            _ => .None
+                        }
+                        .None => .None
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn entity_ref_last_name(e: EntityRef) -> str {
+    match e {
+        .Local { .. } => ""
+        .NonLocal { nlr } => {
+            if nlr.path.len() == 0u64 { "" } else { nlr.path[nlr.path.len() - 1u64].clone() }
+        }
+    }
+}
+
+fn entity_ref_core_name(w: PickleWriter, e: EntityRef) -> str {
+    match e {
+        .Local { id } => w.model.entity(id).logical_name.clone()
+        .NonLocal { .. } => entity_ref_last_name(e)
+    }
+}
+
+fn substitute_measure(subst: Vec<(u32, TType)>, m: Measure) -> Measure {
+    let subst = subst.clone()
+    let m2 = m.clone()
+    match m2 {
+        .Const { entity } => Measure.Const { entity: entity.clone() }
+        .Inv { arg } => Measure.Inv { arg: Box.new(substitute_measure(subst, arg.get().clone())) }
+        .Prod { left, right } => Measure.Prod {
+            left: Box.new(substitute_measure(subst, left.get().clone()))
+            right: Box.new(substitute_measure(subst, right.get().clone()))
+        }
+        .Var { typar } => {
+            for p in subst {
+                if p.0 == typar {
+                    match p.1 {
+                        TType.Measure { measure } => return measure.clone()
+                        _ => return Measure.Var { typar }
+                    }
+                }
+            }
+            Measure.Var { typar }
+        }
+        .One => .One
+        .RationalPower { arg, power } => Measure.RationalPower {
+            arg: Box.new(substitute_measure(subst, arg.get().clone()))
+            power
+        }
+    }
+}
+
+fn substitute_type(subst: Vec<(u32, TType)>, ty: TType) -> TType {
+    let subst = subst.clone()
+    let ty = ty.clone()
+    match ty {
+        .Var { typar, nullness } => {
+            for p in subst {
+                if p.0 == typar {
+                    return add_nullness_to_type(nullness, p.1.clone())
+                }
+            }
+            TType.Var { typar, nullness }
+        }
+        .Forall { typars, body } => {
+            let inner = Vec.new<(u32, TType)>()
+            for p in subst {
+                let keep = true
+                for tp in typars {
+                    if tp == p.0 { keep = false }
+                }
+                if keep { inner.push(p.clone()) }
+            }
+            TType.Forall { typars, body: Box.new(substitute_type(inner, body.get().clone())) }
+        }
+        .App { tcref, tinst, nullness } => {
+            let ts = Vec.with_capacity<TType>(tinst.len())
+            for t in tinst { ts.push(substitute_type(subst, t)) }
+            TType.App { tcref: tcref.clone(), tinst: ts, nullness }
+        }
+        .Anon { anon_info, tys } => {
+            let ts = Vec.with_capacity<TType>(tys.len())
+            for t in tys { ts.push(substitute_type(subst, t)) }
+            TType.Anon { anon_info, tys: ts }
+        }
+        .Tuple { is_struct, tys } => {
+            let ts = Vec.with_capacity<TType>(tys.len())
+            for t in tys { ts.push(substitute_type(subst, t)) }
+            TType.Tuple { is_struct, tys: ts }
+        }
+        .Fun { domain, range, nullness } => TType.Fun {
+            domain: Box.new(substitute_type(subst, domain.get().clone()))
+            range: Box.new(substitute_type(subst, range.get().clone()))
+            nullness
+        }
+        .Ucase { ucref, tinst } => {
+            let ts = Vec.with_capacity<TType>(tinst.len())
+            for t in tinst { ts.push(substitute_type(subst, t)) }
+            TType.Ucase { ucref: ucref.clone(), tinst: ts }
+        }
+        .Measure { measure } => TType.Measure { measure: substitute_measure(subst, measure) }
+    }
+}
+
+fn add_nullness_to_type(nullness: NullnessInfo, ty: TType) -> TType {
+    match ty {
+        .Var { typar, .. } => TType.Var { typar, nullness }
+        .App { tcref, tinst, .. } => TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness }
+        .Fun { domain, range, .. } => TType.Fun { domain: Box.new(domain.get().clone()), range: Box.new(range.get().clone()), nullness }
+        other => other.clone()
+    }
+}
+
+fn strip_ty_eqns_basic(w: PickleWriter, ty: TType, depth: i64) -> TType {
+    let ty = ty.clone()
+    if depth > 64 { return ty }
+    match ty {
+        .App { tcref, tinst, nullness } => {
+            match resolve_entity(w, tcref) {
+                .Some(e) => match e.type_abbrev {
+                    .Some(abbrev) => {
+                        let subst = Vec.with_capacity<(u32, TType)>(e.typars.len())
+                        let n = if e.typars.len() < tinst.len() { e.typars.len() } else { tinst.len() }
+                        let i = 0u64
+                        while i < n {
+                            subst.push((e.typars[i], tinst[i].clone()))
+                            i += 1
+                        }
+                        let expanded = add_nullness_to_type(nullness, substitute_type(subst, abbrev))
+                        strip_ty_eqns_basic(w, expanded, depth + 1)
+                    }
+                    .None => TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness }
+                }
+                .None => TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness }
+            }
+        }
+        other => other.clone()
+    }
+}
+
+fn is_fun_ty(ty: TType) -> bool {
+    match ty {
+        .Fun { .. } => true
+        _ => false
+    }
+}
+
+fn is_in_byref_ty(w: PickleWriter, ty: TType) -> bool {
+    let t = strip_ty_eqns_basic(w, ty, 0)
+    match t {
+        .App { tcref, tinst, .. } => {
+            let nm = entity_ref_core_name(w, tcref)
+            if nm == "inref`1" && tinst.len() == 1u64 {
+                // Current FSharp.Core has byref`2; older 4.x did not.
+                return w.entity_by_name.lookup("byref`2").is_some() || true
+            }
+            if nm == "byref`2" && tinst.len() == 2u64 {
+                if w.entity_by_name.lookup("byref`2").is_none() { return false }
+                match tinst[1].clone() {
+                    .App { tcref: tag_ref, tinst: tag_args, .. } if tag_args.len() == 0u64 => {
+                        let tag_nm = entity_ref_core_name(w, tag_ref)
+                        tag_nm == "In"
+                    }
+                    _ => false
+                }
+            } else {
+                false
+            }
+        }
+        _ => false
+    }
+}
+
+fn dest_byref_ty(ty: TType) -> TType {
+    match ty {
+        .App { tinst, .. } => {
+            if tinst.len() == 0u64 { ty } else { tinst[0].clone() }
+        }
+        _ => ty
+    }
+}
+
+fn fsharp_core_assembly_name(w: PickleWriter) -> str {
+    match w.viewed_scope {
+        .Assembly { assembly_ref } => assembly_ref.name.clone()
+        _ => "FSharp.Core".clone()
+    }
+}
+
+fn mk_byref_ty(w: PickleWriter, arg: TType) -> TType {
+    let path = Vec.new<str>()
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push("byref`1".clone())
+    let tcref = EntityRef.NonLocal { nlr: NonLocalName { assembly: fsharp_core_assembly_name(w), path } }
+    let tinst = Vec.with_capacity<TType>(1u64)
+    tinst.push(arg.clone())
+    TType.App {
+        tcref
+        tinst
+        nullness: if w.lang_feature_nullness { .WithoutNull } else { .Ambivalent }
+    }
+}
+
+pub fn check_for_in_ref_struct_this_arg(w: PickleWriter, ty: TType) -> bool {
+    let stripped = strip_ty_eqns_basic(w, ty.clone(), 0)
+    let tau = match stripped {
+        .Forall { body, .. } => strip_ty_eqns_basic(w, body.get().clone(), 0)
+        _ => stripped
+    }
+    match tau {
+        .Fun { domain, range, .. } => {
+            let rng = strip_ty_eqns_basic(w, range.get().clone(), 0)
+            is_fun_ty(rng) && is_in_byref_ty(w, domain.get().clone())
+        }
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Typar constraints and declarations
+// ---------------------------------------------------------------------------
+
+pub fn r_tyar_constraint(mut r: PickleReader, priority: i64) -> TyparConstraint fails { PickleError } {
+    let tag = r_byte(mut r)?
+    match tag {
+        0u8 => .CoercesTo { ty: r_ttype(mut r)? }
+        1u8 => .MayResolveMember { info: r_trait(mut r)? }
+        2u8 => .DefaultsTo { priority, ty: r_ttype(mut r)? }
+        3u8 => .SupportsNull
+        4u8 => .IsNonNullableStruct
+        5u8 => .IsReferenceType
+        6u8 => .RequiresDefaultConstructor
+        7u8 => .SimpleChoice { tys: r_tys(mut r)? }
+        8u8 => .IsEnum { ty: r_ttype(mut r)? }
+        9u8 => {
+            let a = r_ttype(mut r)?
+            let b = r_ttype(mut r)?
+            .IsDelegate { aty: a, bty: b }
+        }
+        10u8 => .SupportsComparison
+        11u8 => .SupportsEquality
+        12u8 => .IsUnmanaged
+        _ => fail PickleError { message: "invalid typar constraint tag $tag" }
+    }
+}
+
+pub fn r_tyar_constraint_b(mut r: PickleReader) -> TyparConstraint fails { PickleError } {
+    let tag = r_byte_b(mut r)
+    if tag == 1u8 { .NotSupportsNull }
+    else if tag == 2u8 { .AllowsRefStruct }
+    else { fail PickleError { message: "invalid stream-B typar constraint tag" } }
+}
+
+pub fn r_tyar_constraints(mut r: PickleReader) -> Vec<TyparConstraint> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative typar constraint list" } }
+    let out = Vec.with_capacity<TyparConstraint>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        out.push(r_tyar_constraint(mut r, (n - 1i32 - i).to_i64())?)
+        i += 1
+    }
+    let nb = r_int_b(mut r)
+    if nb > 0i32 {
+        let j = 0i32
+        while j < nb {
+            out.push(r_tyar_constraint_b(mut r)?)
+            j += 1
+        }
+    }
+    out
+}
+
+pub fn w_tyar_constraint(mut w: PickleWriter, c: TyparConstraint) {
+    match c {
+        .CoercesTo { ty } => { w_byte(mut w, 0u8); w_ttype(mut w, ty, false) }
+        .MayResolveMember { info } => { w_byte(mut w, 1u8); w_trait(mut w, info) }
+        .DefaultsTo { ty, .. } => { w_byte(mut w, 2u8); w_ttype(mut w, ty, false) }
+        .SupportsNull => w_byte(mut w, 3u8)
+        .IsNonNullableStruct => w_byte(mut w, 4u8)
+        .IsReferenceType => w_byte(mut w, 5u8)
+        .RequiresDefaultConstructor => w_byte(mut w, 6u8)
+        .SimpleChoice { tys } => { w_byte(mut w, 7u8); w_tys(mut w, tys) }
+        .IsEnum { ty } => { w_byte(mut w, 8u8); w_ttype(mut w, ty, false) }
+        .IsDelegate { aty, bty } => {
+            w_byte(mut w, 9u8)
+            w_ttype(mut w, aty, false)
+            w_ttype(mut w, bty, false)
+        }
+        .SupportsComparison => w_byte(mut w, 10u8)
+        .SupportsEquality => w_byte(mut w, 11u8)
+        .IsUnmanaged => w_byte(mut w, 12u8)
+        .NotSupportsNull | .AllowsRefStruct => ()
+    }
+}
+
+pub fn w_tyar_constraint_b(mut w: PickleWriter, c: TyparConstraint) {
+    match c {
+        .NotSupportsNull => w_byte_b(mut w, 1u8)
+        .AllowsRefStruct => w_byte_b(mut w, 2u8)
+        _ => ()
+    }
+}
+
+pub fn w_tyar_constraints(mut w: PickleWriter, cs: Vec<TyparConstraint>) {
+    let main = Vec.new<TyparConstraint>()
+    let b = Vec.new<TyparConstraint>()
+    for c in cs {
+        match c {
+            .NotSupportsNull | .AllowsRefStruct => b.push(c.clone())
+            _ => main.push(c.clone())
+        }
+    }
+    w_int32(mut w, main.len().to_i32())
+    for c in main { w_tyar_constraint(mut w, c) }
+    w_int_b(mut w, b.len().to_i32())
+    for c in b { w_tyar_constraint_b(mut w, c) }
+}
+
+pub fn r_typar_spec_data(mut r: PickleReader) -> TyparData fails { PickleError } {
+    let id = r_ident(mut r)?
+    let attribs = r_attribs(mut r)?
+    let flags_i = r_i64(mut r)?
+    let constraints = r_tyar_constraints(mut r)?
+    let xmldoc = r_xmldoc(mut r)?
+    let flags = (flags_i.to_u64() & 0xFFFFFFFFu64).to_u32()
+    let stamp = r.model.new_stamp()
+    TyparData { id, attribs, flags, constraints, xmldoc, stamp, is_contravariant: false, solution: Option.None }
+}
+
+pub fn r_tyar_spec(mut r: PickleReader) -> u32 fails { PickleError } {
+    let idx = r_int32(mut r)?
+    if idx < 0i32 || idx.to_u64() >= r.model.typars.len() {
+        fail PickleError { message: "typar declaration index out of range" }
+    }
+    let data = r_typar_spec_data(mut r)?
+    r.model.set_typar(idx.to_u32(), data)
+    idx.to_u32()
+}
+
+pub fn r_typar_specs(mut r: PickleReader) -> Vec<u32> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative typar list" } }
+    let out = Vec.with_capacity<u32>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        out.push(r_tyar_spec(mut r)?)
+        i += 1
+    }
+    out
+}
+
+pub fn w_typar_data(mut w: PickleWriter, x: TyparData) {
+    w_ident(mut w, x.id)
+    w_attribs(mut w, x.attribs)
+    let flags_i = (x.flags.to_i32()).to_i64()
+    w_int64(mut w, flags_i)
+    w_tyar_constraints(mut w, x.constraints)
+    w_xmldoc(mut w, x.xmldoc)
+}
+
+pub fn w_tyar_spec(mut w: PickleWriter, id: u32) {
+    let data = w.model.typar(id)
+    let idx = map_find_or_add(mut w.typar_map, id)
+    w_int32(mut w, idx.to_i32())
+    w_typar_data(mut w, data)
+}
+
+pub fn w_tyar_specs(mut w: PickleWriter, ids: Vec<u32>) {
+    w_int32(mut w, ids.len().to_i32())
+    for id in ids { w_tyar_spec(mut w, id) }
+}
+
+// ---------------------------------------------------------------------------
+// Member flags, slot signatures and trait constraints
+// ---------------------------------------------------------------------------
+
+pub fn r_member_kind(mut r: PickleReader) -> MemberKind fails { PickleError } {
+    match r_byte(mut r)? {
+        0u8 => .Member
+        1u8 => .PropertyGet
+        2u8 => .PropertySet
+        3u8 => .Constructor
+        4u8 => .ClassConstructor
+        _ => fail PickleError { message: "invalid member kind" }
+    }
+}
+
+pub fn r_member_flags(mut r: PickleReader) -> SynMemberFlags fails { PickleError } {
+    let is_instance = r_bool(mut r)?
+    let _unused = r_bool(mut r)?
+    let is_dispatch_slot = r_bool(mut r)?
+    let is_override_or_explicit_impl = r_bool(mut r)?
+    let is_final = r_bool(mut r)?
+    let member_kind = r_member_kind(mut r)?
+    SynMemberFlags { is_instance, is_dispatch_slot, is_override_or_explicit_impl, is_final, member_kind }
+}
+
+pub fn w_member_flags(mut w: PickleWriter, f: SynMemberFlags) {
+    w_bool(mut w, f.is_instance)
+    w_bool(mut w, false)
+    w_bool(mut w, f.is_dispatch_slot)
+    w_bool(mut w, f.is_override_or_explicit_impl)
+    w_bool(mut w, f.is_final)
+    let kind = match f.member_kind {
+        .Member => 0u8
+        .PropertyGet => 1u8
+        .PropertySet => 2u8
+        .Constructor => 3u8
+        .ClassConstructor => 4u8
+        .PropertyGetSet => 1u8
+    }
+    w_byte(mut w, kind)
+}
+
+pub fn r_slot_param(mut r: PickleReader) -> SlotParam fails { PickleError } {
+    let param_name = r_option_string(mut r)?
+    let param_type = r_ttype(mut r)?
+    let is_in = r_bool(mut r)?
+    let is_out = r_bool(mut r)?
+    let is_optional = r_bool(mut r)?
+    let attributes = r_attribs(mut r)?
+    SlotParam { param_name, param_type, is_in, is_out, is_optional, attributes }
+}
+
+pub fn w_slot_param(mut w: PickleWriter, p: SlotParam) {
+    w_option_string(mut w, p.param_name)
+    w_ttype(mut w, p.param_type, false)
+    w_bool(mut w, p.is_in)
+    w_bool(mut w, p.is_out)
+    w_bool(mut w, p.is_optional)
+    w_attribs(mut w, p.attributes)
+}
+
+pub fn r_slot_params_list_list(mut r: PickleReader) -> Vec<Vec<SlotParam>> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative slot parameter list" } }
+    let out = Vec.with_capacity<Vec<SlotParam>>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        let m = r_int32(mut r)?
+        if m < 0i32 { fail PickleError { message: "negative slot parameter group" } }
+        let grp = Vec.with_capacity<SlotParam>(m.to_u64())
+        let j = 0i32
+        while j < m {
+            grp.push(r_slot_param(mut r)?)
+            j += 1
+        }
+        out.push(grp)
+        i += 1
+    }
+    out
+}
+
+pub fn w_slot_params_list_list(mut w: PickleWriter, x: Vec<Vec<SlotParam>>) {
+    w_int32(mut w, x.len().to_i32())
+    for grp in x {
+        w_int32(mut w, grp.len().to_i32())
+        for p in grp { w_slot_param(mut w, p) }
+    }
+}
+
+pub fn r_slotsig(mut r: PickleReader) -> SlotSig fails { PickleError } {
+    let method_name = r_string(mut r)?
+    let declaring_type = r_ttype(mut r)?
+    let class_typars = r_typar_specs(mut r)?
+    let method_typars = r_typar_specs(mut r)?
+    let formal_params = r_slot_params_list_list(mut r)?
+    let formal_return = r_option_ty(mut r)?
+    SlotSig { method_name, declaring_type, class_typars, method_typars, formal_params, formal_return }
+}
+
+pub fn w_slotsig(mut w: PickleWriter, s: SlotSig) {
+    w_string(mut w, s.method_name)
+    w_ttype(mut w, s.declaring_type, false)
+    w_tyar_specs(mut w, s.class_typars)
+    w_tyar_specs(mut w, s.method_typars)
+    w_slot_params_list_list(mut w, s.formal_params)
+    w_option_ty(mut w, s.formal_return, false)
+}
+
+pub fn r_trait_sln(mut r: PickleReader) -> TraitConstraintSln fails { PickleError } {
+    let tag = r_byte(mut r)?
+    match tag {
+        0u8 => {
+            let ty = r_ttype(mut r)?
+            let ext_opt = r_option_il_type_ref(mut r)?
+            let il_method_ref = r_il_method_ref(mut r)?
+            let minst = r_tys(mut r)?
+            .IlMethSln { ty, ext_opt, il_method_ref, minst, static_ty_opt: .None }
+        }
+        1u8 => {
+            let ty = r_ttype(mut r)?
+            let vref = r_vref(mut r)?
+            let minst = r_tys(mut r)?
+            .FsMethSln { ty, vref, minst, static_ty_opt: .None }
+        }
+        2u8 => .BuiltInSln
+        3u8 => .ClosedExprSln { expr: Box.new(r_expr(mut r)?) }
+        4u8 => {
+            let tinst = r_tys(mut r)?
+            let rfref = r_rfref(mut r)?
+            let is_set_prop = r_bool(mut r)?
+            .FsRecdFieldSln { tinst, rfref, is_set_prop }
+        }
+        5u8 => {
+            let anon_info = r_anon_info_id(mut r)?
+            let tinst = r_tys(mut r)?
+            let index = r_int32(mut r)?
+            .FsAnonRecdFieldSln { anon_info, tinst, index }
+        }
+        6u8 => {
+            let ty = r_ttype(mut r)?
+            let ext_opt = r_option_il_type_ref(mut r)?
+            let il_method_ref = r_il_method_ref(mut r)?
+            let minst = r_tys(mut r)?
+            let static_ty_opt = r_ttype(mut r)?
+            .IlMethSln { ty, ext_opt, il_method_ref, minst, static_ty_opt: .Some(static_ty_opt) }
+        }
+        7u8 => {
+            let ty = r_ttype(mut r)?
+            let vref = r_vref(mut r)?
+            let minst = r_tys(mut r)?
+            let static_ty_opt = r_ttype(mut r)?
+            .FsMethSln { ty, vref, minst, static_ty_opt: .Some(static_ty_opt) }
+        }
+        _ => fail PickleError { message: "invalid trait constraint solution tag" }
+    }
+}
+
+pub fn w_trait_sln(mut w: PickleWriter, x: TraitConstraintSln) {
+    match x {
+        .IlMethSln { ty, ext_opt, il_method_ref, minst, static_ty_opt } => {
+            match static_ty_opt {
+                .None => {
+                    w_byte(mut w, 0u8)
+                    w_ttype(mut w, ty, false)
+                    w_option_il_type_ref(mut w, ext_opt)
+                    w_il_method_ref(mut w, il_method_ref)
+                    w_tys(mut w, minst)
+                }
+                .Some(sty) => {
+                    w_byte(mut w, 6u8)
+                    w_ttype(mut w, ty, false)
+                    w_option_il_type_ref(mut w, ext_opt)
+                    w_il_method_ref(mut w, il_method_ref)
+                    w_tys(mut w, minst)
+                    w_ttype(mut w, sty, false)
+                }
+            }
+        }
+        .FsMethSln { ty, vref, minst, static_ty_opt } => {
+            match static_ty_opt {
+                .None => {
+                    w_byte(mut w, 1u8)
+                    w_ttype(mut w, ty, false)
+                    w_vref(mut w, vref)
+                    w_tys(mut w, minst)
+                }
+                .Some(sty) => {
+                    w_byte(mut w, 7u8)
+                    w_ttype(mut w, ty, false)
+                    w_vref(mut w, vref)
+                    w_tys(mut w, minst)
+                    w_ttype(mut w, sty, false)
+                }
+            }
+        }
+        .BuiltInSln => w_byte(mut w, 2u8)
+        .ClosedExprSln { expr } => {
+            w_byte(mut w, 3u8)
+            w_expr(mut w, expr.get().clone())
+        }
+        .FsRecdFieldSln { tinst, rfref, is_set_prop } => {
+            w_byte(mut w, 4u8)
+            w_tys(mut w, tinst)
+            w_rfref(mut w, rfref)
+            w_bool(mut w, is_set_prop)
+        }
+        .FsAnonRecdFieldSln { anon_info, tinst, index } => {
+            w_byte(mut w, 5u8)
+            w_anon_info_ref(mut w, anon_info)
+            w_tys(mut w, tinst)
+            w_int32(mut w, index)
+        }
+    }
+}
+
+pub fn r_trait(mut r: PickleReader) -> TraitConstraintInfo fails { PickleError } {
+    let support_tys = r_tys(mut r)?
+    let member_name = r_string(mut r)?
+    let member_flags = r_member_flags(mut r)?
+    let obj_and_arg_tys = r_tys(mut r)?
+    let return_ty = r_option_ty(mut r)?
+    let solution = r_option_trait_sln(mut r)?
+    TraitConstraintInfo { support_tys, member_name, member_flags, obj_and_arg_tys, return_ty, solution }
+}
+
+pub fn w_trait(mut w: PickleWriter, t: TraitConstraintInfo) {
+    w_tys(mut w, t.support_tys)
+    w_string(mut w, t.member_name)
+    w_member_flags(mut w, t.member_flags)
+    w_tys(mut w, t.obj_and_arg_tys)
+    w_option_ty(mut w, t.return_ty, false)
+    match t.solution {
+        .None => w_byte(mut w, 0u8)
+        .Some(s) => {
+            w_byte(mut w, 1u8)
+            w_trait_sln(mut w, s)
+        }
+    }
+}
+
+pub fn r_option_trait_sln(mut r: PickleReader) -> Option<TraitConstraintSln> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_trait_sln(mut r)?) }
+    else { fail PickleError { message: "invalid trait solution option tag" } }
+}
+
+pub fn r_option_il_type_ref(mut r: PickleReader) -> Option<il.ILTypeRef> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_il_type_ref(mut r)?) }
+    else { fail PickleError { message: "invalid IL type ref option tag" } }
+}
+
+pub fn w_option_il_type_ref(mut w: PickleWriter, x: Option<il.ILTypeRef>) {
+    match x {
+        .None => w_byte(mut w, 0u8)
+        .Some(t) => {
+            w_byte(mut w, 1u8)
+            w_il_type_ref(mut w, t)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Constants and attributes
+// ---------------------------------------------------------------------------
+
+pub fn r_const(mut r: PickleReader) -> Const fails { PickleError } {
+    let tag = r_byte(mut r)?
+    match tag {
+        0u8 => .Bool { value: r_bool(mut r)? }
+        1u8 => .SByte { value: r_i8(mut r)? }
+        2u8 => .Byte { value: r_u8(mut r)? }
+        3u8 => .Int16 { value: r_i16(mut r)? }
+        4u8 => .UInt16 { value: r_u16(mut r)? }
+        5u8 => .Int32 { value: r_int32(mut r)? }
+        6u8 => .UInt32 { value: r_u32(mut r)? }
+        7u8 => .Int64 { value: r_i64(mut r)? }
+        8u8 => .UInt64 { value: r_u64(mut r)? }
+        9u8 => .IntPtr { value: r_i64(mut r)? }
+        10u8 => .UIntPtr { value: r_u64(mut r)? }
+        11u8 => .Single { bits: r_u32(mut r)? }
+        12u8 => .Double { bits: r_i64(mut r)?.to_u64() }
+        13u8 => .Char { value: r_u16(mut r)? }
+        14u8 => .String { value: r_string(mut r)? }
+        15u8 => .Unit
+        16u8 => .Zero
+        17u8 => .Decimal { bits: r_raw_int_array(mut r)? }
+        _ => fail PickleError { message: "invalid constant tag" }
+    }
+}
+
+pub fn w_const(mut w: PickleWriter, c: Const) {
+    match c {
+        .Bool { value } => { w_byte(mut w, 0u8); w_bool(mut w, value) }
+        .SByte { value } => { w_byte(mut w, 1u8); w_i8(mut w, value) }
+        .Byte { value } => { w_byte(mut w, 2u8); w_u8(mut w, value) }
+        .Int16 { value } => { w_byte(mut w, 3u8); w_i16(mut w, value) }
+        .UInt16 { value } => { w_byte(mut w, 4u8); w_u16(mut w, value) }
+        .Int32 { value } => { w_byte(mut w, 5u8); w_int32(mut w, value) }
+        .UInt32 { value } => { w_byte(mut w, 6u8); w_u32(mut w, value) }
+        .Int64 { value } => { w_byte(mut w, 7u8); w_int64(mut w, value) }
+        .UInt64 { value } => { w_byte(mut w, 8u8); w_u64(mut w, value) }
+        .IntPtr { value } => { w_byte(mut w, 9u8); w_int64(mut w, value) }
+        .UIntPtr { value } => { w_byte(mut w, 10u8); w_u64(mut w, value) }
+        .Single { bits } => { w_byte(mut w, 11u8); w_int32(mut w, bits.to_i32()) }
+        .Double { bits } => { w_byte(mut w, 12u8); w_int64(mut w, bits.to_i64()) }
+        .Char { value } => { w_byte(mut w, 13u8); w_u16(mut w, value) }
+        .String { value } => { w_byte(mut w, 14u8); w_string(mut w, value) }
+        .Unit => w_byte(mut w, 15u8)
+        .Zero => w_byte(mut w, 16u8)
+        .Decimal { bits } => {
+            w_byte(mut w, 17u8)
+            w_int32(mut w, bits.len().to_i32())
+            for b in bits { w_int32(mut w, b) }
+        }
+    }
+}
+
+pub fn r_option_const(mut r: PickleReader) -> Option<Const> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_const(mut r)?) }
+    else { fail PickleError { message: "invalid const option tag" } }
+}
+
+pub fn w_option_const(mut w: PickleWriter, x: Option<Const>) {
+    match x {
+        .None => w_byte(mut w, 0u8)
+        .Some(c) => { w_byte(mut w, 1u8); w_const(mut w, c) }
+    }
+}
+
+pub fn r_attrib_kind(mut r: PickleReader) -> AttribKind fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .IlAttrib { method: r_il_method_ref(mut r)? } }
+    else if tag == 1u8 { .FsAttrib { vref: r_vref(mut r)? } }
+    else { fail PickleError { message: "invalid attribute kind tag" } }
+}
+
+pub fn w_attrib_kind(mut w: PickleWriter, k: AttribKind) {
+    match k {
+        .IlAttrib { method } => { w_byte(mut w, 0u8); w_il_method_ref(mut w, method) }
+        .FsAttrib { vref } => { w_byte(mut w, 1u8); w_vref(mut w, vref) }
+    }
+}
+
+pub fn r_attrib_expr(mut r: PickleReader) -> AttribExpr fails { PickleError } {
+    let source = r_expr(mut r)?
+    let evaluated = r_expr(mut r)?
+    AttribExpr.AttribExpr { source, evaluated }
+}
+
+pub fn normalize_attrib_source(w: PickleWriter, e: Expr) -> Expr {
+    match e {
+        .Val { val_ref, .. } => match val_ref {
+            .Local { id } => {
+                let v = w.model.val_(id)
+                match v.const_ {
+                    .Some(c) => Expr.Const { value: c, ty: v.ty.clone() }
+                    .None => e.clone()
+                }
+            }
+            .NonLocal { .. } => e.clone()
+        }
+        _ => e.clone()
+    }
+}
+
+pub fn w_attrib_expr(mut w: PickleWriter, x: AttribExpr) {
+    match x {
+        .AttribExpr { source, evaluated } => {
+            let src = normalize_attrib_source(w, source)
+            w_expr(mut w, src)
+            w_expr(mut w, evaluated)
+        }
+    }
+}
+
+pub fn r_attrib_named_arg(mut r: PickleReader) -> AttribNamedArg fails { PickleError } {
+    let name = r_string(mut r)?
+    let ty = r_ttype(mut r)?
+    let is_field = r_bool(mut r)?
+    let value = r_attrib_expr(mut r)?
+    AttribNamedArg { name, ty, is_field, value }
+}
+
+pub fn w_attrib_named_arg(mut w: PickleWriter, x: AttribNamedArg) {
+    w_string(mut w, x.name)
+    w_ttype(mut w, x.ty, false)
+    w_bool(mut w, x.is_field)
+    w_attrib_expr(mut w, x.value)
+}
+
+pub fn r_attrib(mut r: PickleReader) -> Attrib fails { PickleError } {
+    let tycon_ref = r_tcref(mut r)?
+    let kind = r_attrib_kind(mut r)?
+    let n1 = r_int32(mut r)?
+    if n1 < 0i32 { fail PickleError { message: "negative attribute arg list" } }
+    let unnamed_args = Vec.with_capacity<AttribExpr>(n1.to_u64())
+    let i = 0i32
+    while i < n1 {
+        unnamed_args.push(r_attrib_expr(mut r)?)
+        i += 1
+    }
+    let n2 = r_int32(mut r)?
+    if n2 < 0i32 { fail PickleError { message: "negative attribute named arg list" } }
+    let prop_val = Vec.with_capacity<AttribNamedArg>(n2.to_u64())
+    let j = 0i32
+    while j < n2 {
+        prop_val.push(r_attrib_named_arg(mut r)?)
+        j += 1
+    }
+    let applied = r_bool(mut r)?
+    Attrib.Attrib {
+        tycon_ref
+        kind
+        unnamed_args
+        prop_val
+        applied_to_getter_or_setter: applied
+        range: PRange.dummy()
+    }
+}
+
+pub fn w_attrib(mut w: PickleWriter, a: Attrib) {
+    match a {
+        .Attrib { tycon_ref, kind, unnamed_args, prop_val, applied_to_getter_or_setter, .. } => {
+            w_tcref(mut w, tycon_ref)
+            w_attrib_kind(mut w, kind)
+            w_int32(mut w, unnamed_args.len().to_i32())
+            for e in unnamed_args { w_attrib_expr(mut w, e) }
+            w_int32(mut w, prop_val.len().to_i32())
+            for a2 in prop_val { w_attrib_named_arg(mut w, a2) }
+            w_bool(mut w, applied_to_getter_or_setter)
+        }
+    }
+}
+
+pub fn r_attribs_count(mut r: PickleReader, n: i32) -> Vec<Attrib> fails { PickleError } {
+    let out = Vec.with_capacity<Attrib>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        out.push(r_attrib(mut r)?)
+        i += 1
+    }
+    out
+}
+
+pub fn r_attribs(mut r: PickleReader) -> Vec<Attrib> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative attribute list" } }
+    r_attribs_count(mut r, n)?
+}
+
+pub fn r_attribs_ext(mut r: PickleReader) -> (Option<PXmlDoc>, Vec<Attrib>) fails { PickleError } {
+    let n = r_int32(mut r)?
+    let bits = n.to_u32()
+    let has_extra = (bits & 0x80000000u32) != 0u32
+    let count = (bits & 0x7FFFFFFFu32).to_i32()
+    let extra: Option<PXmlDoc> = if has_extra {
+        let d = r_xmldoc(mut r)?
+        Option.Some(d)
+    } else {
+        Option.None
+    }
+    (extra, r_attribs_count(mut r, count)?)
+}
+
+pub fn w_attribs(mut w: PickleWriter, xs: Vec<Attrib>) {
+    w_int32(mut w, xs.len().to_i32())
+    for a in xs { w_attrib(mut w, a) }
+}
+
+pub fn w_attribs_ext(mut w: PickleWriter, in_mem: bool, doc: PXmlDoc, xs: Vec<Attrib>) {
+    let mut_bits = xs.len().to_u32()
+    let bits = if in_mem { mut_bits | 0x80000000u32 } else { mut_bits }
+    w_int32(mut w, bits.to_i32())
+    if in_mem { w_xmldoc(mut w, doc) }
+    for a in xs { w_attrib(mut w, a) }
+}
+
+// ---------------------------------------------------------------------------
+// Access paths, record fields, union cases and type representations
+// ---------------------------------------------------------------------------
+
+pub fn r_istype(mut r: PickleReader) -> ModuleOrNamespaceKind fails { PickleError } {
+    match r_byte(mut r)? {
+        0u8 => .FSharpModuleWithSuffix
+        1u8 => .ModuleOrType
+        2u8 => .Namespace
+        _ => fail PickleError { message: "invalid module-or-namespace kind" }
+    }
+}
+
+pub fn w_istype(mut w: PickleWriter, k: ModuleOrNamespaceKind) {
+    let tag = match k {
+        .FSharpModuleWithSuffix => 0u8
+        .ModuleOrType => 1u8
+        .Namespace => 2u8
+    }
+    w_byte(mut w, tag)
+}
+
+pub fn r_cpath(mut r: PickleReader) -> CompilationPath fails { PickleError } {
+    let scope = r_il_scope_ref(mut r)?
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative compilation path" } }
+    let access = Vec.with_capacity<(str, ModuleOrNamespaceKind)>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        let name = r_string(mut r)?
+        let kind = r_istype(mut r)?
+        access.push((name, kind))
+        i += 1
+    }
+    CompilationPath { scope, access }
+}
+
+pub fn w_cpath(mut w: PickleWriter, p: CompilationPath) {
+    w_il_scope_ref(mut w, p.scope, w.primary_assembly_ref)
+    w_int32(mut w, p.access.len().to_i32())
+    for x in p.access {
+        w_string(mut w, x.0)
+        w_istype(mut w, x.1)
+    }
+}
+
+pub fn r_option_cpath(mut r: PickleReader) -> Option<CompilationPath> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_cpath(mut r)?) }
+    else { fail PickleError { message: "invalid compilation path option" } }
+}
+
+pub fn w_option_cpath(mut w: PickleWriter, p: Option<CompilationPath>) {
+    match p {
+        .None => w_byte(mut w, 0u8)
+        .Some(cp) => {
+            w_byte(mut w, 1u8)
+            w_cpath(mut w, cp)
+        }
+    }
+}
+
+pub fn r_access(mut r: PickleReader) -> Vec<CompilationPath> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative accessibility list" } }
+    let out = Vec.with_capacity<CompilationPath>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        out.push(r_cpath(mut r)?)
+        i += 1
+    }
+    out
+}
+
+pub fn w_access(mut w: PickleWriter, xs: Vec<CompilationPath>) {
+    w_int32(mut w, xs.len().to_i32())
+    for cp in xs { w_cpath(mut w, cp) }
+}
+
+pub fn r_option_pubpath(mut r: PickleReader) -> Option<Vec<str>> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 {
+        let idx = r_int32(mut r)?
+        if idx < 0i32 || idx.to_u64() >= r.tables.pubpaths.len() {
+            fail PickleError { message: "pubpath table index out of range" }
+        }
+        .Some(r.tables.pubpaths[idx.to_u64()].clone())
+    } else { fail PickleError { message: "invalid pubpath option tag" } }
+}
+
+pub fn r_recdfield_table(mut r: PickleReader) -> Vec<RecdField> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative record field table" } }
+    let out = Vec.with_capacity<RecdField>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        out.push(r_recdfield_spec(mut r)?)
+        i += 1
+    }
+    out
+}
+
+pub fn w_recdfield_table(mut w: PickleWriter, xs: Vec<RecdField>) {
+    w_int32(mut w, xs.len().to_i32())
+    for x in xs { w_recdfield_spec(mut w, x) }
+}
+
+pub fn r_recdfield_spec(mut r: PickleReader) -> RecdField fails { PickleError } {
+    let mutable_ = r_bool(mut r)?
+    let volatile = r_bool(mut r)?
+    let ty = r_ttype(mut r)?
+    let static_ = r_bool(mut r)?
+    let secret = r_bool(mut r)?
+    let const_ = r_option_const(mut r)?
+    let id = r_ident(mut r)?
+    let (xdoc, pattribs) = r_attribs_ext(mut r)?
+    let fattribs = r_attribs(mut r)?
+    let xmldocsig = r_string(mut r)?
+    let access = r_access(mut r)?
+    RecdField {
+        mutable_
+        volatile
+        ty
+        static_
+        secret
+        const_
+        id
+        pattribs
+        fattribs
+        xmldocsig
+        access
+        xmldoc: xdoc ?? PXmlDoc.empty()
+    }
+}
+
+pub fn w_recdfield_spec(mut w: PickleWriter, x: RecdField) {
+    w_bool(mut w, x.mutable_)
+    w_bool(mut w, x.volatile)
+    w_ttype(mut w, x.ty, false)
+    w_bool(mut w, x.static_)
+    w_bool(mut w, x.secret)
+    w_option_const(mut w, x.const_)
+    w_ident(mut w, x.id)
+    w_attribs_ext(mut w, w.in_mem, x.xmldoc, x.pattribs)
+    w_attribs(mut w, x.fattribs)
+    w_string(mut w, x.xmldocsig)
+    w_access(mut w, x.access)
+}
+
+pub fn r_unioncase_spec(mut r: PickleReader) -> UnionCase fails { PickleError } {
+    let fields = r_recdfield_table(mut r)?
+    let return_type = r_ttype(mut r)?
+    let _compiled_name = r_string(mut r)?
+    let id = r_ident(mut r)?
+    let (xdoc, attribs) = r_attribs_ext(mut r)?
+    let xmldocsig = r_string(mut r)?
+    let accessibility = r_access(mut r)?
+    UnionCase {
+        fields
+        return_type
+        id
+        attribs
+        own_xmldoc: xdoc ?? PXmlDoc.empty()
+        xmldocsig
+        accessibility
+    }
+}
+
+fn union_case_compiled_name(id: str) -> str {
+    if id == "op_ColonColon" { "Cons".clone() }
+    else if id == "op_Nil" { "Empty".clone() }
+    else { id.clone() }
+}
+
+pub fn w_unioncase_spec(mut w: PickleWriter, x: UnionCase) {
+    w_recdfield_table(mut w, x.fields)
+    w_ttype(mut w, x.return_type, false)
+    w_string(mut w, union_case_compiled_name(x.id.text))
+    w_ident(mut w, x.id)
+    w_attribs_ext(mut w, w.in_mem, x.own_xmldoc, x.attribs)
+    w_string(mut w, x.xmldocsig)
+    w_access(mut w, x.accessibility)
+}
+
+pub fn r_exnc_repr(mut r: PickleReader) -> ExceptionInfo fails { PickleError } {
+    let tag = r_byte(mut r)?
+    match tag {
+        0u8 => .TExnAbbrevRepr { entity: r_tcref(mut r)? }
+        1u8 => .TExnAsmRepr { typeref: r_il_type_ref(mut r)? }
+        2u8 => .TExnFresh { fields: r_recdfield_table(mut r)? }
+        3u8 => .TExnNone
+        _ => fail PickleError { message: "invalid exception representation tag" }
+    }
+}
+
+pub fn w_exnc_repr(mut w: PickleWriter, e: ExceptionInfo) {
+    match e {
+        .TExnAbbrevRepr { entity } => { w_byte(mut w, 0u8); w_tcref(mut w, entity) }
+        .TExnAsmRepr { typeref } => { w_byte(mut w, 1u8); w_il_type_ref(mut w, typeref) }
+        .TExnFresh { fields } => { w_byte(mut w, 2u8); w_recdfield_table(mut w, fields) }
+        .TExnNone => w_byte(mut w, 3u8)
+    }
+}
+
+pub fn r_fsharp_tycon_kind(mut r: PickleReader) -> FSharpTyconKind fails { PickleError } {
+    match r_byte(mut r)? {
+        0u8 => .Class
+        1u8 => .Interface
+        2u8 => .Struct
+        3u8 => .Delegate { slot_sig: r_slotsig(mut r)? }
+        4u8 => .Enum
+        5u8 => .Union
+        6u8 => .Record
+        _ => fail PickleError { message: "invalid F# tycon kind tag" }
+    }
+}
+
+pub fn w_fsharp_tycon_kind(mut w: PickleWriter, k: FSharpTyconKind) {
+    match k {
+        .Class => w_byte(mut w, 0u8)
+        .Interface => w_byte(mut w, 1u8)
+        .Struct => w_byte(mut w, 2u8)
+        .Delegate { slot_sig } => { w_byte(mut w, 3u8); w_slotsig(mut w, slot_sig) }
+        .Enum => w_byte(mut w, 4u8)
+        .Union => w_byte(mut w, 5u8)
+        .Record => w_byte(mut w, 6u8)
+    }
+}
+
+pub fn r_tycon_objmodel_data(mut r: PickleReader) -> (FSharpTyconKind, Vec<ValRef>, Vec<RecdField>) fails { PickleError } {
+    let kind = r_fsharp_tycon_kind(mut r)?
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative vslots list" } }
+    let vslots = Vec.with_capacity<ValRef>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        vslots.push(r_vref(mut r)?)
+        i += 1
+    }
+    let rfields = r_recdfield_table(mut r)?
+    (kind, vslots, rfields)
+}
+
+pub fn w_tycon_objmodel_data(mut w: PickleWriter, kind: FSharpTyconKind, vslots: Vec<ValRef>, rfields: Vec<RecdField>) {
+    w_fsharp_tycon_kind(mut w, kind)
+    w_int32(mut w, vslots.len().to_i32())
+    for v in vslots { w_vref(mut w, v) }
+    w_recdfield_table(mut w, rfields)
+}
+
+pub fn r_tycon_repr_pending(mut r: PickleReader) -> (TyconRepresentation, bool) fails { PickleError } {
+    let tag1 = r_byte(mut r)?
+    if tag1 == 0u8 {
+        (.NoRepr, false)
+    } else if tag1 == 1u8 {
+        let tag2 = r_byte(mut r)?
+        match tag2 {
+            0u8 => {
+                let rfields = r_recdfield_table(mut r)?
+                (TyconRepresentation.FSharp { kind: .Record, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields }, false)
+            }
+            1u8 => {
+                let n = r_int32(mut r)?
+                if n < 0i32 { fail PickleError { message: "negative union case list" } }
+                let cases = Vec.with_capacity<UnionCase>(n.to_u64())
+                let i = 0i32
+                while i < n {
+                    cases.push(r_unioncase_spec(mut r)?)
+                    i += 1
+                }
+                (TyconRepresentation.FSharp { kind: .Union, cases, vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }, false)
+            }
+            2u8 => (TyconRepresentation.AsmRepr { il_type: r_il_type(mut r)? }, true)
+            3u8 => {
+                let (kind, vslots, rfields) = r_tycon_objmodel_data(mut r)?
+                (TyconRepresentation.FSharp { kind, cases: Vec.new<UnionCase>(), vslots, rfields }, false)
+            }
+            4u8 => (TyconRepresentation.MeasureableRepr { ty: r_ttype(mut r)? }, false)
+            _ => fail PickleError { message: "invalid tycon representation tag2" }
+        }
+    } else if tag1 == 2u8 {
+        let n = r_int32(mut r)?
+        if n < 0i32 { fail PickleError { message: "negative union case array" } }
+        let cases = Vec.with_capacity<UnionCase>(n.to_u64())
+        let i = 0i32
+        while i < n {
+            cases.push(r_unioncase_spec(mut r)?)
+            i += 1
+        }
+        let (kind, vslots, rfields) = r_tycon_objmodel_data(mut r)?
+        (TyconRepresentation.FSharp { kind, cases, vslots, rfields }, false)
+    } else {
+        fail PickleError { message: "invalid tycon representation tag1" }
+    }
+}
+
+pub fn w_tycon_repr(mut w: PickleWriter, r: TyconRepresentation) -> bool {
+    match r {
+        .NoRepr => { w_byte(mut w, 0u8); false }
+        .AsmRepr { il_type } => {
+            w_byte(mut w, 1u8)
+            w_byte(mut w, 2u8)
+            w_il_type(mut w, il_type)
+            false
+        }
+        .MeasureableRepr { ty } => {
+            w_byte(mut w, 1u8)
+            w_byte(mut w, 4u8)
+            w_ttype(mut w, ty, false)
+            false
+        }
+        .IlObjectRepr { il_type } => {
+            // The reference writer rejects TILObjectRepr; discover this loudly.
+            w_byte(mut w, 1u8)
+            w_byte(mut w, 2u8)
+            w_il_type(mut w, il_type)
+            true
+        }
+        .FSharp { kind, cases, vslots, rfields } => {
+            match kind {
+                .Record => {
+                    w_byte(mut w, 1u8)
+                    w_byte(mut w, 0u8)
+                    w_recdfield_table(mut w, rfields)
+                    false
+                }
+                .Union if rfields.len() == 0u64 => {
+                    w_byte(mut w, 1u8)
+                    w_byte(mut w, 1u8)
+                    w_int32(mut w, cases.len().to_i32())
+                    for c in cases { w_unioncase_spec(mut w, c) }
+                    false
+                }
+                .Union => {
+                    w_byte(mut w, 2u8)
+                    w_int32(mut w, cases.len().to_i32())
+                    for c in cases { w_unioncase_spec(mut w, c) }
+                    w_tycon_objmodel_data(mut w, kind, vslots, rfields)
+                    false
+                }
+                _ => {
+                    w_byte(mut w, 1u8)
+                    w_byte(mut w, 3u8)
+                    w_tycon_objmodel_data(mut w, kind, vslots, rfields)
+                    false
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Type augmentation, entities, values
+// ---------------------------------------------------------------------------
+
+pub fn r_option_vref(mut r: PickleReader) -> Option<ValRef> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_vref(mut r)?) }
+    else { fail PickleError { message: "invalid value ref option tag" } }
+}
+
+pub fn w_option_vref(mut w: PickleWriter, x: Option<ValRef>) {
+    match x {
+        .None => w_byte(mut w, 0u8)
+        .Some(v) => { w_byte(mut w, 1u8); w_vref(mut w, v) }
+    }
+}
+
+pub fn r_option_vref_pair(mut r: PickleReader) -> Option<(ValRef, ValRef)> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 {
+        let a = r_vref(mut r)?
+        let b = r_vref(mut r)?
+        .Some((a, b))
+    } else { fail PickleError { message: "invalid value ref pair option tag" } }
+}
+
+pub fn w_option_vref_pair(mut w: PickleWriter, x: Option<(ValRef, ValRef)>) {
+    match x {
+        .None => w_byte(mut w, 0u8)
+        .Some(p) => {
+            w_byte(mut w, 1u8)
+            w_vref(mut w, p.0)
+            w_vref(mut w, p.1)
+        }
+    }
+}
+
+pub fn r_option_vref_triple(mut r: PickleReader) -> Option<(ValRef, ValRef, ValRef)> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 {
+        let a = r_vref(mut r)?
+        let b = r_vref(mut r)?
+        let c = r_vref(mut r)?
+        .Some((a, b, c))
+    } else { fail PickleError { message: "invalid value ref triple option tag" } }
+}
+
+pub fn w_option_vref_triple(mut w: PickleWriter, x: Option<(ValRef, ValRef, ValRef)>) {
+    match x {
+        .None => w_byte(mut w, 0u8)
+        .Some(p) => {
+            w_byte(mut w, 1u8)
+            w_vref(mut w, p.0)
+            w_vref(mut w, p.1)
+            w_vref(mut w, p.2)
+        }
+    }
+}
+
+pub fn r_tcaug(mut r: PickleReader) -> TyconAugmentation fails { PickleError } {
+    let compare = r_option_vref_pair(mut r)?
+    let compare_withc = r_option_vref(mut r)?
+    let hash_and_equals_withc = r_option_vref_triple(mut r)?
+    let equals = r_option_vref_pair(mut r)?
+    let nc = r_int32(mut r)?
+    if nc < 0i32 { fail PickleError { message: "negative adhoc member list" } }
+    let adhoc = Vec.with_capacity<(str, ValRef)>(nc.to_u64())
+    let i = 0i32
+    while i < nc {
+        let name = r_string(mut r)?
+        let vref = r_vref(mut r)?
+        adhoc.push((name, vref))
+        i += 1
+    }
+    let ni = r_int32(mut r)?
+    if ni < 0i32 { fail PickleError { message: "negative interface list" } }
+    let interfaces = Vec.with_capacity<(TType, bool)>(ni.to_u64())
+    let j = 0i32
+    while j < ni {
+        let ty = r_ttype(mut r)?
+        let b = r_bool(mut r)?
+        interfaces.push((ty, b))
+        j += 1
+    }
+    let super = r_option_ty(mut r)?
+    let is_abstract = r_bool(mut r)?
+    let _space = r_byte(mut r)?
+    TyconAugmentation { compare, compare_withc, hash_and_equals_withc, equals, adhoc, interfaces, super, is_abstract }
+}
+
+pub fn val_data_logical_name(v: ValData) -> str {
+    match v.member_info {
+        .Some(mi) => {
+            if mi.implemented_slot_sigs.len() > 0u64 {
+                mi.implemented_slot_sigs[0u64].method_name.clone()
+            } else {
+                v.logical_name.clone()
+            }
+        }
+        .None => v.logical_name.clone()
+    }
+}
+
+pub fn val_ref_logical_name(w: PickleWriter, v: ValRef) -> str {
+    match v {
+        .Local { id } => val_data_logical_name(w.model.val_(id))
+        .NonLocal { nlr } => nlr.item_key.logical_name.clone()
+    }
+}
+
+pub fn w_tcaug(mut w: PickleWriter, t: TyconAugmentation) {
+    w_option_vref_pair(mut w, t.compare)
+    w_option_vref(mut w, t.compare_withc)
+    w_option_vref_triple(mut w, t.hash_and_equals_withc)
+    w_option_vref_pair(mut w, t.equals)
+    w_int32(mut w, t.adhoc.len().to_i32())
+    for pair in t.adhoc {
+        let logical = val_ref_logical_name(w, pair.1)
+        w_string(mut w, logical)
+        w_vref(mut w, pair.1)
+    }
+    w_int32(mut w, t.interfaces.len().to_i32())
+    for itf in t.interfaces {
+        w_ttype(mut w, itf.0, false)
+        w_bool(mut w, itf.1)
+    }
+    w_option_ty(mut w, t.super, false)
+    w_bool(mut w, t.is_abstract)
+    w_byte(mut w, 0u8)
+}
+
+pub fn r_kind(mut r: PickleReader) -> TyparKind fails { PickleError } {
+    match r_byte(mut r)? {
+        0u8 => .Type
+        1u8 => .Measure
+        _ => fail PickleError { message: "invalid typar kind" }
+    }
+}
+
+pub fn w_kind(mut w: PickleWriter, k: TyparKind) {
+    match k {
+        .Type => w_byte(mut w, 0u8)
+        .Measure => w_byte(mut w, 1u8)
+    }
+}
+
+fn r_lazy_header(mut r: PickleReader) -> Vec<u32> fails { PickleError } {
+    let h = Vec.with_capacity<u32>(7u64)
+    let i: u32 = 0u32
+    while i < 7u32 {
+        h.push(r_raw_u32(mut r)?)
+        i += 1u32
+    }
+    h
+}
+
+pub fn r_modul_typ(mut r: PickleReader) -> ModuleOrNamespaceType fails { PickleError } {
+    let kind = r_istype(mut r)?
+    let nv = r_int32(mut r)?
+    if nv < 0i32 { fail PickleError { message: "negative module value list" } }
+    let vals = Vec.with_capacity<u32>(nv.to_u64())
+    let i = 0i32
+    while i < nv {
+        vals.push(r_val_spec(mut r)?)
+        i += 1
+    }
+    let ne = r_int32(mut r)?
+    if ne < 0i32 { fail PickleError { message: "negative module entity list" } }
+    let entities = Vec.with_capacity<u32>(ne.to_u64())
+    let j = 0i32
+    while j < ne {
+        entities.push(r_entity_spec(mut r)?)
+        j += 1
+    }
+    ModuleOrNamespaceType { kind, vals, entities }
+}
+
+pub fn r_lazy_modul_typ(mut r: PickleReader) -> ModuleOrNamespaceType fails { PickleError } {
+    let _h = r_lazy_header(mut r)?
+    r_modul_typ(mut r)?
+}
+
+pub fn w_modul_typ(mut w: PickleWriter, m: ModuleOrNamespaceType) {
+    w_istype(mut w, m.kind)
+    w_int32(mut w, m.vals.len().to_i32())
+    for id in m.vals { w_val_spec(mut w, id) }
+    w_int32(mut w, m.entities.len().to_i32())
+    for id in m.entities { w_entity_spec(mut w, id) }
+}
+
+pub fn w_lazy_modul_typ(mut w: PickleWriter, m: ModuleOrNamespaceType) {
+    let p = w.main.len()
+    let _i: u32 = 0u32
+    while _i < 7u32 { w_raw_u32(mut w, 0u32); _i += 1u32 }
+    let start = w.main.len()
+    let e1 = w.entity_map.len().to_u32()
+    let p1 = w.typar_map.len().to_u32()
+    let v1 = w.val_map.len().to_u32()
+    w_modul_typ(mut w, m)
+    let len = (w.main.len() - start).to_u32()
+    let e2 = w.entity_map.len().to_u32()
+    let p2 = w.typar_map.len().to_u32()
+    let v2 = w.val_map.len().to_u32()
+    w_patch_raw_u32(mut w, p, len)
+    w_patch_raw_u32(mut w, p + 4u64, e1)
+    w_patch_raw_u32(mut w, p + 8u64, e2)
+    w_patch_raw_u32(mut w, p + 12u64, p1)
+    w_patch_raw_u32(mut w, p + 16u64, p2)
+    w_patch_raw_u32(mut w, p + 20u64, v1)
+    w_patch_raw_u32(mut w, p + 24u64, v2)
+}
+
+pub fn r_entity_spec_data(mut r: PickleReader) -> EntityData fails { PickleError } {
+    let typars = r_typar_specs(mut r)?
+    let logical_name = r_string(mut r)?
+    let compiled_name = r_option_string(mut r)?
+    let range = r_range(mut r)?
+    let _pubpath = r_option_pubpath(mut r)?
+    let accessibility = r_access(mut r)?
+    let repr_accessibility = r_access(mut r)?
+    let attribs = r_attribs(mut r)?
+    let (repr0, needs_flag) = r_tycon_repr_pending(mut r)?
+    let type_abbrev = r_option_ty(mut r)?
+    let tcaug = r_tcaug(mut r)?
+    let _xmldocsig = r_string(mut r)?
+    let kind = r_kind(mut r)?
+    let flags_raw = r_u64(mut r)?
+    let cpath = r_option_cpath(mut r)?
+    let modul_type = r_lazy_modul_typ(mut r)?
+    let exn_info = r_exnc_repr(mut r)?
+    let xmldoc = r_used_space1_xmldoc(mut r)? ?? PXmlDoc.empty()
+    let flagbit = (flags_raw & 16u64) != 0u64
+    let repr = if needs_flag && flagbit {
+        match repr0 {
+            .AsmRepr { il_type } => TyconRepresentation.IlObjectRepr { il_type: il_type.clone() }
+            _ => repr0.clone()
+        }
+    } else {
+        repr0.clone()
+    }
+    let flags_cleared = flags_raw & (0xFFFFFFFFFFFFFFFFu64 ^ 16u64)
+    let flags = flags_cleared | 4096u64
+    let stamp = r.model.new_stamp()
+    EntityData {
+        typars
+        logical_name
+        compiled_name
+        range
+        accessibility
+        repr_accessibility
+        attribs
+        tycon_repr: repr
+        type_abbrev
+        tcaug
+        kind
+        flags
+        cpath
+        modul_type
+        exn_info
+        xmldoc
+        stamp
+        il_def: .None
+    }
+}
+
+pub fn r_entity_spec(mut r: PickleReader) -> u32 fails { PickleError } {
+    let idx = r_int32(mut r)?
+    if idx < 0i32 || idx.to_u64() >= r.model.entities.len() {
+        fail PickleError { message: "entity declaration index out of range" }
+    }
+    let data = r_entity_spec_data(mut r)?
+    r.model.set_entity(idx.to_u32(), data)
+    idx.to_u32()
+}
+
+pub fn w_option_pubpath_derived(mut w: PickleWriter, cpath: Option<CompilationPath>, logical_name: str) {
+    match cpath {
+        .None => w_byte(mut w, 0u8)
+        .Some(cp) => {
+            let path = Vec.with_capacity<str>(cp.access.len() + 1u64)
+            for p in cp.access { path.push(p.0.clone()) }
+            path.push(logical_name.clone())
+            w_byte(mut w, 1u8)
+            let idx = intern_pubpath(mut w.tables, path)
+            w_int32(mut w, idx.to_i32())
+        }
+    }
+}
+
+pub fn w_entity_spec_data(mut w: PickleWriter, x: EntityData) {
+    w_tyar_specs(mut w, x.typars)
+    w_string(mut w, x.logical_name.clone())
+    w_option_string(mut w, x.compiled_name)
+    w_range(mut w, x.range)
+    w_option_pubpath_derived(mut w, x.cpath, x.logical_name.clone())
+    w_access(mut w, x.accessibility)
+    w_access(mut w, x.repr_accessibility)
+    w_attribs(mut w, x.attribs)
+    let flagbit = w_tycon_repr(mut w, x.tycon_repr)
+    w_option_ty(mut w, x.type_abbrev, false)
+    w_tcaug(mut w, x.tcaug)
+    w_string(mut w, "")
+    w_kind(mut w, x.kind)
+    let bits0 = x.flags & (0xFFFFFFFFFFFFFFFFu64 ^ 8132u64)
+    let bits = if flagbit { bits0 | 16u64 } else { bits0 }
+    w_int64(mut w, bits.to_i64())
+    w_option_cpath(mut w, x.cpath)
+    w_lazy_modul_typ(mut w, x.modul_type)
+    w_exnc_repr(mut w, x.exn_info)
+    w_used_space1(mut w, w.in_mem, x.xmldoc)
+}
+
+pub fn w_entity_spec(mut w: PickleWriter, id: u32) {
+    let data = w.model.entity(id)
+    let idx = map_find_or_add(mut w.entity_map, id)
+    w_int32(mut w, idx.to_i32())
+    w_entity_spec_data(mut w, data)
+}
+
+pub fn r_option_ident(mut r: PickleReader) -> Option<PIdent> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_ident(mut r)?) }
+    else { fail PickleError { message: "invalid ident option tag" } }
+}
+
+pub fn w_option_ident(mut w: PickleWriter, x: Option<PIdent>) {
+    match x {
+        .None => w_byte(mut w, 0u8)
+        .Some(i) => { w_byte(mut w, 1u8); w_ident(mut w, i) }
+    }
+}
+
+pub fn r_arg_repr_info(mut r: PickleReader) -> ArgReprInfo fails { PickleError } {
+    let attribs = r_attribs(mut r)?
+    let name = r_option_ident(mut r)?
+    ArgReprInfo { attribs, name }
+}
+
+pub fn w_arg_repr_info(mut w: PickleWriter, x: ArgReprInfo) {
+    w_attribs(mut w, x.attribs)
+    w_option_ident(mut w, x.name)
+}
+
+pub fn r_typar_repr_info(mut r: PickleReader) -> TyparReprInfo fails { PickleError } {
+    let ident = r_ident(mut r)?
+    let kind = r_kind(mut r)?
+    TyparReprInfo { ident, kind }
+}
+
+pub fn w_typar_repr_info(mut w: PickleWriter, x: TyparReprInfo) {
+    w_ident(mut w, x.ident)
+    w_kind(mut w, x.kind)
+}
+
+pub fn r_val_repr_info(mut r: PickleReader) -> ValReprInfo fails { PickleError } {
+    let np = r_int32(mut r)?
+    if np < 0i32 { fail PickleError { message: "negative val repr typar list" } }
+    let typars = Vec.with_capacity<TyparReprInfo>(np.to_u64())
+    let i = 0i32
+    while i < np {
+        typars.push(r_typar_repr_info(mut r)?)
+        i += 1
+    }
+    let na = r_int32(mut r)?
+    if na < 0i32 { fail PickleError { message: "negative val repr arg list" } }
+    let args = Vec.with_capacity<Vec<ArgReprInfo>>(na.to_u64())
+    let j = 0i32
+    while j < na {
+        let nb = r_int32(mut r)?
+        if nb < 0i32 { fail PickleError { message: "negative val repr arg group" } }
+        let grp = Vec.with_capacity<ArgReprInfo>(nb.to_u64())
+        let k = 0i32
+        while k < nb {
+            grp.push(r_arg_repr_info(mut r)?)
+            k += 1
+        }
+        args.push(grp)
+        j += 1
+    }
+    let result = r_arg_repr_info(mut r)?
+    ValReprInfo { typars, args, result }
+}
+
+pub fn w_val_repr_info(mut w: PickleWriter, x: ValReprInfo) {
+    w_int32(mut w, x.typars.len().to_i32())
+    for tp in x.typars { w_typar_repr_info(mut w, tp) }
+    w_int32(mut w, x.args.len().to_i32())
+    for grp in x.args {
+        w_int32(mut w, grp.len().to_i32())
+        for a in grp { w_arg_repr_info(mut w, a) }
+    }
+    w_arg_repr_info(mut w, x.result)
+}
+
+pub fn r_option_val_repr_info(mut r: PickleReader) -> Option<ValReprInfo> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_val_repr_info(mut r)?) }
+    else { fail PickleError { message: "invalid val repr option tag" } }
+}
+
+pub fn w_option_val_repr_info(mut w: PickleWriter, x: Option<ValReprInfo>) {
+    match x {
+        .None => w_byte(mut w, 0u8)
+        .Some(v) => { w_byte(mut w, 1u8); w_val_repr_info(mut w, v) }
+    }
+}
+
+pub fn r_parentref(mut r: PickleReader) -> ParentRef fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .ParentNone }
+    else if tag == 1u8 { .Parent { entity: r_tcref(mut r)? } }
+    else { fail PickleError { message: "invalid parent ref tag" } }
+}
+
+pub fn w_parentref(mut w: PickleWriter, p: ParentRef) {
+    match p {
+        .ParentNone => w_byte(mut w, 0u8)
+        .Parent { entity } => {
+            w_byte(mut w, 1u8)
+            w_tcref(mut w, entity)
+        }
+    }
+}
+
+pub fn r_val_member_info(mut r: PickleReader) -> ValMemberInfo fails { PickleError } {
+    let apparent_enclosing_entity = r_tcref(mut r)?
+    let member_flags = r_member_flags(mut r)?
+    let ns = r_int32(mut r)?
+    if ns < 0i32 { fail PickleError { message: "negative slot sig list" } }
+    let implemented_slot_sigs = Vec.with_capacity<SlotSig>(ns.to_u64())
+    let i = 0i32
+    while i < ns {
+        implemented_slot_sigs.push(r_slotsig(mut r)?)
+        i += 1
+    }
+    let is_implemented = r_bool(mut r)?
+    ValMemberInfo { apparent_enclosing_entity, member_flags, implemented_slot_sigs, is_implemented }
+}
+
+pub fn w_val_member_info(mut w: PickleWriter, m: ValMemberInfo) {
+    w_tcref(mut w, m.apparent_enclosing_entity)
+    w_member_flags(mut w, m.member_flags)
+    w_int32(mut w, m.implemented_slot_sigs.len().to_i32())
+    for s in m.implemented_slot_sigs { w_slotsig(mut w, s) }
+    w_bool(mut w, m.is_implemented)
+}
+
+pub fn r_option_val_member_info(mut r: PickleReader) -> Option<ValMemberInfo> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_val_member_info(mut r)?) }
+    else { fail PickleError { message: "invalid member info option tag" } }
+}
+
+pub fn w_option_val_member_info(mut w: PickleWriter, x: Option<ValMemberInfo>) {
+    match x {
+        .None => w_byte(mut w, 0u8)
+        .Some(m) => { w_byte(mut w, 1u8); w_val_member_info(mut w, m) }
+    }
+}
+
+fn val_flags_of_pickled(bits: u64) -> u64 {
+    if (bits & 0x30u64) == 0u64 { bits | 0x10u64 } else { bits }
+}
+
+fn val_flags_pickled(bits: u64) -> u64 {
+    let b = bits & (0xFFFFFFFFFFFFFFFFu64 ^ 21600256u64)
+    if (b & 0x30u64) == 0u64 { b | 0x10u64 } else { b }
+}
+
+pub fn r_val_spec_data(mut r: PickleReader) -> ValData fails { PickleError } {
+    let logical_name = r_string(mut r)?
+    let compiled_name = r_option_string(mut r)?
+    let ranges = r_option_range_pair(mut r)?
+    let ty = r_ttype(mut r)?
+    let flags = val_flags_of_pickled(r_u64(mut r)?)
+    let member_info = r_option_val_member_info(mut r)?
+    let attribs = r_attribs(mut r)?
+    let val_repr_info = r_option_val_repr_info(mut r)?
+    let xmldocsig = r_string(mut r)?
+    let access = r_access(mut r)?
+    let declaring_entity = r_parentref(mut r)?
+    let const_ = r_option_const(mut r)?
+    let xdoc = r_used_space1_xmldoc(mut r)?
+    let range = match ranges {
+        .Some(p) => p.0
+        .None => PRange.dummy()
+    }
+    let other_range: Option<(PRange, bool)> = match ranges {
+        .Some(p) => Option.Some((p.1.clone(), true))
+        .None => Option.None
+    }
+    let stamp = r.model.new_stamp()
+    ValData {
+        logical_name
+        compiled_name
+        range
+        other_range
+        ty
+        flags
+        member_info
+        attribs
+        val_repr_info
+        xmldocsig
+        access
+        declaring_entity
+        const_
+        xmldoc: xdoc ?? PXmlDoc.empty()
+        stamp
+    }
+}
+
+pub fn r_val_spec(mut r: PickleReader) -> u32 fails { PickleError } {
+    let idx = r_int32(mut r)?
+    if idx < 0i32 || idx.to_u64() >= r.model.vals.len() {
+        fail PickleError { message: "value declaration index out of range" }
+    }
+    let data = r_val_spec_data(mut r)?
+    r.model.set_val(idx.to_u32(), data)
+    idx.to_u32()
+}
+
+pub fn val_definition_range(v: ValData) -> PRange {
+    match v.other_range {
+        .Some(p) if p.1 => p.0.clone()
+        _ => v.range.clone()
+    }
+}
+
+pub fn w_val_spec_data(mut w: PickleWriter, x: ValData) {
+    w_string(mut w, x.logical_name.clone())
+    w_option_string(mut w, x.compiled_name)
+    match x.val_repr_info {
+        .None => w_byte(mut w, 0u8)
+        .Some(_) => {
+            w_byte(mut w, 1u8)
+            w_range(mut w, x.range)
+            w_range(mut w, val_definition_range(x))
+        }
+    }
+    let is_member = x.member_info.is_some()
+    let struct_this = if is_member { check_for_in_ref_struct_this_arg(w, x.ty.clone()) } else { false }
+    w_ty2(mut w, x.ty, struct_this)
+    w_int64(mut w, val_flags_pickled(x.flags).to_i64())
+    w_option_val_member_info(mut w, x.member_info)
+    w_attribs(mut w, x.attribs)
+    w_option_val_repr_info(mut w, x.val_repr_info)
+    w_string(mut w, x.xmldocsig)
+    w_access(mut w, x.access)
+    w_parentref(mut w, x.declaring_entity)
+    w_option_const(mut w, x.const_)
+    w_used_space1(mut w, w.in_mem, x.xmldoc)
+}
+
+pub fn w_val_spec(mut w: PickleWriter, id: u32) {
+    let data = w.model.val_(id)
+    let idx = map_find_or_add(mut w.val_map, id)
+    w_int32(mut w, idx.to_i32())
+    w_val_spec_data(mut w, data)
+}
+
+// ---------------------------------------------------------------------------
+// Expressions, operations and decision trees
+// ---------------------------------------------------------------------------
+
+pub fn r_val_use_flag(mut r: PickleReader) -> ValUseFlag fails { PickleError } {
+    match r_byte(mut r)? {
+        0u8 => .NormalValUse
+        1u8 => .CtorValUsedAsSuperInit
+        2u8 => .CtorValUsedAsSelfInit
+        3u8 => .PossibleConstrainedCall { ty: r_ttype(mut r)? }
+        4u8 => .VSlotDirectCall
+        _ => fail PickleError { message: "invalid value use flag" }
+    }
+}
+
+pub fn w_val_use_flag(mut w: PickleWriter, f: ValUseFlag) {
+    match f {
+        .NormalValUse => w_byte(mut w, 0u8)
+        .CtorValUsedAsSuperInit => w_byte(mut w, 1u8)
+        .CtorValUsedAsSelfInit => w_byte(mut w, 2u8)
+        .PossibleConstrainedCall { ty } => { w_byte(mut w, 3u8); w_ttype(mut w, ty, false) }
+        .VSlotDirectCall => w_byte(mut w, 4u8)
+    }
+}
+
+pub fn r_option_val_spec(mut r: PickleReader) -> Option<u32> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_val_spec(mut r)?) }
+    else { fail PickleError { message: "invalid val option tag" } }
+}
+
+pub fn w_option_val_spec(mut w: PickleWriter, id: Option<u32>) {
+    match id {
+        .None => w_byte(mut w, 0u8)
+        .Some(v) => { w_byte(mut w, 1u8); w_val_spec(mut w, v) }
+    }
+}
+
+pub fn r_val_specs_list(mut r: PickleReader) -> Vec<u32> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative val list" } }
+    let out = Vec.with_capacity<u32>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        out.push(r_val_spec(mut r)?)
+        i += 1
+    }
+    out
+}
+
+pub fn w_val_specs_list(mut w: PickleWriter, ids: Vec<u32>) {
+    w_int32(mut w, ids.len().to_i32())
+    for id in ids { w_val_spec(mut w, id) }
+}
+
+pub fn r_expr_list(mut r: PickleReader) -> Vec<Expr> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative expression list" } }
+    let out = Vec.with_capacity<Expr>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        out.push(r_expr(mut r)?)
+        i += 1
+    }
+    out
+}
+
+pub fn w_expr_list(mut w: PickleWriter, xs: Vec<Expr>) {
+    w_int32(mut w, xs.len().to_i32())
+    for e in xs { w_expr(mut w, e) }
+}
+
+pub fn r_bind(mut r: PickleReader) -> Binding fails { PickleError } {
+    let var = r_val_spec(mut r)?
+    let expr = r_expr(mut r)?
+    Binding { var, expr, debug_point: .NoneAtSticky }
+}
+
+pub fn w_bind(mut w: PickleWriter, b: Binding) {
+    w_val_spec(mut w, b.var)
+    w_expr(mut w, b.expr)
+}
+
+pub fn r_binds(mut r: PickleReader) -> Vec<Binding> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative binding list" } }
+    let out = Vec.with_capacity<Binding>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        out.push(r_bind(mut r)?)
+        i += 1
+    }
+    out
+}
+
+pub fn w_binds(mut w: PickleWriter, xs: Vec<Binding>) {
+    w_int32(mut w, xs.len().to_i32())
+    for b in xs { w_bind(mut w, b) }
+}
+
+pub fn r_dtree_discrim(mut r: PickleReader) -> DecisionTreeTest fails { PickleError } {
+    let tag = r_byte(mut r)?
+    match tag {
+        0u8 => {
+            let ucref = r_ucref(mut r)?
+            let tinst = r_tys(mut r)?
+            .UnionCase { ucref, tinst }
+        }
+        1u8 => .Const { value: r_const(mut r)? }
+        2u8 => .IsNull
+        3u8 => {
+            let source = r_ttype(mut r)?
+            let target = r_ttype(mut r)?
+            .IsInst { source, target }
+        }
+        4u8 => {
+            let length = r_int32(mut r)?
+            let ty = r_ttype(mut r)?
+            .ArrayLength { length, ty }
+        }
+        _ => fail PickleError { message: "invalid decision tree discriminator tag" }
+    }
+}
+
+pub fn w_dtree_discrim(mut w: PickleWriter, d: DecisionTreeTest) {
+    match d {
+        .UnionCase { ucref, tinst } => {
+            w_byte(mut w, 0u8)
+            w_ucref(mut w, ucref)
+            w_tys(mut w, tinst)
+        }
+        .Const { value } => { w_byte(mut w, 1u8); w_const(mut w, value) }
+        .IsNull => w_byte(mut w, 2u8)
+        .IsInst { source, target } => {
+            w_byte(mut w, 3u8)
+            w_ttype(mut w, source, false)
+            w_ttype(mut w, target, false)
+        }
+        .ArrayLength { length, ty } => {
+            w_byte(mut w, 4u8)
+            w_int32(mut w, length)
+            w_ttype(mut w, ty, false)
+        }
+    }
+}
+
+pub fn r_dtree(mut r: PickleReader) -> DecisionTree fails { PickleError } {
+    let tag = r_byte(mut r)?
+    match tag {
+        0u8 => {
+            let input = r_expr(mut r)?
+            let nc = r_int32(mut r)?
+            if nc < 0i32 { fail PickleError { message: "negative decision tree case list" } }
+            let cases = Vec.with_capacity<DecisionTreeCase>(nc.to_u64())
+            let i = 0i32
+            while i < nc {
+                let d = r_dtree_discrim(mut r)?
+                let t = r_dtree(mut r)?
+                cases.push(DecisionTreeCase { discriminator: d, case_tree: t })
+                i += 1
+            }
+            let default_opt = r_option_dtree(mut r)?
+            DecisionTree.Switch {
+                input
+                cases
+                default_opt: match default_opt {
+                    .Some(d) => .Some(Box.new(d))
+                    .None => .None
+                }
+                range: PRange.dummy()
+            }
+        }
+        1u8 => {
+            let results = r_expr_list(mut r)?
+            let target_num = r_int32(mut r)?
+            .Success { results, target_num }
+        }
+        2u8 => {
+            let binding = r_bind(mut r)?
+            let body = r_dtree(mut r)?
+            .Bind { binding, body: Box.new(body) }
+        }
+        _ => fail PickleError { message: "invalid decision tree tag" }
+    }
+}
+
+pub fn r_option_dtree(mut r: PickleReader) -> Option<DecisionTree> fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .None }
+    else if tag == 1u8 { .Some(r_dtree(mut r)?) }
+    else { fail PickleError { message: "invalid decision tree option tag" } }
+}
+
+pub fn w_option_dtree(mut w: PickleWriter, d: Option<DecisionTree>) {
+    match d {
+        .None => w_byte(mut w, 0u8)
+        .Some(dt) => { w_byte(mut w, 1u8); w_dtree(mut w, dt) }
+    }
+}
+
+pub fn w_dtree(mut w: PickleWriter, d: DecisionTree) {
+    match d {
+        .Switch { input, cases, default_opt, .. } => {
+            w_byte(mut w, 0u8)
+            w_expr(mut w, input)
+            w_int32(mut w, cases.len().to_i32())
+            for c in cases {
+                w_dtree_discrim(mut w, c.discriminator)
+                w_dtree(mut w, c.case_tree)
+            }
+            match default_opt {
+                .None => w_byte(mut w, 0u8)
+                .Some(b) => { w_byte(mut w, 1u8); w_dtree(mut w, b.get().clone()) }
+            }
+        }
+        .Success { results, target_num } => {
+            w_byte(mut w, 1u8)
+            w_expr_list(mut w, results)
+            w_int32(mut w, target_num)
+        }
+        .Bind { binding, body } => {
+            w_byte(mut w, 2u8)
+            w_bind(mut w, binding)
+            w_dtree(mut w, body.get().clone())
+        }
+    }
+}
+
+pub fn r_target(mut r: PickleReader) -> DecisionTreeTarget fails { PickleError } {
+    let bound_vals = r_val_specs_list(mut r)?
+    let target_expr = r_expr(mut r)?
+    DecisionTreeTarget { bound_vals, target_expr }
+}
+
+pub fn w_target(mut w: PickleWriter, t: DecisionTreeTarget) {
+    w_val_specs_list(mut w, t.bound_vals)
+    w_expr(mut w, t.target_expr)
+}
+
+pub fn r_targets(mut r: PickleReader) -> Vec<DecisionTreeTarget> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative target array" } }
+    let out = Vec.with_capacity<DecisionTreeTarget>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        out.push(r_target(mut r)?)
+        i += 1
+    }
+    out
+}
+
+pub fn w_targets(mut w: PickleWriter, ts: Vec<DecisionTreeTarget>) {
+    w_int32(mut w, ts.len().to_i32())
+    for t in ts { w_target(mut w, t) }
+}
+
+pub fn r_lval_op_kind(mut r: PickleReader) -> LValueOperation fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 { .LAddrOf { readonly: false } }
+    else if tag == 1u8 { .LByrefGet }
+    else if tag == 2u8 { .LSet }
+    else if tag == 3u8 { .LByrefSet }
+    else { fail PickleError { message: "invalid lvalue operation tag" } }
+}
+
+pub fn w_lval_op_kind(mut w: PickleWriter, op: LValueOperation) {
+    match op {
+        .LAddrOf { .. } => w_byte(mut w, 0u8)
+        .LByrefGet => w_byte(mut w, 1u8)
+        .LSet => w_byte(mut w, 2u8)
+        .LByrefSet => w_byte(mut w, 3u8)
+    }
+}
+
+pub fn r_op(mut r: PickleReader) -> TOp fails { PickleError } {
+    let tag = r_byte(mut r)?
+    match tag {
+        0u8 => .UnionCase { ucref: r_ucref(mut r)? }
+        1u8 => .ExnConstr { tcref: r_tcref(mut r)? }
+        2u8 => .Tuple { is_struct: false }
+        3u8 => .Recd { is_obj_init: false, tcref: r_tcref(mut r)? }
+        4u8 => .ValFieldSet { rfref: r_rfref(mut r)? }
+        5u8 => .ValFieldGet { rfref: r_rfref(mut r)? }
+        6u8 => .UnionCaseTagGet { tcref: r_tcref(mut r)? }
+        7u8 => .UnionCaseFieldGet { ucref: r_ucref(mut r)?, index: r_int32(mut r)? }
+        8u8 => .UnionCaseFieldSet { ucref: r_ucref(mut r)?, index: r_int32(mut r)? }
+        9u8 => .ExnFieldGet { tcref: r_tcref(mut r)?, index: r_int32(mut r)? }
+        10u8 => .ExnFieldSet { tcref: r_tcref(mut r)?, index: r_int32(mut r)? }
+        11u8 => .TupleFieldGet { is_struct: false, index: r_int32(mut r)? }
+        12u8 => {
+            let ni = r_int32(mut r)?
+            if ni < 0i32 { fail PickleError { message: "negative IL instruction list" } }
+            let instrs = Vec.with_capacity<PickleILInstr>(ni.to_u64())
+            let i = 0i32
+            while i < ni {
+                instrs.push(r_pickle_il_instr(mut r)?)
+                i += 1
+            }
+            let ret_types = r_tys(mut r)?
+            .ILAsm { instrs, ret_types }
+        }
+        13u8 => .RefAddrGet
+        14u8 => .UnionCaseProof { ucref: r_ucref(mut r)? }
+        15u8 => .Coerce
+        16u8 => .TraitCall { info: r_trait(mut r)? }
+        17u8 => {
+            let op = r_lval_op_kind(mut r)?
+            let vref = r_vref(mut r)?
+            .LValueOp { op, vref }
+        }
+        18u8 => {
+            let is_virtual = r_bool(mut r)?
+            let is_protected = r_bool(mut r)?
+            let is_struct = r_bool(mut r)?
+            let is_ctor = r_bool(mut r)?
+            let val_use_flag = r_val_use_flag(mut r)?
+            let is_property = r_bool(mut r)?
+            let no_tail_call = r_bool(mut r)?
+            let il_meth_ref = r_il_method_ref(mut r)?
+            let encl_type_inst = r_tys(mut r)?
+            let meth_inst = r_tys(mut r)?
+            let ret_types = r_tys(mut r)?
+            .ILCall {
+                is_virtual, is_protected, is_struct, is_ctor, val_use_flag
+                is_property, no_tail_call, il_meth_ref, encl_type_inst, meth_inst, ret_types
+            }
+        }
+        19u8 => .Array
+        20u8 => .While
+        21u8 => {
+            let dir = r_int32(mut r)?
+            let style: ForLoopStyle = if dir == 0i32 { .FSharpForLoopUp }
+                else if dir == 1i32 { .CSharpForLoopUp }
+                else if dir == 2i32 { .FSharpForLoopDown }
+                else { fail PickleError { message: "invalid for loop direction" } }
+            .IntegerForLoop { style }
+        }
+        22u8 => .Bytes { bytes: r_bytes(mut r)? }
+        23u8 => .TryWith
+        24u8 => .TryFinally
+        25u8 => .ValFieldGetAddr { rfref: r_rfref(mut r)? }
+        26u8 => {
+            let n = r_int32(mut r)?
+            if n < 0i32 { fail PickleError { message: "negative uint16 array" } }
+            let values = Vec.with_capacity<u16>(n.to_u64())
+            let i = 0i32
+            while i < n {
+                values.push(r_u16(mut r)?)
+                i += 1
+            }
+            .UInt16s { values }
+        }
+        27u8 => .Reraise
+        28u8 => .UnionCaseFieldGetAddr { ucref: r_ucref(mut r)?, index: r_int32(mut r)? }
+        29u8 => .Tuple { is_struct: true }
+        30u8 => .TupleFieldGet { is_struct: true, index: r_int32(mut r)? }
+        31u8 => .AnonRecd { anon_info: r_anon_info_id(mut r)? }
+        32u8 => .AnonRecdGet { anon_info: r_anon_info_id(mut r)?, index: r_int32(mut r)? }
+        _ => fail PickleError { message: "invalid TOp tag" }
+    }
+}
+
+pub fn w_op(mut w: PickleWriter, op: TOp) {
+    match op {
+        .UnionCase { ucref } => { w_byte(mut w, 0u8); w_ucref(mut w, ucref) }
+        .ExnConstr { tcref } => { w_byte(mut w, 1u8); w_tcref(mut w, tcref) }
+        .Tuple { is_struct } => w_byte(mut w, if is_struct { 29u8 } else { 2u8 })
+        .Recd { tcref, .. } => { w_byte(mut w, 3u8); w_tcref(mut w, tcref) }
+        .ValFieldSet { rfref } => { w_byte(mut w, 4u8); w_rfref(mut w, rfref) }
+        .ValFieldGet { rfref } => { w_byte(mut w, 5u8); w_rfref(mut w, rfref) }
+        .UnionCaseTagGet { tcref } => { w_byte(mut w, 6u8); w_tcref(mut w, tcref) }
+        .UnionCaseFieldGet { ucref, index } => {
+            w_byte(mut w, 7u8); w_ucref(mut w, ucref); w_int32(mut w, index)
+        }
+        .UnionCaseFieldSet { ucref, index } => {
+            w_byte(mut w, 8u8); w_ucref(mut w, ucref); w_int32(mut w, index)
+        }
+        .ExnFieldGet { tcref, index } => {
+            w_byte(mut w, 9u8); w_tcref(mut w, tcref); w_int32(mut w, index)
+        }
+        .ExnFieldSet { tcref, index } => {
+            w_byte(mut w, 10u8); w_tcref(mut w, tcref); w_int32(mut w, index)
+        }
+        .TupleFieldGet { is_struct, index } => {
+            if is_struct {
+                w_byte(mut w, 30u8); w_int32(mut w, index)
+            } else {
+                w_byte(mut w, 11u8); w_int32(mut w, index)
+            }
+        }
+        .ILAsm { instrs, ret_types } => {
+            w_byte(mut w, 12u8)
+            w_int32(mut w, instrs.len().to_i32())
+            for i in instrs { w_pickle_il_instr(mut w, i) }
+            w_tys(mut w, ret_types)
+        }
+        .RefAddrGet => w_byte(mut w, 13u8)
+        .UnionCaseProof { ucref } => { w_byte(mut w, 14u8); w_ucref(mut w, ucref) }
+        .Coerce => w_byte(mut w, 15u8)
+        .TraitCall { info } => { w_byte(mut w, 16u8); w_trait(mut w, info) }
+        .LValueOp { op, vref } => {
+            w_byte(mut w, 17u8)
+            w_lval_op_kind(mut w, op)
+            w_vref(mut w, vref)
+        }
+        .ILCall {
+            is_virtual, is_protected, is_struct, is_ctor, val_use_flag,
+            is_property, no_tail_call, il_meth_ref, encl_type_inst, meth_inst, ret_types
+        } => {
+            w_byte(mut w, 18u8)
+            w_bool(mut w, is_virtual)
+            w_bool(mut w, is_protected)
+            w_bool(mut w, is_struct)
+            w_bool(mut w, is_ctor)
+            w_val_use_flag(mut w, val_use_flag)
+            w_bool(mut w, is_property)
+            w_bool(mut w, no_tail_call)
+            w_il_method_ref(mut w, il_meth_ref)
+            w_tys(mut w, encl_type_inst)
+            w_tys(mut w, meth_inst)
+            w_tys(mut w, ret_types)
+        }
+        .Array => w_byte(mut w, 19u8)
+        .While => w_byte(mut w, 20u8)
+        .IntegerForLoop { style } => {
+            w_byte(mut w, 21u8)
+            let dir = match style {
+                .FSharpForLoopUp => 0i32
+                .CSharpForLoopUp => 1i32
+                .FSharpForLoopDown => 2i32
+            }
+            w_int32(mut w, dir)
+        }
+        .Bytes { bytes } => { w_byte(mut w, 22u8); w_bytes(mut w, bytes) }
+        .TryWith => w_byte(mut w, 23u8)
+        .TryFinally => w_byte(mut w, 24u8)
+        .ValFieldGetAddr { rfref } => { w_byte(mut w, 25u8); w_rfref(mut w, rfref) }
+        .UInt16s { values } => {
+            w_byte(mut w, 26u8)
+            w_int32(mut w, values.len().to_i32())
+            for v in values { w_u16(mut w, v) }
+        }
+        .Reraise => w_byte(mut w, 27u8)
+        .UnionCaseFieldGetAddr { ucref, index } => {
+            w_byte(mut w, 28u8); w_ucref(mut w, ucref); w_int32(mut w, index)
+        }
+        .AnonRecd { anon_info } => {
+            w_byte(mut w, 31u8); w_anon_info_ref(mut w, anon_info)
+        }
+        .AnonRecdGet { anon_info, index } => {
+            w_byte(mut w, 32u8); w_anon_info_ref(mut w, anon_info); w_int32(mut w, index)
+        }
+    }
+}
+
+pub fn r_static_opt_constraint(mut r: PickleReader) -> StaticOptimization fails { PickleError } {
+    let tag = r_byte(mut r)?
+    if tag == 0u8 {
+        let ty1 = r_ttype(mut r)?
+        let ty2 = r_ttype(mut r)?
+        .TTyconEqualsTycon { ty1, ty2 }
+    } else if tag == 1u8 {
+        .TTyconIsStruct { ty: r_ttype(mut r)? }
+    } else {
+        fail PickleError { message: "invalid static optimization constraint tag" }
+    }
+}
+
+pub fn w_static_opt_constraint(mut w: PickleWriter, c: StaticOptimization) {
+    match c {
+        .TTyconEqualsTycon { ty1, ty2 } => {
+            w_byte(mut w, 0u8)
+            w_ttype(mut w, ty1, false)
+            w_ttype(mut w, ty2, false)
+        }
+        .TTyconIsStruct { ty } => { w_byte(mut w, 1u8); w_ttype(mut w, ty, false) }
+    }
+}
+
+pub fn r_obj_expr_method(mut r: PickleReader) -> ObjExprMethod fails { PickleError } {
+    let slot_sig = r_slotsig(mut r)?
+    let attribs = r_attribs(mut r)?
+    let meth_typars = r_typar_specs(mut r)?
+    let np = r_int32(mut r)?
+    if np < 0i32 { fail PickleError { message: "negative method parameter groups" } }
+    let method_params = Vec.with_capacity<Vec<u32>>(np.to_u64())
+    let i = 0i32
+    while i < np {
+        method_params.push(r_val_specs_list(mut r)?)
+        i += 1
+    }
+    let method_body = r_expr(mut r)?
+    ObjExprMethod { slot_sig, attribs, meth_typars, method_params, method_body }
+}
+
+pub fn w_obj_expr_method(mut w: PickleWriter, m: ObjExprMethod) {
+    w_slotsig(mut w, m.slot_sig)
+    w_attribs(mut w, m.attribs)
+    w_tyar_specs(mut w, m.meth_typars)
+    w_int32(mut w, m.method_params.len().to_i32())
+    for grp in m.method_params { w_val_specs_list(mut w, grp) }
+    w_expr(mut w, m.method_body)
+}
+
+pub fn r_methods_list(mut r: PickleReader) -> Vec<ObjExprMethod> fails { PickleError } {
+    let n = r_int32(mut r)?
+    if n < 0i32 { fail PickleError { message: "negative object method list" } }
+    let out = Vec.with_capacity<ObjExprMethod>(n.to_u64())
+    let i = 0i32
+    while i < n {
+        out.push(r_obj_expr_method(mut r)?)
+        i += 1
+    }
+    out
+}
+
+pub fn w_methods_list(mut w: PickleWriter, ms: Vec<ObjExprMethod>) {
+    w_int32(mut w, ms.len().to_i32())
+    for m in ms { w_obj_expr_method(mut w, m) }
+}
+
+pub fn r_expr(mut r: PickleReader) -> Expr fails { PickleError } {
+    let tag = r_byte(mut r)?
+    match tag {
+        0u8 => {
+            let value = r_const(mut r)?
+            let ty = r_ttype(mut r)?
+            Expr.Const { value, ty }
+        }
+        1u8 => {
+            let val_ref = r_vref(mut r)?
+            let flags = r_val_use_flag(mut r)?
+            Expr.Val { val_ref, flags }
+        }
+        2u8 => {
+            let op = r_op(mut r)?
+            let type_args = r_tys(mut r)?
+            let args = r_expr_list(mut r)?
+            Expr.Op { op, type_args, args }
+        }
+        3u8 => {
+            let e1 = r_expr(mut r)?
+            let e2 = r_expr(mut r)?
+            let k = r_int32(mut r)?
+            let kind: SequentialOpKind = if k == 0i32 { .NormalSeq }
+                else if k == 1i32 { .ThenDoSeq }
+                else { fail PickleError { message: "invalid sequential op kind" } }
+            Expr.Sequential { e1, e2, kind }
+        }
+        4u8 => {
+            let ctor_this = r_option_val_spec(mut r)?
+            let base_val = r_option_val_spec(mut r)?
+            let val_params = r_val_specs_list(mut r)?
+            let body = r_expr(mut r)?
+            let ty = r_ttype(mut r)?
+            Expr.Lambda { ctor_this, base_val, val_params, body, ty }
+        }
+        5u8 => {
+            let type_params = r_typar_specs(mut r)?
+            let body = r_expr(mut r)?
+            let ty = r_ttype(mut r)?
+            Expr.TyLambda { type_params, body, ty }
+        }
+        6u8 => {
+            let func = r_expr(mut r)?
+            let formal_type = r_ttype(mut r)?
+            let type_args = r_tys(mut r)?
+            let args = r_expr_list(mut r)?
+            Expr.App { func, formal_type, type_args, args }
+        }
+        7u8 => {
+            let bindings = r_binds(mut r)?
+            let body = r_expr(mut r)?
+            Expr.LetRec { bindings, body }
+        }
+        8u8 => {
+            let binding = r_bind(mut r)?
+            let body = r_expr(mut r)?
+            Expr.Let { binding, body }
+        }
+        9u8 => {
+            let decision = r_dtree(mut r)?
+            let targets = r_targets(mut r)?
+            let ty = r_ttype(mut r)?
+            Expr.Match { decision, targets, ty }
+        }
+        10u8 => {
+            let ty = r_ttype(mut r)?
+            let base_val = r_option_val_spec(mut r)?
+            let ctor_call = r_expr(mut r)?
+            let overrides = r_methods_list(mut r)?
+            let ni = r_int32(mut r)?
+            if ni < 0i32 { fail PickleError { message: "negative interface impl list" } }
+            let interfaces = Vec.with_capacity<(TType, Vec<ObjExprMethod>)>(ni.to_u64())
+            let i = 0i32
+            while i < ni {
+                let ity = r_ttype(mut r)?
+                let ms = r_methods_list(mut r)?
+                interfaces.push((ity, ms))
+                i += 1
+            }
+            Expr.Obj { ty, base_val, ctor_call, overrides, interfaces }
+        }
+        11u8 => {
+            let nc = r_int32(mut r)?
+            if nc < 0i32 { fail PickleError { message: "negative static optimization constraints" } }
+            let constraints = Vec.with_capacity<StaticOptimization>(nc.to_u64())
+            let i = 0i32
+            while i < nc {
+                constraints.push(r_static_opt_constraint(mut r)?)
+                i += 1
+            }
+            let expr = r_expr(mut r)?
+            let alt_expr = r_expr(mut r)?
+            Expr.StaticOptimization { constraints, expr, alt_expr }
+        }
+        12u8 => {
+            let type_params = r_typar_specs(mut r)?
+            let body = r_expr(mut r)?
+            Expr.TyChoose { type_params, body }
+        }
+        13u8 => {
+            let expr = r_expr(mut r)?
+            let ty = r_ttype(mut r)?
+            Expr.Quote { expr, ty }
+        }
+        14u8 => {
+            let trait_info = r_trait(mut r)?
+            Expr.WitnessArg { trait_info }
+        }
+        _ => fail PickleError { message: "invalid expression tag" }
+    }
+}
+
+pub fn w_expr(mut w: PickleWriter, e: Expr) {
+    match e {
+        .Const { value, ty } => {
+            w_byte(mut w, 0u8)
+            w_const(mut w, value)
+            w_ttype(mut w, ty, false)
+        }
+        .Val { val_ref, flags } => {
+            w_byte(mut w, 1u8)
+            w_vref(mut w, val_ref)
+            w_val_use_flag(mut w, flags)
+        }
+        .Op { op, type_args, args } => {
+            w_byte(mut w, 2u8)
+            w_op(mut w, op)
+            w_tys(mut w, type_args)
+            w_expr_list(mut w, args)
+        }
+        .Sequential { e1, e2, kind } => {
+            w_byte(mut w, 3u8)
+            w_expr(mut w, e1)
+            w_expr(mut w, e2)
+            w_int32(mut w, if kind is .NormalSeq { 0i32 } else { 1i32 })
+        }
+        .Lambda { ctor_this, base_val, val_params, body, ty } => {
+            w_byte(mut w, 4u8)
+            w_option_val_spec(mut w, ctor_this)
+            w_option_val_spec(mut w, base_val)
+            w_val_specs_list(mut w, val_params)
+            w_expr(mut w, body)
+            w_ttype(mut w, ty, false)
+        }
+        .TyLambda { type_params, body, ty } => {
+            w_byte(mut w, 5u8)
+            w_tyar_specs(mut w, type_params)
+            w_expr(mut w, body)
+            w_ttype(mut w, ty, false)
+        }
+        .App { func, formal_type, type_args, args } => {
+            w_byte(mut w, 6u8)
+            w_expr(mut w, func)
+            w_ttype(mut w, formal_type, false)
+            w_tys(mut w, type_args)
+            w_expr_list(mut w, args)
+        }
+        .LetRec { bindings, body } => {
+            w_byte(mut w, 7u8)
+            w_binds(mut w, bindings)
+            w_expr(mut w, body)
+        }
+        .Let { binding, body } => {
+            w_byte(mut w, 8u8)
+            w_bind(mut w, binding)
+            w_expr(mut w, body)
+        }
+        .Match { decision, targets, ty } => {
+            w_byte(mut w, 9u8)
+            w_dtree(mut w, decision)
+            w_targets(mut w, targets)
+            w_ttype(mut w, ty, false)
+        }
+        .Obj { ty, base_val, ctor_call, overrides, interfaces } => {
+            w_byte(mut w, 10u8)
+            w_ttype(mut w, ty, false)
+            w_option_val_spec(mut w, base_val)
+            w_expr(mut w, ctor_call)
+            w_methods_list(mut w, overrides)
+            w_int32(mut w, interfaces.len().to_i32())
+            for pair in interfaces {
+                w_ttype(mut w, pair.0, false)
+                w_methods_list(mut w, pair.1)
+            }
+        }
+        .StaticOptimization { constraints, expr, alt_expr } => {
+            w_byte(mut w, 11u8)
+            w_int32(mut w, constraints.len().to_i32())
+            for c in constraints { w_static_opt_constraint(mut w, c) }
+            w_expr(mut w, expr)
+            w_expr(mut w, alt_expr)
+        }
+        .TyChoose { type_params, body } => {
+            w_byte(mut w, 12u8)
+            w_tyar_specs(mut w, type_params)
+            w_expr(mut w, body)
+        }
+        .Quote { expr, ty } => {
+            w_byte(mut w, 13u8)
+            w_expr(mut w, expr)
+            w_ttype(mut w, ty, false)
+        }
+        .WitnessArg { trait_info } => {
+            w_byte(mut w, 14u8)
+            w_trait(mut w, trait_info)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unit-of-measure normalization and writing
+// ---------------------------------------------------------------------------
+
+fn entity_ref_eq(w: PickleWriter, a: EntityRef, b: EntityRef) -> bool {
+    match (a, b) {
+        (.Local { id: ai }, .Local { id: bi }) => ai == bi
+        (.NonLocal { nlr: an }, .NonLocal { nlr: bn }) => {
+            an.assembly == bn.assembly && str_vec_eq(an.path, bn.path)
+        }
+        _ => false
+    }
+}
+
+fn measure_var_exponent(tp: u32, original: Measure) -> Rat {
+    match original {
+        .Var { typar } => if typar == tp { Rat.one() } else { Rat.zero() }
+        .Inv { arg } => Rat.neg(measure_var_exponent(tp, arg.get().clone()))
+        .Prod { left, right } => Rat.add(
+            measure_var_exponent(tp, left.get().clone()),
+            measure_var_exponent(tp, right.get().clone())
+        )
+        .RationalPower { arg, power } => Rat.mul(measure_var_exponent(tp, arg.get().clone()), power)
+        _ => Rat.zero()
+    }
+}
+
+fn measure_expr_con_exponent(w: PickleWriter, c: EntityRef, original: Measure) -> Rat {
+    match original {
+        .Const { entity } => if entity_ref_eq(w, entity, c) { Rat.one() } else { Rat.zero() }
+        .Inv { arg } => Rat.neg(measure_expr_con_exponent(w, c, arg.get().clone()))
+        .Prod { left, right } => Rat.add(
+            measure_expr_con_exponent(w, c, left.get().clone()),
+            measure_expr_con_exponent(w, c, right.get().clone())
+        )
+        .RationalPower { arg, power } => Rat.mul(measure_expr_con_exponent(w, c, arg.get().clone()), power)
+        _ => Rat.zero()
+    }
+}
+
+fn vec_has_var(acc: Vec<(u32, Rat)>, tp: u32) -> bool {
+    for p in acc {
+        if p.0 == tp { return true }
+    }
+    false
+}
+
+fn cons_var(pair: (u32, Rat), acc: Vec<(u32, Rat)>) -> Vec<(u32, Rat)> {
+    let out = Vec.with_capacity<(u32, Rat)>(acc.len() + 1u64)
+    out.push(pair)
+    for x in acc { out.push(x) }
+    out
+}
+
+fn gather_measure_vars(acc: Vec<(u32, Rat)>, unt: Measure, original: Measure) -> Vec<(u32, Rat)> {
+    match unt {
+        .Var { typar } => {
+            if vec_has_var(acc, typar) {
+                acc
+            } else {
+                let e = measure_var_exponent(typar, original)
+                if Rat.eq(e, Rat.zero()) { acc } else { cons_var((typar, e), acc) }
+            }
+        }
+        .Prod { left, right } => {
+            let a1 = gather_measure_vars(acc, left.get().clone(), original.clone())
+            gather_measure_vars(a1, right.get().clone(), original)
+        }
+        .Inv { arg } => gather_measure_vars(acc, arg.get().clone(), original)
+        .RationalPower { arg, .. } => gather_measure_vars(acc, arg.get().clone(), original)
+        _ => acc
+    }
+}
+
+fn vec_has_con(w: PickleWriter, acc: Vec<(EntityRef, Rat)>, c: EntityRef) -> bool {
+    for p in acc {
+        if entity_ref_eq(w, p.0, c) { return true }
+    }
+    false
+}
+
+fn cons_con(w: PickleWriter, pair: (EntityRef, Rat), acc: Vec<(EntityRef, Rat)>) -> Vec<(EntityRef, Rat)> {
+    let out = Vec.with_capacity<(EntityRef, Rat)>(acc.len() + 1u64)
+    out.push((pair.0.clone(), pair.1))
+    for x in acc { out.push((x.0.clone(), x.1)) }
+    out
+}
+
+fn gather_measure_consts(w: PickleWriter, acc: Vec<(EntityRef, Rat)>, unt: Measure, original: Measure) -> Vec<(EntityRef, Rat)> {
+    match unt {
+        .Const { entity } => {
+            if vec_has_con(w, acc, entity) {
+                acc
+            } else {
+                let e = measure_expr_con_exponent(w, entity, original)
+                if Rat.eq(e, Rat.zero()) { acc } else { cons_con(w, (entity.clone(), e), acc) }
+            }
+        }
+        .Prod { left, right } => {
+            let a1 = gather_measure_consts(w, acc, left.get().clone(), original.clone())
+            gather_measure_consts(w, a1, right.get().clone(), original)
+        }
+        .Inv { arg } => gather_measure_consts(w, acc, arg.get().clone(), original)
+        .RationalPower { arg, .. } => gather_measure_consts(w, acc, arg.get().clone(), original)
+        _ => acc
+    }
+}
+
+fn mk_measure_prod(a: Measure, b: Measure) -> Measure {
+    Measure.Prod { left: Box.new(a.clone()), right: Box.new(b.clone()) }
+}
+
+fn mk_measure_rational_power(base: Measure, power: Rat) -> Measure {
+    Measure.RationalPower { arg: Box.new(base.clone()), power }
+}
+
+fn normalize_measure(w: PickleWriter, ms: Measure) -> Measure {
+    let vs = gather_measure_vars(Vec.new<(u32, Rat)>(), ms.clone(), ms.clone())
+    let cs = gather_measure_consts(w, Vec.new<(EntityRef, Rat)>(), ms.clone(), ms.clone())
+    if vs.len() == 0u64 && cs.len() == 0u64 {
+        return .One
+    }
+    if vs.len() == 1u64 && cs.len() == 0u64 && Rat.eq(vs[0u64].1, Rat.one()) {
+        return Measure.Var { typar: vs[0u64].0 }
+    }
+    let base: Measure = .One
+    let after_cs = fold_back_measures_consts(w, cs, base)
+    fold_back_measures_vars(vs, after_cs)
+}
+
+fn fold_back_measures_consts(w: PickleWriter, cs: Vec<(EntityRef, Rat)>, init: Measure) -> Measure {
+    let res: Measure = init.clone()
+    let i = cs.len()
+    while i > 0u64 {
+        i -= 1
+        let item = cs[i]
+        let mc = Measure.Const { entity: item.0.clone() }
+        let mp = mk_measure_rational_power(mc, item.1)
+        res = mk_measure_prod(mp, res)
+    }
+    res
+}
+
+fn fold_back_measures_vars(vs: Vec<(u32, Rat)>, init: Measure) -> Measure {
+    let res: Measure = init.clone()
+    let i = vs.len()
+    while i > 0u64 {
+        i -= 1
+        let item = vs[i]
+        let mv = Measure.Var { typar: item.0 }
+        let mp = mk_measure_rational_power(mv, item.1)
+        res = mk_measure_prod(mp, res)
+    }
+    res
+}
+
+pub fn w_measure_varcon(mut w: PickleWriter, unt: Measure) {
+    match unt {
+        .Const { entity } => {
+            w_byte(mut w, 0u8)
+            w_tcref(mut w, entity)
+        }
+        .Var { typar } => {
+            w_byte(mut w, 3u8)
+            w_tpref(mut w, typar)
+        }
+        _ => ()
+    }
+}
+
+pub fn w_measure_pospower(mut w: PickleWriter, unt: Measure, n: i64) {
+    if n == 1i64 {
+        w_measure_varcon(mut w, unt)
+    } else {
+        w_byte(mut w, 2u8)
+        w_measure_varcon(mut w, unt.clone())
+        w_measure_pospower(mut w, unt, n - 1i64)
+    }
+}
+
+pub fn w_measure_intpower(mut w: PickleWriter, unt: Measure, n: i64) {
+    if n < 0i64 {
+        w_byte(mut w, 1u8)
+        w_measure_pospower(mut w, unt, -n)
+    } else {
+        w_measure_pospower(mut w, unt, n)
+    }
+}
+
+pub fn w_measure_power(mut w: PickleWriter, unt: Measure, q: Rat) {
+    if Rat.eq(q, Rat.zero()) {
+        w_byte(mut w, 4u8)
+    } else if q.denominator == 1i64 {
+        w_measure_intpower(mut w, unt, q.numerator)
+    } else {
+        w_byte(mut w, 5u8)
+        w_measure_varcon(mut w, unt)
+        w_rational(mut w, q)
+    }
+}
+
+pub fn w_normalized_measure(mut w: PickleWriter, unt: Measure) {
+    match unt {
+        .Const { entity } => {
+            w_byte(mut w, 0u8)
+            w_tcref(mut w, entity)
+        }
+        .Inv { arg } => {
+            w_byte(mut w, 1u8)
+            w_normalized_measure(mut w, arg.get().clone())
+        }
+        .Prod { left, right } => {
+            w_byte(mut w, 2u8)
+            w_normalized_measure(mut w, left.get().clone())
+            w_normalized_measure(mut w, right.get().clone())
+        }
+        .Var { typar } => {
+            w_byte(mut w, 3u8)
+            w_tpref(mut w, typar)
+        }
+        .One => w_byte(mut w, 4u8)
+        .RationalPower { arg, power } => w_measure_power(mut w, arg.get().clone(), power)
+    }
+}
+
+pub fn w_measure_expr_normalized(mut w: PickleWriter, unt: Measure) {
+    let norm = normalize_measure(w, unt)
+    w_normalized_measure(mut w, norm)
+}
+
+// ---------------------------------------------------------------------------
+// Optimization data
+// ---------------------------------------------------------------------------
+
+pub fn r_expr_value_info(mut r: PickleReader) -> ExprValueInfo fails { PickleError } {
+    let tag = r_byte(mut r)?
+    match tag {
+        0u8 => {
+            let value = r_const(mut r)?
+            let ty = r_ttype(mut r)?
+            .ConstValue { value, ty }
+        }
+        1u8 => .UnknownValue
+        2u8 => {
+            let vref = r_vref(mut r)?
+            let value = r_expr_value_info(mut r)?
+            .ValValue { vref, value: Box.new(value) }
+        }
+        3u8 => {
+            let n = r_int32(mut r)?
+            if n < 0i32 { fail PickleError { message: "negative tuple value array" } }
+            let values = Vec.with_capacity<ExprValueInfo>(n.to_u64())
+            let i = 0i32
+            while i < n {
+                values.push(r_expr_value_info(mut r)?)
+                i += 1
+            }
+            .TupleValue { values }
+        }
+        4u8 => {
+            let ucref = r_ucref(mut r)?
+            let n = r_int32(mut r)?
+            if n < 0i32 { fail PickleError { message: "negative union value array" } }
+            let values = Vec.with_capacity<ExprValueInfo>(n.to_u64())
+            let i = 0i32
+            while i < n {
+                values.push(r_expr_value_info(mut r)?)
+                i += 1
+            }
+            .UnionCaseValue { ucref, values }
+        }
+        5u8 => {
+            let arity = r_int32(mut r)?
+            let size = r_int32(mut r)?
+            let expr = r_expr(mut r)?
+            let ty = r_ttype(mut r)?
+            .CurriedLambdaValue { arity, size, expr, ty }
+        }
+        6u8 => {
+            let size = r_int32(mut r)?
+            let expr = r_expr(mut r)?
+            .ConstExprValue { size, expr }
+        }
+        7u8 => {
+            let tcref = r_tcref(mut r)?
+            let n = r_int32(mut r)?
+            if n < 0i32 { fail PickleError { message: "negative record value array" } }
+            let values = Vec.with_capacity<ExprValueInfo>(n.to_u64())
+            let i = 0i32
+            while i < n {
+                values.push(r_expr_value_info(mut r)?)
+                i += 1
+            }
+            .RecdValue { tcref, values }
+        }
+        _ => fail PickleError { message: "invalid expression value info tag" }
+    }
+}
+
+pub fn w_expr_value_info(mut w: PickleWriter, x: ExprValueInfo) {
+    match x {
+        .ConstValue { value, ty } => {
+            w_byte(mut w, 0u8)
+            w_const(mut w, value)
+            w_ttype(mut w, ty, false)
+        }
+        .UnknownValue => w_byte(mut w, 1u8)
+        .ValValue { vref, value } => {
+            w_byte(mut w, 2u8)
+            w_vref(mut w, vref)
+            w_expr_value_info(mut w, value.get().clone())
+        }
+        .TupleValue { values } => {
+            w_byte(mut w, 3u8)
+            w_int32(mut w, values.len().to_i32())
+            for v in values { w_expr_value_info(mut w, v) }
+        }
+        .UnionCaseValue { ucref, values } => {
+            w_byte(mut w, 4u8)
+            w_ucref(mut w, ucref)
+            w_int32(mut w, values.len().to_i32())
+            for v in values { w_expr_value_info(mut w, v) }
+        }
+        .CurriedLambdaValue { arity, size, expr, ty } => {
+            w_byte(mut w, 5u8)
+            w_int32(mut w, arity)
+            w_int32(mut w, size)
+            w_expr(mut w, expr)
+            w_ttype(mut w, ty, false)
+        }
+        .ConstExprValue { size, expr } => {
+            w_byte(mut w, 6u8)
+            w_int32(mut w, size)
+            w_expr(mut w, expr)
+        }
+        .RecdValue { tcref, values } => {
+            w_byte(mut w, 7u8)
+            w_tcref(mut w, tcref)
+            w_int32(mut w, values.len().to_i32())
+            for v in values { w_expr_value_info(mut w, v) }
+        }
+    }
+}
+
+pub fn r_val_info(mut r: PickleReader) -> ValInfo fails { PickleError } {
+    let expr_info = r_expr_value_info(mut r)?
+    let makes_no_critical_tailcalls = r_bool(mut r)?
+    ValInfo { expr_info, makes_no_critical_tailcalls }
+}
+
+pub fn w_val_info(mut w: PickleWriter, v: ValInfo) {
+    w_expr_value_info(mut w, v.expr_info)
+    w_bool(mut w, v.makes_no_critical_tailcalls)
+}
+
+pub fn r_module_info(mut r: PickleReader) -> ModuleInfo fails { PickleError } {
+    let nv = r_int32(mut r)?
+    if nv < 0i32 { fail PickleError { message: "negative optimization val info array" } }
+    let val_infos = Vec.with_capacity<(ValRef, ValInfo)>(nv.to_u64())
+    let i = 0i32
+    while i < nv {
+        let vref = r_vref(mut r)?
+        let vi = r_val_info(mut r)?
+        val_infos.push((vref, vi))
+        i += 1
+    }
+    let nm = r_int32(mut r)?
+    if nm < 0i32 { fail PickleError { message: "negative name map" } }
+    let module_infos = Vec.with_capacity<(str, ModuleInfo)>(nm.to_u64())
+    let j = 0i32
+    while j < nm {
+        let key = r_string(mut r)?
+        let mi = r_lazy_module_info(mut r)?
+        module_infos.push((key, mi.value))
+        j += 1
+    }
+    ModuleInfo { val_infos, module_infos }
+}
+
+pub fn r_lazy_header_values(mut r: PickleReader) -> Vec<i32> fails { PickleError } {
+    let h = Vec.with_capacity<i32>(7u64)
+    let i: u32 = 0u32
+    while i < 7u32 {
+        h.push(r_raw_u32(mut r)?.to_i32())
+        i += 1u32
+    }
+    h
+}
+
+pub fn r_lazy_module_info(mut r: PickleReader) -> LazyModuleInfo fails { PickleError } {
+    let header = r_lazy_header_values(mut r)?
+    let value = r_module_info(mut r)?
+    LazyModuleInfo { value, header }
+}
+
+pub fn cmp_str_utf8(a: str, b: str) -> std.Ordering {
+    let na = a.len()
+    let nb = b.len()
+    let n = if na < nb { na } else { nb }
+    let i = 0u64
+    while i < n {
+        let ca = a.byte(i)
+        let cb = b.byte(i)
+        if ca < cb { return .Less }
+        if ca > cb { return .Greater }
+        i += 1
+    }
+    if na < nb { .Less } else if na > nb { .Greater } else { .Equal }
+}
+
+pub fn cmp_option_str(a: Option<str>, b: Option<str>) -> std.Ordering {
+    match (a, b) {
+        (.None, .None) => .Equal
+        (.None, .Some(_)) => .Less
+        (.Some(_), .None) => .Greater
+        (.Some(x), .Some(y)) => cmp_str_utf8(x, y)
+    }
+}
+
+pub struct ValSortKey {
+    pub logical_name: str
+    pub parent: Option<str>
+    pub total_arg_count: i32
+    pub is_override: bool
+    pub stamp: i64
+}
+
+pub fn cmp_val_sort_key(a: ValSortKey, b: ValSortKey) -> std.Ordering {
+    let c0 = cmp_str_utf8(a.logical_name, b.logical_name)
+    if ! (c0 is .Equal) { return c0 }
+    let c1 = cmp_option_str(a.parent, b.parent)
+    if ! (c1 is .Equal) { return c1 }
+    if a.total_arg_count < b.total_arg_count { return .Less }
+    if a.total_arg_count > b.total_arg_count { return .Greater }
+    if a.is_override != b.is_override {
+        return if a.is_override { .Greater } else { .Less }
+    }
+    if a.stamp < b.stamp { return .Less }
+    if a.stamp > b.stamp { return .Greater }
+    .Equal
+}
+
+fn val_repr_total_args(info: ValReprInfo) -> i32 {
+    let total = 0
+    for grp in info.args {
+        total += grp.len().to_i32()
+    }
+    total
+}
+
+fn entity_logical_name(w: PickleWriter, e: EntityRef) -> str {
+    match e {
+        .Local { id } => w.model.entity(id).logical_name.clone()
+        .NonLocal { nlr } => {
+            if nlr.path.len() == 0u64 { "" } else { nlr.path[nlr.path.len() - 1u64].clone() }
+        }
+    }
+}
+
+pub fn val_ref_sort_key(w: PickleWriter, v: ValRef) -> ValSortKey {
+    match v {
+        .Local { id } => {
+            let opt: Option<Option<ValData>> = if id.to_u64() < w.model.vals.len() {
+                w.model.vals.get_cloned(id.to_u64())
+            } else {
+                Option.None
+            }
+            match opt {
+                .Some(.Some(data)) => {
+                    let is_member = data.member_info.is_some()
+                    let parent: Option<str> = match data.member_info {
+                        .Some(mi) if is_member => Option.Some(entity_logical_name(w, mi.apparent_enclosing_entity))
+                        _ => Option.None
+                    }
+                    let override_ = match data.member_info {
+                        .Some(mi) => mi.member_flags.is_override_or_explicit_impl
+                        .None => false
+                    }
+                    let total = match data.val_repr_info {
+                        .Some(ri) if is_member => val_repr_total_args(ri)
+                        _ => 0i32
+                    }
+                    ValSortKey {
+                        logical_name: val_data_logical_name(data.clone())
+                        parent
+                        total_arg_count: total
+                        is_override: override_
+                        stamp: data.stamp
+                    }
+                }
+                _ => ValSortKey {
+                    logical_name: ""
+                    parent: .None
+                    total_arg_count: 0
+                    is_override: false
+                    stamp: -1i64
+                }
+            }
+        }
+        .NonLocal { nlr } => ValSortKey {
+            logical_name: nlr.item_key.logical_name.clone()
+            parent: nlr.item_key.member_parent_mangled_name.clone()
+            total_arg_count: nlr.item_key.total_arg_count
+            is_override: nlr.item_key.member_is_override
+            stamp: -1i64
+        }
+    }
+}
+
+pub fn val_ref_makes_no_critical_tailcalls(w: PickleWriter, v: ValRef) -> bool {
+    match v {
+        .Local { id } => {
+            if id.to_u64() >= w.model.vals.len() { return false }
+            match w.model.vals.get_view(id.to_u64()) {
+                .Some(.Some(data)) => (data.flags & 8192u64) != 0u64
+                _ => false
+            }
+        }
+        .NonLocal { .. } => false
+    }
+}
+
+pub fn w_module_info(mut w: PickleWriter, m: ModuleInfo) {
+    // Reference sorts entries by (LogicalName, parent, argcount, override, stamp).
+    let n = m.val_infos.len()
+    let idxs = Vec.with_capacity<u32>(n)
+    let keys = Vec.with_capacity<ValSortKey>(n)
+    let i = 0u64
+    while i < n {
+        idxs.push(i.to_u32())
+        keys.push(val_ref_sort_key(w, m.val_infos[i].0))
+        i += 1
+    }
+    let a = 1u64
+    while a < n {
+        let key_idx = idxs[a]
+        let key = keys[key_idx.to_u64()].clone()
+        let j = a
+        while j > 0u64 {
+            let prev_idx = idxs[j - 1u64]
+            if cmp_val_sort_key(keys[prev_idx.to_u64()], key) is .Greater {
+                idxs[j] = prev_idx
+                j -= 1u64
+            } else {
+                break
+            }
+        }
+        idxs[j] = key_idx
+        a += 1u64
+    }
+    w_int32(mut w, n.to_i32())
+    for out_i in idxs {
+        let entry = m.val_infos[out_i.to_u64()].clone()
+        w_vref(mut w, entry.0)
+        let merged = entry.1.makes_no_critical_tailcalls || val_ref_makes_no_critical_tailcalls(w, m.val_infos[out_i.to_u64()].0)
+        let vi = ValInfo { expr_info: entry.1.expr_info, makes_no_critical_tailcalls: merged }
+        w_val_info(mut w, vi)
+    }
+    // NameMap is an ordered map: sort module keys by string comparison.
+    let nm = m.module_infos.len()
+    let midx = Vec.with_capacity<u32>(nm)
+    let j0 = 0u64
+    while j0 < nm {
+        midx.push(j0.to_u32())
+        j0 += 1u64
+    }
+    let b = 1u64
+    while b < nm {
+        let ki = midx[b]
+        let k = m.module_infos[ki.to_u64()].0.clone()
+        let j = b
+        while j > 0u64 {
+            let prev = midx[j - 1u64]
+            if cmp_str_utf8(m.module_infos[prev.to_u64()].0, k) is .Greater {
+                midx[j] = prev
+                j -= 1u64
+            } else {
+                break
+            }
+        }
+        midx[j] = ki
+        b += 1u64
+    }
+    w_int32(mut w, nm.to_i32())
+    for out_i in midx {
+        let entry = m.module_infos[out_i.to_u64()].clone()
+        w_string(mut w, entry.0)
+        w_lazy_module_info(mut w, LazyModuleInfo { value: entry.1, header: Vec.new<i32>() })
+    }
+}
+
+pub fn w_lazy_module_info(mut w: PickleWriter, l: LazyModuleInfo) {
+    let p = w.main.len()
+    let _i: u32 = 0u32
+    while _i < 7u32 { w_raw_u32(mut w, 0u32); _i += 1u32 }
+    let start = w.main.len()
+    let e1 = w.entity_map.len().to_u32()
+    let p1 = w.typar_map.len().to_u32()
+    let v1 = w.val_map.len().to_u32()
+    w_module_info(mut w, l.value)
+    let len = (w.main.len() - start).to_u32()
+    let e2 = w.entity_map.len().to_u32()
+    let p2 = w.typar_map.len().to_u32()
+    let v2 = w.val_map.len().to_u32()
+    w_patch_raw_u32(mut w, p, len)
+    w_patch_raw_u32(mut w, p + 4u64, e1)
+    w_patch_raw_u32(mut w, p + 8u64, e2)
+    w_patch_raw_u32(mut w, p + 12u64, p1)
+    w_patch_raw_u32(mut w, p + 16u64, p2)
+    w_patch_raw_u32(mut w, p + 20u64, v1)
+    w_patch_raw_u32(mut w, p + 24u64, v2)
+}
+
+// ---------------------------------------------------------------------------
+// Pickle envelope writer and top-level entry points
+// ---------------------------------------------------------------------------
+
+pub struct PickledBlob {
+    pub phase2: Vec<u8>
+    pub b: Vec<u8>
+}
+
+fn push_cint(mut out: Vec<u8>, n: i32) {
+    let u = n.to_u32()
+    if n >= 0i32 && n <= 0x7Fi32 {
+        out.push((u & 0xFFu32).to_u8())
+    } else if n >= 0x80i32 && n <= 0x3FFFi32 {
+        out.push(((u >> 8u32) | 0x80u32).to_u8())
+        out.push((u & 0xFFu32).to_u8())
+    } else {
+        out.push(0xFFu8)
+        out.push((u & 0xFFu32).to_u8())
+        out.push(((u >> 8u32) & 0xFFu32).to_u8())
+        out.push(((u >> 16u32) & 0xFFu32).to_u8())
+        out.push(((u >> 24u32) & 0xFFu32).to_u8())
+    }
+}
+
+fn push_prim_string(mut out: Vec<u8>, s: str) {
+    let bytes = std.bytes.of_str(s)
+    push_cint(mut out, bytes.len().to_i32())
+    out.push_bytes(bytes)
+}
+
+pub fn finish_pickle(move w: PickleWriter) -> PickledBlob {
+    let out = Vec.with_capacity<u8>(w.main.len() / 4u64 + 1000u64)
+    // CCU table.
+    push_cint(mut out, w.tables.ccu_rows.len().to_i32())
+    for c in w.tables.ccu_rows {
+        out.push(0u8)
+        push_prim_string(mut out, c)
+    }
+    let ntycons = w.entity_map.len().to_i32()
+    let ntypars = w.typar_map.len().to_i32()
+    let nvals = w.val_map.len().to_i32()
+    let nanon = w.anon_map.len().to_i32()
+    let z1 = if nanon > 0i32 { -ntycons - 1i32 } else { ntycons }
+    push_cint(mut out, z1)
+    push_cint(mut out, ntypars)
+    push_cint(mut out, nvals)
+    if nanon > 0i32 { push_cint(mut out, nanon) }
+    // String table.
+    push_cint(mut out, w.tables.string_rows.len().to_i32())
+    for s in w.tables.string_rows {
+        push_prim_string(mut out, s)
+    }
+    // Pubpath table (arrays of string indices).
+    push_cint(mut out, w.tables.pubpath_rows.len().to_i32())
+    for row in w.tables.pubpath_rows {
+        push_cint(mut out, row.len().to_i32())
+        for s in row {
+            let idx = w.tables.strings.lookup(s) ?? 0u32
+            push_cint(mut out, idx.to_i32())
+        }
+    }
+    // Nleref table.
+    push_cint(mut out, w.tables.nleref_rows.len().to_i32())
+    for n in w.tables.nleref_rows {
+        let ccu_idx = w.tables.ccu_names.lookup(n.assembly) ?? 0u32
+        push_cint(mut out, ccu_idx.to_i32())
+        push_cint(mut out, n.path.len().to_i32())
+        for s in n.path {
+            let idx = w.tables.strings.lookup(s) ?? 0u32
+            push_cint(mut out, idx.to_i32())
+        }
+    }
+    // Simple type table (nleref indices).
+    push_cint(mut out, w.tables.simpletype_rows.len().to_i32())
+    for e in w.tables.simpletype_rows {
+        match e {
+            .NonLocal { nlr } => {
+                let key = map_key_nleref(nlr)
+                let idx = w.tables.nlerefs.lookup(key) ?? 0u32
+                push_cint(mut out, idx.to_i32())
+            }
+            .Local { .. } => push_cint(mut out, 0i32)
+        }
+    }
+    // Phase-1 main stream (length + bytes).
+    push_cint(mut out, w.main.len().to_i32())
+    out.push_bytes(w.main)
+    PickledBlob { phase2: out, b: w.b }
+}
+
+pub fn unpickle_ccu_info(mut r: PickleReader) -> PickledCcuInfo fails { PickleError } {
+    let mspec_id = r_entity_spec(mut r)?
+    let mspec = r.model.entity(mspec_id)
+    let compile_time_working_dir = r_string(mut r)?
+    let uses_quotations = r_bool(mut r)?
+    let _s0 = r_byte(mut r)?
+    let _s1 = r_byte(mut r)?
+    let _s2 = r_byte(mut r)?
+    PickledCcuInfo { mspec_id, mspec, compile_time_working_dir, uses_quotations }
+}
+
+pub fn pickle_ccu_info(
+    move model: PickleModel,
+    info: PickledCcuInfo,
+    scope: il.ILScopeRef,
+    compiling_fsharp_core: bool,
+    lang_feature_nullness: bool,
+    in_mem: bool,
+    primary_assembly_ref: Option<il.ILAssemblyRef>,
+) -> PickledBlob {
+    let w = PickleWriter.new(move model, scope, compiling_fsharp_core, lang_feature_nullness, in_mem, primary_assembly_ref)
+    w_entity_spec(mut w, info.mspec_id)
+    w_string(mut w, info.compile_time_working_dir)
+    w_bool(mut w, info.uses_quotations)
+    w_byte(mut w, 0u8)
+    w_byte(mut w, 0u8)
+    w_byte(mut w, 0u8)
+    finish_pickle(move w)
+}
+
+pub fn unpickle_ccu_optimization_info(mut r: PickleReader) -> LazyModuleInfo fails { PickleError } {
+    r_lazy_module_info(mut r)?
+}
+
+pub fn pickle_ccu_optimization_info(
+    move model: PickleModel,
+    info: LazyModuleInfo,
+    scope: il.ILScopeRef,
+    compiling_fsharp_core: bool,
+    lang_feature_nullness: bool,
+    in_mem: bool,
+    primary_assembly_ref: Option<il.ILAssemblyRef>,
+) -> PickledBlob {
+    let w = PickleWriter.new(move model, scope, compiling_fsharp_core, lang_feature_nullness, in_mem, primary_assembly_ref)
+    w_lazy_module_info(mut w, info)
+    finish_pickle(move w)
+}
+
+pub fn unpickle_ccu_info_from_parts(
+    move phase2: Vec<u8>,
+    move phase1_b: Vec<u8>,
+    scope: il.ILScopeRef,
+    compiling_fsharp_core: bool,
+    lang_feature_nullness: bool,
+) -> PickledCcuInfo fails { PickleError } {
+    let p2 = parse_phase2(move phase2, scope.clone())?
+    let r = reader_from_phase2(move p2, move phase1_b, scope, compiling_fsharp_core, lang_feature_nullness)
+    unpickle_ccu_info(mut r)?
+}
+
+pub fn unpickle_ccu_optimization_info_from_parts(
+    move phase2: Vec<u8>,
+    move phase1_b: Vec<u8>,
+    scope: il.ILScopeRef,
+    compiling_fsharp_core: bool,
+    lang_feature_nullness: bool,
+) -> LazyModuleInfo fails { PickleError } {
+    let p2 = parse_phase2(move phase2, scope.clone())?
+    let r = reader_from_phase2(move p2, move phase1_b, scope, compiling_fsharp_core, lang_feature_nullness)
+    unpickle_ccu_optimization_info(mut r)?
+}
+
+pub struct UnpickledCcuInfo {
+    pub model: PickleModel
+    pub info: PickledCcuInfo
+}
+
+pub struct UnpickledOptimization {
+    pub model: PickleModel
+    pub info: LazyModuleInfo
+}
+
+pub fn unpickle_ccu_info_owned(mut r: PickleReader) -> UnpickledCcuInfo fails { PickleError } {
+    let info = unpickle_ccu_info(mut r)?
+    let model = std.mem.replace(mut r.model, PickleModel.new(0u32, 0u32, 0u32, 0u32))
+    UnpickledCcuInfo { model, info }
+}
+
+pub fn unpickle_ccu_optimization_info_owned(mut r: PickleReader) -> UnpickledOptimization fails { PickleError } {
+    let info = unpickle_ccu_optimization_info(mut r)?
+    let model = std.mem.replace(mut r.model, PickleModel.new(0u32, 0u32, 0u32, 0u32))
+    UnpickledOptimization { model, info }
+}
+
+pub fn unpickle_ccu_info_from_parts_owned(
+    move phase2: Vec<u8>,
+    move phase1_b: Vec<u8>,
+    scope: il.ILScopeRef,
+    compiling_fsharp_core: bool,
+    lang_feature_nullness: bool,
+) -> UnpickledCcuInfo fails { PickleError } {
+    let p2 = parse_phase2(move phase2, scope.clone())?
+    let r = reader_from_phase2(move p2, move phase1_b, scope, compiling_fsharp_core, lang_feature_nullness)
+    unpickle_ccu_info_owned(mut r)?
+}
+
+pub fn unpickle_ccu_optimization_info_from_parts_owned(
+    move phase2: Vec<u8>,
+    move phase1_b: Vec<u8>,
+    scope: il.ILScopeRef,
+    compiling_fsharp_core: bool,
+    lang_feature_nullness: bool,
+) -> UnpickledOptimization fails { PickleError } {
+    let p2 = parse_phase2(move phase2, scope.clone())?
+    let r = reader_from_phase2(move p2, move phase1_b, scope, compiling_fsharp_core, lang_feature_nullness)
+    unpickle_ccu_optimization_info_owned(mut r)?
+}

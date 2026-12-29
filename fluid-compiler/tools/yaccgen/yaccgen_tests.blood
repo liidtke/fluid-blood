@@ -1,0 +1,491 @@
+/// Tests for the yaccgen grammar scanner, LALR(1) engine and fsyacc-compatible tables.
+namespace yaccgen
+
+fn tag_of(lr: LrGrammar, name: str) -> u32 {
+    let i = 0u64
+    while i < lr.terminal_names.len() {
+        if lr.terminal_names[i] == name { return i.to_u32() }
+        i += 1
+    }
+    0xffff_ffffu32
+}
+
+fn build_err(src: str) -> GrammarError {
+    try {
+        let g = parse_grammar(src)?
+        let _ = build_lalr(g)?
+        GrammarError { line: 0, message: "no error" }
+    } catch {
+        GrammarError { line, message } => GrammarError { line, message }
+    }
+}
+
+fn parse_err(src: str) -> GrammarError {
+    try {
+        let _ = parse_grammar(src)?
+        GrammarError { line: 0, message: "no error" }
+    } catch {
+        GrammarError { line, message } => GrammarError { line, message }
+    }
+}
+
+fn edge_action_source() -> str {
+    let s = "%token ID\n%start s\n%%\ns:\n  | ID {\n"
+    s.push("      let str = \"{ } // not comment\"\n")
+    s.push("      let ch = '}'\n")
+    s.push("      let esc = '\\''\n")
+    s.push("      // } line comment {\n")
+    s.push("      (* { nested (* } *) comment *)\n")
+    s.push("      let triple = \"\"\"triple } string\"\"\"\n")
+    s.push("      let verbatim = @\"verbatim \"\" } string\"\n")
+    s.push("      if ch == '}' { 1 } else { 2 }\n")
+    s.push("    }\n")
+    s
+}
+
+test "grammar declarations, token tag order, precedence and rule spans" {
+    let src = """
+%{
+// opaque header with { braces } and % not closing
+let header_value = 42
+%}
+/* declaration comment */
+%token <string> ID
+%token PLUS MINUS STAR   /* multiple names on one line */
+%token <int * int> PAIR A B
+%left PLUS MINUS
+%right STAR
+%nonassoc EQ
+%start expr
+%type <int> expr term
+%%
+expr:
+  | expr PLUS term { $1 + $3 }
+  | expr MINUS term { $1 - $3 }
+  | term { $1 }
+
+term:
+  | term STAR expr %prec STAR { $1 * $3 }
+  | ID { 0 }
+  | /* EMPTY */ { 1 }
+"""
+    let g = parse_grammar(src)?
+    assert g.header.contains("header_value = 42")
+    assert g.tokens.len() == 7
+    assert g.token_order.len() == 7
+    // Later %token blocks get smaller tags; order inside a line is preserved.
+    assert g.tokens[g.token_order[0].to_u64()].name == "PAIR"
+    assert g.tokens[g.token_order[1].to_u64()].name == "A"
+    assert g.tokens[g.token_order[2].to_u64()].name == "B"
+    assert g.tokens[g.token_order[3].to_u64()].name == "PLUS"
+    assert g.tokens[g.token_order[4].to_u64()].name == "MINUS"
+    assert g.tokens[g.token_order[5].to_u64()].name == "STAR"
+    assert g.tokens[g.token_order[6].to_u64()].name == "ID"
+    assert g.tokens[g.token_order[6].to_u64()].typ == "string"
+    assert g.tokens[g.token_order[0].to_u64()].typ == "int * int"
+    assert g.starts.len() == 1 && g.starts[0] == "expr"
+    assert g.types.len() == 2 && g.types[0].name == "expr" && g.types[0].typ == "int"
+    assert g.precedences.len() == 3
+    assert g.precedences[0].assoc is .Left && g.precedences[0].symbols.len() == 2
+    assert g.precedences[1].assoc is .Right && g.precedences[2].assoc is .Nonassoc
+    assert g.rules.len() == 2
+    assert g.productions.len() == 6
+    assert g.rules[0].alternatives.len() == 3
+    assert g.rules[1].alternatives.len() == 3
+    let p = g.productions[0]
+    assert p.lhs == "expr" && p.symbols.len() == 3 && p.symbols[1] == "PLUS"
+    assert p.action.contains("$1 + $3")
+    let p4 = g.productions[4]
+    assert p4.lhs == "term" && p4.symbols.len() == 1 && p4.symbols[0] == "ID"
+    let p5 = g.productions[5]
+    assert p5.lhs == "term" && p5.symbols.len() == 0 && p5.action.trim() == "1"
+    assert p4.action_start_line >= 1 && p4.action_end_line >= p4.action_start_line
+    let r = build_lalr(g)?
+    assert r.lr.productions.len() == 7
+    // %prec STAR on the first term rule uses the right-assoc STAR precedence rank.
+    let star_prod = r.lr.productions[4]
+    assert star_prod.prec_rank == 1 && star_prod.prec_assoc is .Right
+}
+
+test "action scanner ignores braces in strings chars comments and tracks line spans" {
+    let g = parse_grammar(edge_action_source())?
+    assert g.productions.len() == 1
+    let p = g.productions[0]
+    assert p.action_start_line == 5 && p.action_end_line == 14
+    assert p.action.contains("let str = \"{ } // not comment\"")
+    assert p.action.contains("let esc = '\\''")
+    assert p.action.contains("triple } string")
+    assert p.action.contains("verbatim \"\" } string")
+    assert p.action.contains("nested (* } *) comment")
+    assert p.action.contains("{ 1 } else { 2 }")
+    let r = build_lalr(g)?
+    assert r.tables.action_rows > 0
+}
+
+test "grammar diagnostics and unsupported directives" {
+    let e1 = parse_err("%token ID\n%inline foo\n%%\ns: ID { 0 }\n")
+    assert e1.line == 2 && e1.message.contains("unsupported declaration") && e1.message.contains("inline")
+    let e2 = parse_err("%token ID\n%token ID\n%%\ns: ID { 0 }\n")
+    assert e2.line == 2 && e2.message.contains("duplicate token")
+    let e3 = parse_err("%token ID\n%%\ns: ID { 0 }\ns: ID { 1 }\n")
+    assert e3.message.contains("duplicate rule")
+    let e4 = parse_err("%token ID\n\ns: ID\n")
+    assert e4.message.contains("%%")
+    let e5 = parse_err("%token ID\n%%\ns: ID { 3 +\n")
+    assert e5.message.contains("unterminated semantic action")
+    let e6 = build_err("%token ID\n%%\ns: MISSING { 0 }\n")
+    assert e6.message.contains("unknown grammar symbol") && e6.message.contains("MISSING")
+    let e7 = parse_err("%token ID\n%%\ns: ID { 0 } garbage\n")
+    assert e7.line > 0
+}
+
+test "left/right precedence, table simulation and precedence conflict resolution" {
+    let src = """
+%token <int> NUM
+%token POW PLUS STAR LPAREN RPAREN
+%right POW
+%left PLUS
+%left STAR
+%start expr
+%type <int> expr
+%%
+expr:
+  | expr POW expr { $1 + $3 }
+  | expr PLUS expr { $1 + $3 }
+  | expr STAR expr { $1 * $3 }
+  | LPAREN expr RPAREN { $2 }
+  | NUM { $1 }
+"""
+    let g = parse_grammar(src)?
+    let r = build_lalr(g)?
+    assert r.automaton.conflicts.shift_reduce == 0
+    assert r.automaton.conflicts.reduce_reduce == 0
+    assert r.automaton.conflicts.resolved_shift_reduce > 0
+    assert r.automaton.state_count > 0
+    assert r.tables.end_of_input_tag == 8
+    let lr = r.lr
+    let num = tag_of(lr, "NUM")
+    let pow = tag_of(lr, "POW")
+    let plus = tag_of(lr, "PLUS")
+    let star = tag_of(lr, "STAR")
+    // NUM PLUS NUM STAR NUM: STAR binds tighter, then PLUS.
+    let toks = Vec.new<u32>()
+    toks.push(num)
+    toks.push(plus)
+    toks.push(num)
+    toks.push(star)
+    toks.push(num)
+    let sim = simulate_parse(r.tables, toks, 0)
+    assert sim.accepted
+    assert sim.reductions.len() == 5
+    // Production ids: 0 synthetic, 1 POW, 2 PLUS, 3 STAR, 4 parens, 5 NUM.
+    assert sim.reductions[0] == 5
+    assert sim.reductions[1] == 5
+    assert sim.reductions[2] == 5
+    assert sim.reductions[3] == 3
+    assert sim.reductions[4] == 2
+    // NUM POW NUM POW NUM: POW is right-associative (the right POW reduces first).
+    let toks2 = Vec.new<u32>()
+    toks2.push(num)
+    toks2.push(pow)
+    toks2.push(num)
+    toks2.push(pow)
+    toks2.push(num)
+    let sim2 = simulate_parse(r.tables, toks2, 0)
+    assert sim2.accepted
+    assert sim2.reductions.len() == 5
+    assert sim2.reductions[0] == 5
+    assert sim2.reductions[1] == 5
+    assert sim2.reductions[2] == 5
+    assert sim2.reductions[3] == 1
+    assert sim2.reductions[4] == 1
+    // Incomplete input is rejected.
+    let bad = Vec.new<u32>()
+    bad.push(num)
+    bad.push(plus)
+    let simbad = simulate_parse(r.tables, bad, 0)
+    assert !simbad.accepted
+}
+
+test "dangling else is one unresolved shift/reduce conflict" {
+    let src = """
+%token IF THEN ELSE ID
+%start stmt
+%%
+stmt:
+  | IF stmt THEN stmt { 1 }
+  | IF stmt THEN stmt ELSE stmt { 2 }
+  | ID { 3 }
+"""
+    let g = parse_grammar(src)?
+    let r = build_lalr(g)?
+    assert r.automaton.conflicts.shift_reduce == 1
+    assert r.automaton.conflicts.reduce_reduce == 0
+    assert r.automaton.conflicts.resolved_shift_reduce == 0
+    let c = r.automaton.conflict_details[0]
+    assert c.kind == 1
+    let lr = r.lr
+    let if_t = tag_of(lr, "IF")
+    let then_t = tag_of(lr, "THEN")
+    let else_t = tag_of(lr, "ELSE")
+    let id_t = tag_of(lr, "ID")
+    let toks = Vec.new<u32>()
+    toks.push(if_t)
+    toks.push(id_t)
+    toks.push(then_t)
+    toks.push(if_t)
+    toks.push(id_t)
+    toks.push(then_t)
+    toks.push(id_t)
+    toks.push(else_t)
+    toks.push(id_t)
+    let sim = simulate_parse(r.tables, toks, 0)
+    assert sim.accepted
+}
+
+test "LALR(1) but not SLR(1) grammar has no conflicts" {
+    let src = """
+%token ID EQUALS STAR
+%start s
+%%
+s: l EQUALS r { 1 }
+ | r { 2 }
+l: STAR r { 3 }
+ | ID { 4 }
+r: l { 5 }
+"""
+    let g = parse_grammar(src)?
+    let r = build_lalr(g)?
+    assert r.automaton.conflicts.shift_reduce == 0
+    assert r.automaton.conflicts.reduce_reduce == 0
+    assert r.automaton.state_count == 10
+    let lr = r.lr
+    let id = tag_of(lr, "ID")
+    let eq = tag_of(lr, "EQUALS")
+    let star = tag_of(lr, "STAR")
+    let ok = Vec.new<u32>()
+    ok.push(star)
+    ok.push(id)
+    ok.push(eq)
+    ok.push(id)
+    let sim = simulate_parse(r.tables, ok, 0)
+    assert sim.accepted
+}
+
+test "nullable and epsilon productions" {
+    let src = """
+%token A B
+%start s
+%%
+s: a b { 1 }
+a: A { 2 }
+ | { 3 }
+b: B { 4 }
+ | { 5 }
+"""
+    let g = parse_grammar(src)?
+    let r = build_lalr(g)?
+    assert r.automaton.conflicts.shift_reduce == 0
+    assert r.automaton.conflicts.reduce_reduce == 0
+    let lr = r.lr
+    // nonterm ids: 0 synthetic start, 1 s, 2 a, 3 b
+    assert lr.nullable[1] && lr.nullable[2] && lr.nullable[3]
+    assert bits_test(lr.first[1], tag_of(lr, "A"))
+    assert bits_test(lr.first[1], tag_of(lr, "B"))
+    assert !bits_test(lr.first[2], tag_of(lr, "B"))
+    let a = tag_of(lr, "A")
+    let b = tag_of(lr, "B")
+    let empty = Vec.new<u32>()
+    let sim_empty = simulate_parse(r.tables, empty, 0)
+    assert sim_empty.accepted
+    let only_a = Vec.new<u32>()
+    only_a.push(a)
+    assert simulate_parse(r.tables, only_a, 0).accepted
+    let only_b = Vec.new<u32>()
+    only_b.push(b)
+    assert simulate_parse(r.tables, only_b, 0).accepted
+    let both = Vec.new<u32>()
+    both.push(a)
+    both.push(b)
+    assert simulate_parse(r.tables, both, 0).accepted
+}
+
+test "nonassoc precedence rejects chained comparison and reduce/reduce picks earlier rule" {
+    let src = """
+%token NUM LT
+%nonassoc LT
+%start e
+%%
+e: e LT e { 1 }
+ | NUM { 2 }
+"""
+    let g = parse_grammar(src)?
+    let r = build_lalr(g)?
+    assert r.automaton.conflicts.shift_reduce == 0
+    assert r.automaton.conflicts.reduce_reduce == 0
+    assert r.automaton.conflicts.resolved_shift_reduce > 0
+    let lr = r.lr
+    let num = tag_of(lr, "NUM")
+    let lt = tag_of(lr, "LT")
+    let ok = Vec.new<u32>()
+    ok.push(num)
+    ok.push(lt)
+    ok.push(num)
+    assert simulate_parse(r.tables, ok, 0).accepted
+    let bad = Vec.new<u32>()
+    bad.push(num)
+    bad.push(lt)
+    bad.push(num)
+    bad.push(lt)
+    bad.push(num)
+    assert !simulate_parse(r.tables, bad, 0).accepted
+
+    let rr_src = """
+%token A
+%start s
+%%
+s: a { 1 }
+ | b { 2 }
+a: A { 3 }
+b: A { 4 }
+"""
+    let g2 = parse_grammar(rr_src)?
+    let r2 = build_lalr(g2)?
+    assert r2.automaton.conflicts.reduce_reduce >= 1
+    let a = tag_of(r2.lr, "A")
+    let toks = Vec.new<u32>()
+    toks.push(a)
+    let sim = simulate_parse(r2.tables, toks, 0)
+    assert sim.accepted
+    // Productions: 0 synthetic, 1 s->a, 2 s->b, 3 a->A, 4 b->A.
+    assert sim.reductions[0] == 3
+    assert sim.reductions[sim.reductions.len() - 1] == 1
+}
+
+test "quoted literal tokens and dummy %prec precedence" {
+    let src = """
+%token <string> ID
+%token "+" "-"
+%nonassoc dummy_prec
+%start e
+%%
+e: e "+" e { 1 }
+ | e "-" e %prec dummy_prec { 2 }
+ | ID { 3 }
+"""
+    let g = parse_grammar(src)?
+    assert g.tokens.len() == 3
+    assert g.token_order.len() == 3
+    assert g.tokens[g.token_order[0].to_u64()].name == "\"+\""
+    assert g.tokens[g.token_order[1].to_u64()].name == "\"-\""
+    assert g.tokens[g.token_order[2].to_u64()].name == "ID"
+    assert g.productions[0].symbols[1] == "\"+\""
+    let r = build_lalr(g)?
+    // source order: e "+" e is production 0, e "-" e is production 1 (lr ids +1)
+    assert r.lr.productions[2].prec_rank == 0
+    assert r.lr.productions[2].prec_assoc is .Nonassoc
+    let id = tag_of(r.lr, "ID")
+    let toks = Vec.new<u32>()
+    toks.push(id)
+    let sim = simulate_parse(r.tables, toks, 0)
+    assert sim.accepted
+}
+
+test "table lookup and generated output are deterministic" {
+    let src = """
+%token <int> NUM
+%token PLUS
+%left PLUS
+%start expr
+%%
+expr: expr PLUS expr { $1 + $3 } | NUM { $1 }
+"""
+    let g = parse_grammar(src)?
+    let r1 = build_lalr(g)?
+    let r2 = build_lalr(g)?
+    assert tables_fingerprint(r1.tables) == tables_fingerprint(r2.tables)
+    assert stats_text("g.fsy", g, r1) == stats_text("g.fsy", g, r2)
+    assert dump_text("g.fsy", g, r1) == dump_text("g.fsy", g, r2)
+    let out1 = generate_blood("g.fsy", g, r1)
+    let out2 = generate_blood("g.fsy", g, r2)
+    assert out1 == out2
+    assert out1.starts_with("/// Generated by yaccgen from g.fsy")
+    assert out1.contains("namespace yaccgen.generated")
+    assert out1.contains("pub const ACTION_TABLE_ELEMENTS")
+    assert out1.contains("pub fn token_meta() -> Vec<TokenMeta>")
+    assert out1.contains("pub fn production_meta() -> Vec<ProductionMeta>")
+    assert out1.contains("\"expr\", \"PLUS\", \"expr\"")
+    assert out1.contains("$$1 + $$3")
+    let d = dump_text("g.fsy", g, r1)
+    assert d.contains("tokens_declared: 2")
+    assert d.contains("conflicts: shift/reduce=0")
+}
+
+test "full reference pars.fsy matches fsyacc counts, conflicts and table arrays" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("../fsharp/src/Compiler/pars.fsy")?
+        let g = parse_grammar(text)?
+        assert g.tokens.len() == 208
+        assert g.token_order.len() == 208
+        assert g.rules.len() == 322
+        assert g.productions.len() == 1275
+        assert g.starts.len() == 5
+        assert g.starts[0] == "signatureFile" && g.starts[4] == "typEOF"
+        assert g.header.contains("parse_error_rich")
+        assert g.precedences.len() == 78
+        // Every action has a sane line span (all source productions have braces in pars.fsy).
+        for p in g.productions {
+            assert p.action_start_line >= 1 && p.action_end_line >= p.action_start_line
+        }
+        let r = build_lalr(g)?
+        assert r.lr.num_declared_tokens == 208
+        assert r.lr.num_terminals == 211
+        assert r.lr.error_tag == 208
+        assert r.lr.end_of_input_tag == 210
+        assert r.lr.num_nonterminals == 327
+        assert r.lr.num_starts == 5
+        assert r.lr.productions.len() == 1280
+        assert r.automaton.state_count == 2145
+        assert r.automaton.conflicts.shift_reduce == 615
+        assert r.automaton.conflicts.reduce_reduce == 853
+        assert r.automaton.conflicts.resolved_shift_reduce == 1149
+        let t = r.tables
+        assert t.action_rows == 2145
+        assert t.num_terminals == 211
+        assert t.end_of_input_tag == 210
+        assert t.tag_of_error_terminal == 208
+        assert t.immediate_actions.len() == 2145
+        assert t.action_table_elements.len() == 47754
+        assert t.action_table_row_offsets.len() == 2145
+        assert t.gotos.len() == 17986
+        assert t.sparse_goto_table_row_offsets.len() == 327
+        assert t.state_to_prod_idxs_table_elements.len() == 9862
+        assert t.state_to_prod_idxs_table_row_offsets.len() == 2145
+        assert t.reduction_symbol_counts.len() == 1280
+        assert t.production_to_nonterminal_table.len() == 1280
+        // Exact table equality with fsharp/.../pars.fs arrays (FNV-1a hashes over little-endian u32s).
+        assert array_fingerprint(t.immediate_actions) == 14681015164307814469u64
+        assert array_fingerprint(t.action_table_elements) == 8023074611267569431u64
+        assert array_fingerprint(t.action_table_row_offsets) == 9987262754819046013u64
+        assert array_fingerprint(t.gotos) == 15099334481746600859u64
+        assert array_fingerprint(t.sparse_goto_table_row_offsets) == 3941001685927801228u64
+        assert array_fingerprint(t.state_to_prod_idxs_table_elements) == 178190522806623838u64
+        assert array_fingerprint(t.state_to_prod_idxs_table_row_offsets) == 16211383612005117907u64
+        assert array_fingerprint(t.reduction_symbol_counts) == 15698659639183182865u64
+        assert array_fingerprint(t.production_to_nonterminal_table) == 15721982566286602369u64
+        // Deterministic output over the full grammar.
+        let stats = stats_text("pars.fsy", g, r)
+        assert stats.contains("states: 2145")
+        assert stats.contains("productions: 1280 (source=1275, synthetic_starts=5)")
+        let d1 = dump_text("pars.fsy", g, r)
+        let d2 = dump_text("pars.fsy", g, r)
+        assert d1 == d2
+        let gen1 = generate_blood("pars.fsy", g, r)
+        let gen2 = generate_blood("pars.fsy", g, r)
+        assert gen1 == gen2
+        assert gen1.contains("pub const NUM_STATES: u32 = 2145")
+        assert gen1.contains("pub const ACTION_TABLE_ELEMENTS: [u32; 47754]")
+        assert gen1.contains("ParsedScriptInteraction.Definitions")
+        assert gen1.contains("parseState")
+    }
+}

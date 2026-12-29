@@ -1,0 +1,14 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/printf/test.fsx(8521,63): info FS3879: XML documentation comments should be the first non-whitespace text on a line.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/printf/test.fsx(8896,63): info FS3879: XML documentation comments should be the first non-whitespace text on a line.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/printf/test.fsx(8521,63): info FS3520: XML comment is not placed on a valid language element.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/printf/test.fsx(8896,63): info FS3520: XML comment is not placed on a valid language element.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/printf/test.fsx(16,14): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/printf/test.fsx(16,17): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/printf/test.fsx(9339,9): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.

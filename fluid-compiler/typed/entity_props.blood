@@ -1,0 +1,276 @@
+/// Entity and type-parameter property helpers over the imported typed-tree model
+/// (subset of `TypedTree.fs`/`TypedTreeBasics.fs` flag and kind accessors).
+namespace typed.tt
+
+// EntityFlags bits (TypedTree.fs)
+pub const ENTITY_FLAG_MODULE_OR_NAMESPACE: u64 = 1u64
+pub const ENTITY_FLAG_PREFIX_DISPLAY: u64 = 2u64
+pub const ENTITY_FLAG_PRE_ESTABLISHED_DEFAULT_CTOR: u64 = 4u64
+pub const ENTITY_FLAG_HAS_SELF_REFERENTIAL_CTOR: u64 = 8u64
+pub const ENTITY_FLAG_STRUCT_RECORD_OR_UNION: u64 = 32u64
+
+pub fn entity_is_module_or_namespace(e: EntityData) -> bool {
+    (e.flags & ENTITY_FLAG_MODULE_OR_NAMESPACE) != 0u64
+}
+
+pub fn entity_prefers_prefix_display(e: EntityData) -> bool {
+    (e.flags & ENTITY_FLAG_PREFIX_DISPLAY) != 0u64
+}
+
+pub fn entity_pre_established_has_default_ctor(e: EntityData) -> bool {
+    (e.flags & ENTITY_FLAG_PRE_ESTABLISHED_DEFAULT_CTOR) != 0u64
+}
+
+pub fn entity_has_self_referential_ctor(e: EntityData) -> bool {
+    (e.flags & ENTITY_FLAG_HAS_SELF_REFERENTIAL_CTOR) != 0u64
+}
+
+pub fn entity_is_struct_record_or_union(e: EntityData) -> bool {
+    (e.flags & ENTITY_FLAG_STRUCT_RECORD_OR_UNION) != 0u64
+}
+
+fn entity_fsharp_kind(e: EntityData) -> Option<FSharpTyconKind> {
+    match e.tycon_repr.clone() {
+        .FSharp { kind, .. } => Option.Some(kind)
+        _ => Option.None
+    }
+}
+
+pub fn entity_is_il_tycon(e: EntityData) -> bool {
+    e.il_def.is_some() || match e.tycon_repr {
+        .IlObjectRepr { .. } => true
+        _ => false
+    }
+}
+
+pub fn entity_is_il_struct_or_enum_tycon(e: EntityData) -> bool {
+    match e.il_def {
+        .Some(td) => (td.additional_flags & (2u32 | 8u32)) != 0u32
+        .None => false
+    }
+}
+
+pub fn entity_is_il_enum_tycon(e: EntityData) -> bool {
+    match e.il_def {
+        .Some(td) => (td.additional_flags & 8u32) != 0u32
+        .None => false
+    }
+}
+
+pub fn entity_is_il_interface_tycon(e: EntityData) -> bool {
+    match e.il_def {
+        .Some(td) => (td.additional_flags & 4u32) != 0u32
+        .None => false
+    }
+}
+
+pub fn entity_is_fsharp_tycon(e: EntityData) -> bool {
+    entity_fsharp_kind(e).is_some()
+}
+
+pub fn entity_is_measureable_repr_tycon(e: EntityData) -> bool {
+    match e.tycon_repr {
+        .MeasureableRepr { .. } => true
+        _ => false
+    }
+}
+
+pub fn entity_is_asm_repr_tycon(e: EntityData) -> bool {
+    match e.tycon_repr {
+        .AsmRepr { .. } => true
+        _ => false
+    }
+}
+
+pub fn entity_is_erased(e: EntityData) -> bool {
+    entity_is_measureable_repr_tycon(e)
+}
+
+pub fn entity_is_union_tycon(e: EntityData) -> bool {
+    match entity_fsharp_kind(e) {
+        .Some(.Union) => true
+        _ => false
+    }
+}
+
+pub fn entity_is_record_tycon(e: EntityData) -> bool {
+    match entity_fsharp_kind(e) {
+        .Some(.Record) => true
+        _ => false
+    }
+}
+
+pub fn entity_is_fsharp_object_model_tycon(e: EntityData) -> bool {
+    match entity_fsharp_kind(e) {
+        .Some(.Record) | .Some(.Union) | .None => false
+        .Some(_) => true
+    }
+}
+
+pub fn entity_is_fsharp_class_tycon(e: EntityData) -> bool {
+    match entity_fsharp_kind(e) { .Some(.Class) => true, _ => false }
+}
+
+pub fn entity_is_fsharp_interface_tycon(e: EntityData) -> bool {
+    match entity_fsharp_kind(e) { .Some(.Interface) => true, _ => false }
+}
+
+pub fn entity_is_fsharp_delegate_tycon(e: EntityData) -> bool {
+    match entity_fsharp_kind(e) { .Some(.Delegate { .. }) => true, _ => false }
+}
+
+pub fn entity_is_fsharp_struct_tycon(e: EntityData) -> bool {
+    match entity_fsharp_kind(e) { .Some(.Struct) => true, _ => false }
+}
+
+pub fn entity_is_fsharp_enum_tycon(e: EntityData) -> bool {
+    match entity_fsharp_kind(e) { .Some(.Enum) => true, _ => false }
+}
+
+pub fn entity_is_fsharp_struct_or_enum_tycon(e: EntityData) -> bool {
+    match entity_fsharp_kind(e.clone()) {
+        .Some(.Struct) | .Some(.Enum) => true,
+        .Some(.Record) | .Some(.Union) => entity_is_struct_record_or_union(e),
+        _ => false
+    }
+}
+
+pub fn entity_is_struct_or_enum_tycon(e: EntityData) -> bool {
+    entity_is_il_struct_or_enum_tycon(e.clone()) || entity_is_fsharp_struct_or_enum_tycon(e)
+}
+
+pub fn entity_is_enum_tycon(e: EntityData) -> bool {
+    entity_is_il_enum_tycon(e.clone()) || entity_is_fsharp_enum_tycon(e)
+}
+
+pub fn entity_is_interface_tycon(e: EntityData) -> bool {
+    entity_is_il_interface_tycon(e.clone()) || entity_is_fsharp_interface_tycon(e)
+}
+
+pub fn entity_is_hidden_repr_tycon(e: EntityData) -> bool {
+    e.type_abbrev.is_none() && match e.tycon_repr {
+        .NoRepr => true
+        _ => false
+    }
+}
+
+pub fn entity_is_repr_hidden_tycon(e: EntityData) -> bool {
+    entity_is_hidden_repr_tycon(e)
+}
+
+pub fn entity_is_type_abbreviation(e: EntityData) -> bool {
+    e.type_abbrev.is_some()
+}
+
+/// All non-static fields of a record/union/exn entity in declaration order.
+pub fn entity_instance_fields(e: EntityData) -> Vec<RecdField> {
+    let out = Vec.new<RecdField>()
+    match e.tycon_repr {
+        .FSharp { rfields, cases, .. } => {
+            for f in rfields {
+                if !f.static_ { out.push(f.clone()) }
+            }
+            for c in cases {
+                for f in c.fields {
+                    if !f.static_ { out.push(f.clone()) }
+                }
+            }
+        }
+        _ => match e.exn_info {
+            .TExnFresh { fields } => {
+                for f in fields {
+                    if !f.static_ { out.push(f.clone()) }
+                }
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Typar flags (TyparFlags bits in TypedTree.fs)
+// ---------------------------------------------------------------------------
+
+pub const TYPAR_FLAG_FROM_ERROR: u32 = 0x02u32
+pub const TYPAR_FLAG_COMP_GEN: u32 = 0x04u32
+pub const TYPAR_FLAG_STATIC_REQ_HEAD: u32 = 0x08u32
+pub const TYPAR_FLAG_RIGIDITY_MASK: u32 = 0xE0u32
+pub const TYPAR_FLAG_MEASURE: u32 = 0x100u32
+pub const TYPAR_FLAG_DYNAMIC_REQ_YES: u32 = 0x400u32
+pub const TYPAR_FLAG_SUPPORTS_NULL_FLEX: u32 = 0x2000u32
+
+pub fn typar_is_from_error(tp: TyparData) -> bool {
+    (tp.flags & TYPAR_FLAG_FROM_ERROR) != 0u32
+}
+
+pub fn typar_is_comp_gen(tp: TyparData) -> bool {
+    (tp.flags & TYPAR_FLAG_COMP_GEN) != 0u32
+}
+
+pub fn typar_has_static_head_req(tp: TyparData) -> bool {
+    (tp.flags & TYPAR_FLAG_STATIC_REQ_HEAD) != 0u32
+}
+
+pub fn typar_data_is_measure(tp: TyparData) -> bool {
+    (tp.flags & TYPAR_FLAG_MEASURE) != 0u32
+}
+
+pub fn typar_dynamic_req_yes(tp: TyparData) -> bool {
+    (tp.flags & TYPAR_FLAG_DYNAMIC_REQ_YES) != 0u32
+}
+
+pub fn typar_supports_null_flex(tp: TyparData) -> bool {
+    (tp.flags & TYPAR_FLAG_SUPPORTS_NULL_FLEX) != 0u32
+}
+
+pub fn typar_is_rigid(tp: TyparData) -> bool {
+    (tp.flags & TYPAR_FLAG_RIGIDITY_MASK) == 0u32
+}
+
+pub fn typar_is_flexible(tp: TyparData) -> bool {
+    (tp.flags & TYPAR_FLAG_RIGIDITY_MASK) == 0x60u32
+}
+
+pub fn typar_is_anon_rigidity(tp: TyparData) -> bool {
+    (tp.flags & TYPAR_FLAG_RIGIDITY_MASK) == 0x80u32
+}
+
+pub fn typar_is_solved(tp: TyparData) -> bool {
+    tp.solution.is_some()
+}
+
+pub fn typar_has_constraint_coerces_to(tp: TyparData) -> bool {
+    for c in tp.constraints {
+        match c { .CoercesTo { .. } => return true, _ => () }
+    }
+    false
+}
+
+pub fn typar_has_constraint_is_non_nullable_struct(tp: TyparData) -> bool {
+    for c in tp.constraints {
+        match c { .IsNonNullableStruct => return true, _ => () }
+    }
+    false
+}
+
+pub fn typar_has_constraint_is_reference_type(tp: TyparData) -> bool {
+    for c in tp.constraints {
+        match c { .IsReferenceType => return true, _ => () }
+    }
+    false
+}
+
+pub fn typar_has_constraint_supports_equality(tp: TyparData) -> bool {
+    for c in tp.constraints {
+        match c { .SupportsEquality => return true, _ => () }
+    }
+    false
+}
+
+pub fn typar_has_constraint_supports_comparison(tp: TyparData) -> bool {
+    for c in tp.constraints {
+        match c { .SupportsComparison => return true, _ => () }
+    }
+    false
+}

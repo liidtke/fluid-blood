@@ -1,0 +1,152 @@
+/// Core IL member lookup over imported metadata types (foundation slice of
+/// `Checking/InfoReader.fs`).
+namespace typed.tt
+
+pub struct ILTypeMembers {
+    pub il_type_info: ILTypeInfo
+    pub methods: Vec<ILMethInfo>
+    pub properties: Vec<ILPropInfo>
+    pub events: Vec<ILEventInfo>
+    pub fields: Vec<ILFieldInfo>
+}
+
+fn iml_filter_name(opt_name: Option<str>, name: str) -> bool {
+    match opt_name {
+        .None => true
+        .Some(n) => n == name
+    }
+}
+
+pub fn get_il_type_members(
+    mut w: ImportWorld,
+    ty: TType,
+    opt_filter: Option<str>,
+) -> Option<ILTypeMembers> fails { ImportError } {
+    match il_type_info_from_type(w, ty.clone())? {
+        .Some(tinfo) => {
+            let methods = Vec.new<ILMethInfo>()
+            for md in tinfo.il_type_def.methods.clone() {
+                let keep = match opt_filter.clone() {
+                    .None => true
+                    .Some(f) => md.name == f
+                }
+                if keep {
+                    match il_meth_info_create(mut w, ty.clone(), md)? {
+                        .Some(mi) => methods.push(mi)
+                        .None => ()
+                    }
+                }
+            }
+            let props = Vec.new<ILPropInfo>()
+            for pd in tinfo.il_type_def.properties.clone() {
+                let keep = match opt_filter.clone() {
+                    .None => true
+                    .Some(f) => pd.name == f
+                }
+                if keep {
+                    props.push(ILPropInfo { il_type_info: tinfo.clone(), il_property_def: pd.clone() })
+                }
+            }
+            let events = Vec.new<ILEventInfo>()
+            for ed in tinfo.il_type_def.events.clone() {
+                let keep = match opt_filter.clone() {
+                    .None => true
+                    .Some(f) => ed.name == f
+                }
+                if keep {
+                    events.push(ILEventInfo { il_type_info: tinfo.clone(), il_event_def: ed.clone() })
+                }
+            }
+            let fields = Vec.new<ILFieldInfo>()
+            for fd in tinfo.il_type_def.fields.clone() {
+                let keep = match opt_filter.clone() {
+                    .None => true
+                    .Some(f) => fd.name == f
+                }
+                if keep {
+                    fields.push(ILFieldInfo { il_type_info: tinfo.clone(), il_field_def: fd.clone() })
+                }
+            }
+            Option.Some(ILTypeMembers {
+                il_type_info: tinfo
+                methods
+                properties: props
+                events
+                fields
+            })
+        }
+        .None => Option.None
+    }
+}
+
+pub fn get_il_type_members_all(
+    mut w: ImportWorld,
+    ty: TType,
+) -> Option<ILTypeMembers> fails { ImportError } {
+    get_il_type_members(mut w, ty, Option.None)?
+}
+
+pub fn get_il_type_members_named(
+    mut w: ImportWorld,
+    ty: TType,
+    name: str,
+) -> Option<ILTypeMembers> fails { ImportError } {
+    get_il_type_members(mut w, ty, Option.Some(name.clone()))?
+}
+
+pub fn il_type_members_methods_named(members: ILTypeMembers, name: str) -> Vec<ILMethInfo> {
+    let out = Vec.new<ILMethInfo>()
+    for m in members.methods {
+        if il_meth_info_il_name(m.clone()) == name { out.push(m.clone()) }
+    }
+    out
+}
+
+pub fn il_type_members_properties_named(members: ILTypeMembers, name: str) -> Vec<ILPropInfo> {
+    let out = Vec.new<ILPropInfo>()
+    for p in members.properties {
+        if il_prop_info_property_name(p.clone()) == name { out.push(p.clone()) }
+    }
+    out
+}
+
+pub fn il_type_members_events_named(members: ILTypeMembers, name: str) -> Vec<ILEventInfo> {
+    let out = Vec.new<ILEventInfo>()
+    for e in members.events {
+        if il_event_info_event_name(e.clone()) == name { out.push(e.clone()) }
+    }
+    out
+}
+
+pub fn il_type_members_fields_named(members: ILTypeMembers, name: str) -> Vec<ILFieldInfo> {
+    let out = Vec.new<ILFieldInfo>()
+    for f in members.fields {
+        if ILFieldInfo.field_name(f.clone()) == name { out.push(f.clone()) }
+    }
+    out
+}
+
+pub fn il_type_members_constructors(w: ImportWorld, members: ILTypeMembers) -> Vec<ILMethInfo> {
+    let out = Vec.new<ILMethInfo>()
+    let _ = w;
+    for m in members.methods {
+        if il_meth_info_is_constructor(m.clone()) { out.push(m.clone()) }
+    }
+    out
+}
+
+pub fn il_type_members_instance_methods(members: ILTypeMembers) -> Vec<ILMethInfo> {
+    let out = Vec.new<ILMethInfo>()
+    for m in members.methods {
+        if il_meth_info_is_instance(m.clone()) { out.push(m.clone()) }
+    }
+    out
+}
+
+pub fn il_type_members_static_methods(members: ILTypeMembers) -> Vec<ILMethInfo> {
+    let out = Vec.new<ILMethInfo>()
+    for m in members.methods {
+        if il_meth_info_is_static(m.clone()) { out.push(m.clone()) }
+    }
+    out
+}

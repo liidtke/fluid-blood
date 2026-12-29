@@ -1,0 +1,117 @@
+namespace project
+
+test "version normalization matches SDK AssemblyVersion and FileVersion defaults" {
+    assert normalize_version_four("1.0.0") == "1.0.0.0"
+    assert normalize_version_four("1.2") == "1.2.0.0"
+    assert normalize_version_four("1.2.3") == "1.2.3.0"
+    assert normalize_version_four("1.2.3.4") == "1.2.3.4"
+    assert normalize_version_four("1.2.3-beta.1") == "1.2.3.0"
+    assert normalize_version_four("3.2.1-alpha.1") == "3.2.1.0"
+    assert normalize_version_four("01.02.03") == "1.2.3.0"
+    assert normalize_version_four("1.2.3+build.5") == "1.2.3.0"
+}
+
+fn out_test_eval(src: str) -> ProjectEval fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proj")?
+        std.sys.write_text("/proj/App.fsproj", src)?
+        eval_project("/proj/App.fsproj", EvalOptions.default())
+    }
+}
+
+test "generated AssemblyInfo source matches SDK attribute ordering and toggles" {
+    let src = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Library</OutputType><TargetFramework>net10.0</TargetFramework><AssemblyName>My.Lib</AssemblyName><Version>2.3.4-beta.5</Version><Company>Acme</Company><Product>Widget</Product><Description>Desc</Description><Copyright>Copy</Copyright><NeutralLanguage>en-US</NeutralLanguage></PropertyGroup><ItemGroup><InternalsVisibleTo Include=\"Friend.Assembly\" /><AssemblyMetadata Include=\"Key\" Value=\"Val\" /></ItemGroup></Project>"
+    let ev = out_test_eval(src)?
+    let src_opt = assembly_info_source(ev.clone())
+    assert src_opt.is_some()
+    let s = src_opt ?? ""
+    assert s.contains("[<assembly: System.Reflection.AssemblyCompanyAttribute(\"Acme\")>]")
+    assert s.contains("[<assembly: System.Reflection.AssemblyConfigurationAttribute(\"Release\")>]")
+    assert s.contains("[<assembly: System.Reflection.AssemblyCopyrightAttribute(\"Copy\")>]")
+    assert s.contains("[<assembly: System.Reflection.AssemblyDescriptionAttribute(\"Desc\")>]")
+    assert s.contains("[<assembly: System.Reflection.AssemblyFileVersionAttribute(\"2.3.4.0\")>]")
+    assert s.contains("[<assembly: System.Reflection.AssemblyInformationalVersionAttribute(\"2.3.4-beta.5\")>]")
+    assert s.contains("[<assembly: System.Reflection.AssemblyProductAttribute(\"Widget\")>]")
+    assert s.contains("[<assembly: System.Reflection.AssemblyTitleAttribute(\"My.Lib\")>]")
+    assert s.contains("[<assembly: System.Reflection.AssemblyVersionAttribute(\"2.3.4.0\")>]")
+    assert s.contains("[<assembly: System.Resources.NeutralResourcesLanguageAttribute(\"en-US\")>]")
+    assert s.contains("[<assembly: System.Runtime.CompilerServices.InternalsVisibleTo(\"Friend.Assembly\")>]")
+    assert s.contains("[<assembly: System.Reflection.AssemblyMetadata(\"Key\", \"Val\")>]")
+    assert s.ends_with("do()\n")
+    // Explicit version properties win.
+    let src2 = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><AssemblyVersion>9.8.7.6</AssemblyVersion><FileVersion>5.4.3.2</FileVersion><InformationalVersion>info</InformationalVersion><GenerateAssemblyProductAttribute>false</GenerateAssemblyProductAttribute><GenerateAssemblyInfo>true</GenerateAssemblyInfo></PropertyGroup></Project>"
+    let ev2 = out_test_eval(src2)?
+    let s2 = assembly_info_source(ev2) ?? ""
+    assert s2.contains("AssemblyVersionAttribute(\"9.8.7.6\")")
+    assert s2.contains("AssemblyFileVersionAttribute(\"5.4.3.2\")")
+    assert s2.contains("AssemblyInformationalVersionAttribute(\"info\")")
+    assert !s2.contains("AssemblyProductAttribute")
+    let src3 = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><GenerateAssemblyInfo>false</GenerateAssemblyInfo></PropertyGroup></Project>"
+    let ev3 = out_test_eval(src3)?
+    assert assembly_info_source(ev3).is_none()
+}
+
+test "generated TargetFrameworkAttribute and runtimeconfig.json match SDK text" {
+    let src = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"
+    let ev = out_test_eval(src)?
+    let attrs = target_framework_attributes_source(ev.clone())
+    assert attrs == "namespace Microsoft.BuildSettings\n                [<System.Runtime.Versioning.TargetFrameworkAttribute(\".NETCoreApp,Version=v10.0\", FrameworkDisplayName=\".NET 10.0\")>]\n                do ()\n"
+    assert target_framework_attributes_file_name(ev.clone()) == ".NETCoreApp,Version=v10.0.AssemblyAttributes.fs"
+    let rc = runtimeconfig_json(ev.clone()) ?? ""
+    let want = "{\n  \"runtimeOptions\": {\n    \"tfm\": \"net10.0\",\n    \"framework\": {\n      \"name\": \"Microsoft.NETCore.App\",\n      \"version\": \"10.0.0\"\n    },\n    \"configProperties\": {\n      \"System.Reflection.Metadata.MetadataUpdater.IsSupported\": false,\n      \"System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization\": false\n    }\n  }\n}"
+    assert rc == want
+    let src_rc = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><RollForward>Major</RollForward><RuntimeFrameworkVersion>10.0.5</RuntimeFrameworkVersion></PropertyGroup></Project>"
+    let ev2 = out_test_eval(src_rc)?
+    let rc2 = runtimeconfig_json(ev2.clone()) ?? ""
+    assert rc2.contains("\"rollForward\": \"Major\"")
+    assert rc2.contains("\"version\": \"10.0.5\"")
+    let src_lib = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"
+    let ev3 = out_test_eval(src_lib)?
+    assert runtimeconfig_json(ev3).is_none()
+}
+
+test "apphost patching replaces the placeholder with the app dll name" {
+    let tpl = "${APPHOST_PLACEHOLDER}tail"
+    let bytes = std.bytes.of_str(tpl)
+    match patch_apphost_template(bytes, "Fixture.App") {
+        .Ok(out) => {
+            assert out.len() == tpl.len()
+            let prefix = std.text.from_utf8_slice(out[0u64..15u64]) ?? ""
+            assert prefix == "Fixture.App.dll"
+            assert out[15u64] == 0u8
+            let tail_at = APPHOST_PLACEHOLDER.len()
+            let tail = std.text.from_utf8_slice(out[tail_at..out.len()]) ?? ""
+            assert tail == "tail"
+        }
+        .Err(_) => assert false
+    }
+    let too_long = "0123456789012345678901234567890123456789012345678901234567890123"
+    match patch_apphost_template(std.bytes.of_str(tpl), too_long) {
+        .Ok(_) => assert false
+        .Err(_) => ()
+    }
+}
+
+test "materialize_artifacts writes sources, runtimeconfig and patched apphost" {
+    provide { std.sys.Host } {
+        let src = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><AssemblyName>Demo</AssemblyName></PropertyGroup></Project>"
+        let tmp = std.r#test.TempDir.with_prefix("m8out")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        std.sys.write_text("${dir}/Demo.fsproj", src)?
+        let ev = eval_project("${dir}/Demo.fsproj", EvalOptions.default())
+        assert ev.ok()
+        let layout = compute_layout(ev.clone())
+        let packs = default_packs_root()
+        let written = materialize_artifacts(ev.clone(), layout.clone(), packs)?
+        assert written.len() >= 3u64
+        assert x_safe_exists("${layout.intermediate_dir}Demo.AssemblyInfo.fs")
+        assert x_safe_exists("${layout.intermediate_dir}.NETCoreApp,Version=v10.0.AssemblyAttributes.fs")
+        assert x_safe_exists("${layout.output_dir}Demo.runtimeconfig.json")
+        if packs.is_some() {
+            assert x_safe_exists("${layout.output_dir}Demo")
+            let stat = std.sys.Fs.stat("${layout.output_dir}Demo")?
+            assert stat.len > 1000u64
+        }
+    }
+}

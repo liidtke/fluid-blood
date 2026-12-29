@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>oracle</AssemblyName>
+    <RootNamespace>Oracle</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <DisableImplicitFSharpCoreReference>true</DisableImplicitFSharpCoreReference>
+    <ReferenceFSharpRoot Condition="'$(ReferenceFSharpRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../../fsharp'))</ReferenceFSharpRoot>
+    <FcsConfiguration Condition="'$(FcsConfiguration)' == ''">Release</FcsConfiguration>
+    <FSharpCompilerServiceDll Condition="'$(FSharpCompilerServiceDll)' == ''">$(ReferenceFSharpRoot)/artifacts/bin/FSharp.Compiler.Service/$(FcsConfiguration)/netstandard2.0/FSharp.Compiler.Service.dll</FSharpCompilerServiceDll>
+    <FSharpCoreDll Condition="'$(FSharpCoreDll)' == ''">$(ReferenceFSharpRoot)/artifacts/bin/FSharp.Core/$(FcsConfiguration)/netstandard2.0/FSharp.Core.dll</FSharpCoreDll>
+    <FSharpDependencyManagerDll Condition="'$(FSharpDependencyManagerDll)' == ''">$(ReferenceFSharpRoot)/artifacts/bin/FSharp.DependencyManager.Nuget/$(FcsConfiguration)/netstandard2.0/FSharp.DependencyManager.Nuget.dll</FSharpDependencyManagerDll>
+  </PropertyGroup>
+
+  <Target Name="CheckOracleReferenceArtifacts" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(FSharpCompilerServiceDll)')" Text="Reference FSharp.Compiler.Service.dll not found at '$(FSharpCompilerServiceDll)'. Build ../fsharp Release or pass -p:FSharpCompilerServiceDll=/path/to/FSharp.Compiler.Service.dll." />
+    <Error Condition="!Exists('$(FSharpCoreDll)')" Text="Reference FSharp.Core.dll not found at '$(FSharpCoreDll)'. Build ../fsharp Release or pass -p:FSharpCoreDll=/path/to/FSharp.Core.dll." />
+  </Target>
+
+  <ItemGroup>
+    <Compile Include="Json.fs" />
+    <Compile Include="Common.fs" />
+    <Compile Include="GenericDump.fs" />
+    <Compile Include="Shape.fs" />
+    <Compile Include="Il.fs" />
+    <Compile Include="Tokens.fs" />
+    <Compile Include="Ast.fs" />
+    <Compile Include="TypedTree.fs" />
+    <Compile Include="Program.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="FSharp.Core">
+      <HintPath>$(FSharpCoreDll)</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="FSharp.Compiler.Service">
+      <HintPath>$(FSharpCompilerServiceDll)</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <PackageReference Include="System.Reflection.MetadataLoadContext" Version="10.0.0" />
+  </ItemGroup>
+
+  <Target Name="CopyFSharpDependencyManager" AfterTargets="Build" Condition="Exists('$(FSharpDependencyManagerDll)')">
+    <Copy SourceFiles="$(FSharpDependencyManagerDll)" DestinationFolder="$(OutputPath)" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

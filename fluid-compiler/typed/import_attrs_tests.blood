@@ -1,0 +1,524 @@
+/// Tests for IL nullability/well-known attribute helpers and type import with nullness.
+namespace typed.tt
+
+fn test_ia_tref(name: str) -> il.ILTypeRef {
+    il.ILTypeRef { scope: .PrimaryAssembly, enclosing: Vec.new<str>(), name: name.clone() }
+}
+
+fn test_ia_type(name: str, boxed: bool) -> il.ILType {
+    let spec = il.ILTypeSpec { type_ref: test_ia_tref(name), generic_args: Vec.new<il.ILType>() }
+    if boxed { il.ILType.Boxed { spec } } else { il.ILType.Value { spec } }
+}
+
+fn test_ia_vec1<T>(move x: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(x)
+    v
+}
+
+fn test_ia_method(attr_name: str, arg_types: Vec<il.ILType>) -> il.ILMethodSpec {
+    let tref = test_ia_tref(attr_name)
+    let mref = il.ILMethodRef {
+        declaring_type_ref: tref.clone()
+        calling_conv: il.ILCallingConv.instance()
+        name: ".ctor".clone()
+        generic_arity: 0
+        arg_types: arg_types.clone()
+        return_type: il.ILType.Void
+    }
+    il.ILMethodSpec {
+        declaring_type: il.ILType.Boxed { spec: il.ILTypeSpec { type_ref: tref, generic_args: Vec.new<il.ILType>() } }
+        method_ref: mref
+        generic_args: Vec.new<il.ILType>()
+    }
+}
+
+fn test_ia_encoded(attr_name: str, arg_types: Vec<il.ILType>, data: Vec<u8>) -> il.ILAttribute {
+    il.ILAttribute.Encoded {
+        method: test_ia_method(attr_name, arg_types)
+        data: data.clone()
+        elements: Vec.new<il.ILAttribElem>()
+    }
+}
+
+fn test_ia_attr_noargs(attr_name: str) -> il.ILAttribute {
+    let b = Vec.new<u8>()
+    b.push(1u8)
+    b.push(0u8)
+    b.push(0u8)
+    b.push(0u8)
+    test_ia_encoded(attr_name, Vec.new<il.ILType>(), b)
+}
+
+fn test_ia_attr_byte(attr_name: str, value: u8) -> il.ILAttribute {
+    let b = Vec.new<u8>()
+    b.push(1u8)
+    b.push(0u8)
+    b.push(value)
+    b.push(0u8)
+    b.push(0u8)
+    test_ia_encoded(attr_name, test_ia_vec1(test_ia_type("System.Byte", false)), b)
+}
+
+fn test_ia_attr_byte_array(attr_name: str, values: Vec<u8>) -> il.ILAttribute {
+    let b = Vec.new<u8>()
+    b.push(1u8)
+    b.push(0u8)
+    let n = values.len().to_u32()
+    b.push((n & 0xFFu32).to_u8())
+    b.push(((n >> 8u32) & 0xFFu32).to_u8())
+    b.push(((n >> 16u32) & 0xFFu32).to_u8())
+    b.push(((n >> 24u32) & 0xFFu32).to_u8())
+    for v in values {
+        b.push(v)
+    }
+    b.push(0u8)
+    b.push(0u8)
+    let arr = il.ILType.Array { shape: il.ILArrayShape.single_dimensional(), elem: test_ia_type("System.Byte", false) }
+    test_ia_encoded(attr_name, test_ia_vec1(arr), b)
+}
+
+fn test_ia_gp(name: str, attrs: Vec<il.ILAttribute>) -> il.ILGenericParameterDef {
+    il.ILGenericParameterDef {
+        name: name.clone()
+        constraints: Vec.new<il.ILType>()
+        variance: .NonVariant
+        has_reference_type_constraint: false
+        has_not_nullable_value_type_constraint: false
+        has_default_constructor_constraint: false
+        has_allows_ref_struct: false
+        custom_attrs: attrs.clone()
+        metadata_index: -1
+    }
+}
+
+fn test_ia_constraint_names(w: ImportWorld, tp_id: u32) -> Vec<str> {
+    let out = Vec.new<str>()
+    let tp = w.model.typar(tp_id)
+    for c in tp.constraints {
+        match c {
+            .NotSupportsNull => out.push("NotSupportsNull".clone())
+            .IsUnmanaged => out.push("IsUnmanaged".clone())
+            .RequiresDefaultConstructor => out.push("RequiresDefaultConstructor".clone())
+            .IsNonNullableStruct => out.push("IsNonNullableStruct".clone())
+            .IsReferenceType => out.push("IsReferenceType".clone())
+            .AllowsRefStruct => out.push("AllowsRefStruct".clone())
+            .CoercesTo { .. } => out.push("CoercesTo".clone())
+            _ => out.push("Other".clone())
+        }
+    }
+    out
+}
+
+fn test_ia_il_type_scoped(asm: str, name: str, args: Vec<il.ILType>, boxed: bool) -> il.ILType {
+    let aref = il.ILAssemblyRef {
+        name: asm.clone()
+        hash: Option.None
+        public_key: Option.None
+        retargetable: false
+        version: Option.None
+        locale: Option.None
+    }
+    let tref = il.ILTypeRef { scope: il.ILScopeRef.Assembly { assembly_ref: aref }, enclosing: Vec.new<str>(), name: name.clone() }
+    let spec = il.ILTypeSpec { type_ref: tref, generic_args: args.clone() }
+    if boxed { il.ILType.Boxed { spec } } else { il.ILType.Value { spec } }
+}
+
+test "nullable attribute flags parse scalar and array payloads" {
+    let a0 = test_ia_attr_byte("System.Runtime.CompilerServices.NullableAttribute", 0u8)
+    let f0 = try_get_nullable_flags(test_ia_vec1(a0))?
+    match f0 {
+        .Some(flags) => assert flags.len() == 1u64 && flags[0u64] == 0u8
+        .None => assert false
+    }
+    let a1 = test_ia_attr_byte("System.Runtime.CompilerServices.NullableAttribute", 1u8)
+    match try_get_nullable_flags(test_ia_vec1(a1))? {
+        .Some(flags) => assert flags.len() == 1u64 && flags[0u64] == 1u8
+        .None => assert false
+    }
+    let a2 = test_ia_attr_byte("System.Runtime.CompilerServices.NullableAttribute", 2u8)
+    match try_get_nullable_flags(test_ia_vec1(a2))? {
+        .Some(flags) => assert flags.len() == 1u64 && flags[0u64] == 2u8
+        .None => assert false
+    }
+    let a3 = test_ia_attr_byte("System.Runtime.CompilerServices.NullableAttribute", 3u8)
+    match try_get_nullable_flags(test_ia_vec1(a3))? {
+        .Some(_) => assert false
+        .None => ()
+    }
+    let arr_vals = Vec.new<u8>()
+    arr_vals.push(2u8)
+    arr_vals.push(0u8)
+    arr_vals.push(1u8)
+    let aa = test_ia_attr_byte_array("System.Runtime.CompilerServices.NullableAttribute", arr_vals)
+    match try_get_nullable_flags(test_ia_vec1(aa))? {
+        .Some(flags) => {
+            assert flags.len() == 3u64
+            assert flags[0u64] == 2u8
+            assert flags[1u64] == 0u8
+            assert flags[2u64] == 1u8
+        }
+        .None => assert false
+    }
+    // Wrong array element type yields None.
+    let bad_arr = Vec.new<u8>()
+    bad_arr.push(1u8)
+    bad_arr.push(0u8)
+    bad_arr.push(1u8)
+    bad_arr.push(0u8)
+    bad_arr.push(0u8)
+    bad_arr.push(0u8)
+    bad_arr.push(5u8)
+    bad_arr.push(0u8)
+    bad_arr.push(0u8)
+    bad_arr.push(0u8)
+    bad_arr.push(0u8)
+    bad_arr.push(0u8)
+    let bad_attr = test_ia_encoded(
+        "System.Runtime.CompilerServices.NullableAttribute".clone(),
+        test_ia_vec1(il.ILType.Array { shape: il.ILArrayShape.single_dimensional(), elem: test_ia_type("System.Int32", false) }),
+        bad_arr
+    )
+    match try_get_nullable_flags(test_ia_vec1(bad_attr))? {
+        .Some(_) => assert false
+        .None => ()
+    }
+}
+
+test "nullable context fallback and well-known attribute classification" {
+    let class_ctx = test_ia_attr_byte("System.Runtime.CompilerServices.NullableContextAttribute", 1u8)
+    let direct = test_ia_attr_byte("System.Runtime.CompilerServices.NullableAttribute", 2u8)
+    let class_attrs = test_ia_vec1(class_ctx.clone())
+    // Direct attribute wins over the context.
+    let f1 = get_nullable_flags_or_context(test_ia_vec1(direct), class_attrs.clone())?
+    assert f1.len() == 1u64 && f1[0u64] == 2u8
+    // Context supplies flags when direct is absent.
+    let f2 = get_nullable_flags_or_context(Vec.new<il.ILAttribute>(), class_attrs)?
+    assert f2.len() == 1u64 && f2[0u64] == 1u8
+    // No attributes defaults to scalar ambivalent zero.
+    let f3 = get_nullable_flags_or_context(Vec.new<il.ILAttribute>(), Vec.new<il.ILAttribute>())?
+    assert f3.len() == 1u64 && f3[0u64] == 0u8
+
+    let unm = test_ia_attr_noargs("System.Runtime.CompilerServices.IsUnmanagedAttribute")
+    assert il_attrs_have_is_unmanaged(test_ia_vec1(unm))
+    assert !il_attrs_have_is_unmanaged(Vec.new<il.ILAttribute>())
+    assert il_attrs_have_well_known_name(test_ia_vec1(test_ia_attr_noargs("System.ObsoleteAttribute")), "System.ObsoleteAttribute")
+    // Nested attribute declaring types are not well-known.
+    let tref = il.ILTypeRef {
+        scope: .PrimaryAssembly
+        enclosing: test_ia_vec1("System.Runtime.CompilerServices".clone())
+        name: "IsUnmanagedAttribute".clone()
+    }
+    let mref = il.ILMethodRef {
+        declaring_type_ref: tref.clone()
+        calling_conv: il.ILCallingConv.instance()
+        name: ".ctor".clone()
+        generic_arity: 0
+        arg_types: Vec.new<il.ILType>()
+        return_type: il.ILType.Void
+    }
+    let nested_attr = il.ILAttribute.Encoded {
+        method: il.ILMethodSpec {
+            declaring_type: il.ILType.Boxed { spec: il.ILTypeSpec { type_ref: tref, generic_args: Vec.new<il.ILType>() } }
+            method_ref: mref
+            generic_args: Vec.new<il.ILType>()
+        }
+        data: Vec.new<u8>()
+        elements: Vec.new<il.ILAttribElem>()
+    }
+    assert !il_attrs_have_is_unmanaged(test_ia_vec1(nested_attr.clone()))
+}
+
+test "import generic parameters applies nullable and unmanaged constraints" {
+    let w = ImportWorld.new_empty()
+    let class_ctx = test_ia_attr_byte("System.Runtime.CompilerServices.NullableContextAttribute", 1u8)
+    let class_attrs = test_ia_vec1(class_ctx)
+
+    // Direct Nullable(2) overrides class context and adds no NotSupportsNull.
+    let direct2 = test_ia_attr_byte("System.Runtime.CompilerServices.NullableAttribute", 2u8)
+    let ids = import_il_generic_parameters_with_attrs(
+        mut w,
+        il.ILScopeRef.PrimaryAssembly,
+        Vec.new<TType>(),
+        class_attrs.clone(),
+        test_ia_vec1(test_ia_gp("T".clone(), test_ia_vec1(direct2)))
+    )?
+    assert ids.len() == 1u64
+    let names = test_ia_constraint_names(w, ids[0u64])
+    assert names.len() == 0u64
+
+    // No direct attribute inherits class context NullableContext(1).
+    let ids2 = import_il_generic_parameters_with_attrs(
+        mut w,
+        il.ILScopeRef.PrimaryAssembly,
+        Vec.new<TType>(),
+        class_attrs.clone(),
+        test_ia_vec1(test_ia_gp("U".clone(), Vec.new<il.ILAttribute>()))
+    )?
+    let names2 = test_ia_constraint_names(w, ids2[0u64])
+    assert names2.len() == 1u64 && names2[0u64] == "NotSupportsNull"
+
+    // Array form [1] also yields NotSupportsNull; IsUnmanaged follows it.
+    let arr_vals = Vec.new<u8>()
+    arr_vals.push(1u8)
+    let direct_arr = test_ia_attr_byte_array("System.Runtime.CompilerServices.NullableAttribute", arr_vals)
+    let unm = test_ia_attr_noargs("System.Runtime.CompilerServices.IsUnmanagedAttribute")
+    let attrs3 = Vec.with_capacity<il.ILAttribute>(2u64)
+    attrs3.push(direct_arr)
+    attrs3.push(unm)
+    let ids3 = import_il_generic_parameters_with_attrs(
+        mut w,
+        il.ILScopeRef.PrimaryAssembly,
+        Vec.new<TType>(),
+        Vec.new<il.ILAttribute>(),
+        test_ia_vec1(test_ia_gp("V".clone(), attrs3))
+    )?
+    let names3 = test_ia_constraint_names(w, ids3[0u64])
+    assert names3.len() == 2u64
+    assert names3[0u64] == "NotSupportsNull"
+    assert names3[1u64] == "IsUnmanaged"
+
+    // Nullness gating still keeps IsUnmanaged.
+    let w2 = ImportWorld.new_empty()
+    w2.check_nullness = false
+    let ids4 = import_il_generic_parameters_with_attrs(
+        mut w2,
+        il.ILScopeRef.PrimaryAssembly,
+        Vec.new<TType>(),
+        class_attrs,
+        test_ia_vec1(test_ia_gp("W".clone(), test_ia_vec1(test_ia_attr_noargs("System.Runtime.CompilerServices.IsUnmanagedAttribute"))))
+    )?
+    let names4 = test_ia_constraint_names(w2, ids4[0u64])
+    assert names4.len() == 1u64 && names4[0u64] == "IsUnmanaged"
+}
+
+fn ia_imported_world() -> ImportWorld needs { std.sys.Host } fails { std.sys.IoError, ImportError } {
+    let w = ImportWorld.new_empty()
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    w
+}
+
+test "import_il_type_with_nullness walks flags in depth-first order" {
+    provide { std.sys.Host } {
+        let w = ia_imported_world()?
+        // Real metadata integration: SwiftSelf`1<T> has IsUnmanagedAttribute on T,
+        // while Action`1<T> has NullableAttribute(2) and therefore no NotSupportsNull.
+        let sw_ty = test_ia_il_type_scoped("System.Runtime", "System.Runtime.InteropServices.Swift.SwiftSelf`1", Vec.new<il.ILType>(), true)
+        let sw_ref = match sw_ty.clone() {
+            .Boxed { spec } => spec.type_ref.clone()
+            _ => test_ia_tref("x")
+        }
+        let sw_eref = import_il_type_ref(w, sw_ref)?
+        let sw_id = w.resolve_entity_id(sw_eref) ?? fail ImportError { message: "SwiftSelf`1 not resolved" }
+        let sw_names = test_ia_constraint_names(w, w.model.entity(sw_id).typars[0u64])
+        let sw_has_unmanaged = false
+        for n in sw_names { if n == "IsUnmanaged" { sw_has_unmanaged = true } }
+        assert sw_has_unmanaged
+        let act_ty = test_ia_il_type_scoped("System.Runtime", "System.Action`1", Vec.new<il.ILType>(), true)
+        let act_ref = match act_ty.clone() {
+            .Boxed { spec } => spec.type_ref.clone()
+            _ => test_ia_tref("x")
+        }
+        let act_eref = import_il_type_ref(w, act_ref)?
+        let act_id = w.resolve_entity_id(act_eref) ?? fail ImportError { message: "Action`1 not resolved" }
+        let act_names = test_ia_constraint_names(w, w.model.entity(act_id).typars[0u64])
+        for n in act_names { assert n != "NotSupportsNull" }
+
+        let str_ty = test_ia_il_type_scoped("System.Runtime", "System.String", Vec.new<il.ILType>(), true)
+
+        // Nullable scalar 2 -> string with WithNull.
+        let nf2 = NullableFlags.with_data({
+            let v = Vec.with_capacity<u8>(1u64)
+            v.push(2u8)
+            v
+        })
+        let pair = import_il_type_with_nullness(w, Vec.new<TType>(), nf2, str_ty.clone())?
+        let (t, nf_after) = pair
+        match t {
+            .App { nullness, .. } => assert nullness is .WithNull
+            _ => assert false
+        }
+        assert nf_after.idx == 1u64
+
+        // Empty flags -> ambivalent without failure.
+        let pair0 = import_il_type_with_nullness(w, Vec.new<TType>(), NullableFlags.empty(), str_ty.clone())?
+        let (t0, _) = pair0
+        match t0 {
+            .App { nullness, .. } => assert nullness is .Ambivalent
+            _ => assert false
+        }
+
+        // Value types do not consume flags and are WithoutNull.
+        let int_ty = test_ia_il_type_scoped("System.Runtime", "System.Int32", Vec.new<il.ILType>(), false)
+        let nf_v = NullableFlags.with_data({
+            let v = Vec.with_capacity<u8>(1u64)
+            v.push(2u8)
+            v
+        })
+        let pair_int = import_il_type_with_nullness(w, Vec.new<TType>(), nf_v, int_ty)?
+        let (ti, nf_int) = pair_int
+        match ti {
+            .App { nullness, .. } => assert nullness is .WithoutNull
+            _ => assert false
+        }
+        assert nf_int.idx == 0u64
+
+        // Array flags [2, 1]: array WithNull, element WithoutNull.
+        let arr_ty = il.ILType.Array { shape: il.ILArrayShape.single_dimensional(), elem: str_ty.clone() }
+        let arr_flags = Vec.with_capacity<u8>(2u64)
+        arr_flags.push(2u8)
+        arr_flags.push(1u8)
+        let pair_arr = import_il_type_with_nullness(w, Vec.new<TType>(), NullableFlags.with_data(arr_flags), arr_ty)?
+        let (ta, nf_arr) = pair_arr
+        assert nf_arr.idx == 2u64
+        match ta {
+            .App { tinst, nullness, .. } => {
+                assert nullness is .WithNull
+                assert tinst.len() == 1u64
+                match tinst[0u64] {
+                    .App { nullness: inner_n, .. } => assert inner_n is .WithoutNull
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+
+        // Scalar flag repeats for all nested positions.
+        let scalar_flags = Vec.with_capacity<u8>(1u64)
+        scalar_flags.push(1u8)
+        let pair_arr2 = import_il_type_with_nullness(w, Vec.new<TType>(), NullableFlags.with_data(scalar_flags), arr_ty.clone())?
+        let (ta2, _) = pair_arr2
+        match ta2 {
+            .App { tinst, nullness, .. } => {
+                assert nullness is .WithoutNull
+                match tinst[0u64] {
+                    .App { nullness: inner_n, .. } => assert inner_n is .WithoutNull
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+
+        // Type variable applies and consumes a flag.
+        let tinst = Vec.with_capacity<TType>(1u64)
+        tinst.push(TType.Var { typar: 0u32, nullness: .WithoutNull })
+        let var_flags = Vec.with_capacity<u8>(1u64)
+        var_flags.push(2u8)
+        let pair_var = import_il_type_with_nullness(w, tinst.clone(), NullableFlags.with_data(var_flags), il.ILType.TypeVar { index: 0u16 })?
+        let (tv, nf_var) = pair_var
+        match tv {
+            .Var { nullness, .. } => assert nullness is .WithNull
+            _ => assert false
+        }
+        assert nf_var.idx == 1u64
+
+        // Multi-element flags exhausted fails with ImportError.
+        let exhausted = Vec.with_capacity<u8>(2u64)
+        exhausted.push(2u8)
+        exhausted.push(1u8)
+        let arr2_ty = il.ILType.Array { shape: il.ILArrayShape.single_dimensional(), elem: arr_ty }
+        let caught = false
+        try {
+            let _ = import_il_type_with_nullness(w, Vec.new<TType>(), NullableFlags.with_data(exhausted), arr2_ty)?
+            ()
+        } catch {
+            ImportError { .. } => { caught = true }
+        }
+        assert caught
+    }
+}
+
+test "well-known IL attribute classification matches reference flags" {
+    assert classify_il_attribute(test_ia_attr_noargs("System.Runtime.CompilerServices.IsReadOnlyAttribute")) == WK_IL_IS_READONLY
+    assert classify_il_attribute(test_ia_attr_noargs("System.Runtime.CompilerServices.IsUnmanagedAttribute")) == WK_IL_IS_UNMANAGED
+    assert classify_il_attribute(test_ia_attr_noargs("System.Runtime.CompilerServices.IsByRefLikeAttribute")) == WK_IL_IS_BYREFLIKE
+    assert classify_il_attribute(test_ia_attr_noargs("System.Runtime.CompilerServices.ExtensionAttribute")) == WK_IL_EXTENSION
+    assert classify_il_attribute(test_ia_attr_noargs("System.Runtime.CompilerServices.NullableAttribute")) == WK_IL_NULLABLE
+    assert classify_il_attribute(test_ia_attr_noargs("System.Runtime.CompilerServices.NullableContextAttribute")) == WK_IL_NULLABLE_CONTEXT
+    assert classify_il_attribute(test_ia_attr_noargs("System.Runtime.CompilerServices.InternalsVisibleToAttribute")) == WK_IL_INTERNALS_VISIBLE_TO
+    assert classify_il_attribute(test_ia_attr_noargs("System.Runtime.CompilerServices.CompilerFeatureRequiredAttribute")) == WK_IL_COMPILER_FEATURE_REQUIRED
+    assert classify_il_attribute(test_ia_attr_noargs("System.Runtime.CompilerServices.RequiredMemberAttribute")) == WK_IL_REQUIRED_MEMBER
+    assert classify_il_attribute(test_ia_attr_noargs("System.Runtime.CompilerServices.OverloadResolutionPriorityAttribute")) == WK_IL_OVERLOAD_RESOLUTION_PRIORITY
+    assert classify_il_attribute(test_ia_attr_noargs("Microsoft.FSharp.Core.AllowNullLiteralAttribute")) == WK_IL_ALLOW_NULL_LITERAL
+    assert classify_il_attribute(test_ia_attr_noargs("Microsoft.FSharp.Core.ReflectedDefinitionAttribute")) == WK_IL_REFLECTED_DEFINITION
+    assert classify_il_attribute(test_ia_attr_noargs("Microsoft.FSharp.Core.AutoOpenAttribute")) == WK_IL_AUTO_OPEN
+    assert classify_il_attribute(test_ia_attr_noargs("Microsoft.FSharp.Core.CompilerServices.NoEagerConstraintApplicationAttribute")) == WK_IL_NO_EAGER_CONSTRAINT_APPLICATION
+    assert classify_il_attribute(test_ia_attr_noargs("System.ParamArrayAttribute")) == WK_IL_PARAM_ARRAY
+    assert classify_il_attribute(test_ia_attr_noargs("System.Reflection.DefaultMemberAttribute")) == WK_IL_DEFAULT_MEMBER
+    assert classify_il_attribute(test_ia_attr_noargs("System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute")) == WK_IL_SETS_REQUIRED_MEMBERS
+    assert classify_il_attribute(test_ia_attr_noargs("System.ObsoleteAttribute")) == WK_IL_OBSOLETE
+    assert classify_il_attribute(test_ia_attr_noargs("System.Diagnostics.CodeAnalysis.ExperimentalAttribute")) == WK_IL_EXPERIMENTAL
+    assert classify_il_attribute(test_ia_attr_noargs("System.Diagnostics.CodeAnalysis.NotNullIfNotNullAttribute")) == WK_IL_NOT_NULL_IF_NOT_NULL
+    assert classify_il_attribute(test_ia_attr_noargs("System.Diagnostics.CodeAnalysis.RequireNamedArgumentsAttribute")) == WK_IL_REQUIRE_NAMED_ARGUMENTS
+    assert classify_il_attribute(test_ia_attr_noargs("System.AttributeUsageAttribute")) == WK_IL_ATTRIBUTE_USAGE
+    assert classify_il_attribute(test_ia_attr_noargs("System.Runtime.CompilerServices.UnknownAttribute")) == WK_IL_NONE
+    assert classify_il_attribute(test_ia_attr_noargs("Other.Attribute")) == WK_IL_NONE
+    assert classify_il_attribute(test_ia_attr_noargs("Microsoft.FSharp.Core.OtherAttribute")) == WK_IL_NONE
+
+    // EditorBrowsableAttribute state read from Encoded bytes and Decoded fixed arg.
+    let eb_never = test_ia_encoded(
+        "System.ComponentModel.EditorBrowsableAttribute".clone(),
+        test_ia_vec1(test_ia_type("System.Int32", false)),
+        {
+            let b = Vec.new<u8>()
+            b.push(1u8); b.push(0u8)
+            b.push(1u8); b.push(0u8); b.push(0u8); b.push(0u8)
+            b.push(0u8); b.push(0u8)
+            b
+        }
+    )
+    assert classify_il_attribute(eb_never.clone()) == WK_IL_EDITOR_BROWSABLE_NEVER
+    let eb_never_dec = il.decode_il_attribute(eb_never.clone())?
+    assert classify_il_attribute(eb_never_dec) == WK_IL_EDITOR_BROWSABLE_NEVER
+    let eb_adv = test_ia_encoded(
+        "System.ComponentModel.EditorBrowsableAttribute".clone(),
+        test_ia_vec1(test_ia_type("System.Int32", false)),
+        {
+            let b = Vec.new<u8>()
+            b.push(1u8); b.push(0u8)
+            b.push(2u8); b.push(0u8); b.push(0u8); b.push(0u8)
+            b.push(0u8); b.push(0u8)
+            b
+        }
+    )
+    assert classify_il_attribute(eb_adv) == WK_IL_EDITOR_BROWSABLE_ADVANCED
+    let eb_always = test_ia_encoded(
+        "System.ComponentModel.EditorBrowsableAttribute".clone(),
+        test_ia_vec1(test_ia_type("System.Int32", false)),
+        {
+            let b = Vec.new<u8>()
+            b.push(1u8); b.push(0u8)
+            b.push(0u8); b.push(0u8); b.push(0u8); b.push(0u8)
+            b.push(0u8); b.push(0u8)
+            b
+        }
+    )
+    assert classify_il_attribute(eb_always) == WK_IL_NONE
+    // Short/malformed EditorBrowsable blob defaults to Always.
+    assert classify_il_attribute(test_ia_attr_noargs("System.ComponentModel.EditorBrowsableAttribute")) == WK_IL_NONE
+
+    // Combined flags and flag lookup.
+    let attrs = Vec.with_capacity<il.ILAttribute>(3u64)
+    attrs.push(test_ia_attr_byte("System.Runtime.CompilerServices.NullableAttribute", 1u8))
+    attrs.push(test_ia_attr_noargs("Microsoft.FSharp.Core.AllowNullLiteralAttribute"))
+    attrs.push(test_ia_attr_noargs("System.ObsoleteAttribute"))
+    let flags = compute_il_well_known_flags(attrs.clone())
+    assert flags == (WK_IL_NULLABLE | WK_IL_ALLOW_NULL_LITERAL | WK_IL_OBSOLETE)
+    assert il_attrs_have_flag(attrs.clone(), WK_IL_NULLABLE)
+    assert il_attrs_have_flag(attrs.clone(), WK_IL_ALLOW_NULL_LITERAL)
+    assert !il_attrs_have_flag(attrs.clone(), WK_IL_EXPERIMENTAL)
+    let obs = try_find_il_attribute_by_flag(attrs.clone(), WK_IL_OBSOLETE)?
+    match obs {
+        .Some(.Decoded { method, fixed_args, named_args }) => {
+            assert method.method_ref.declaring_type_ref.name == "System.ObsoleteAttribute"
+            assert fixed_args.len() == 0u64
+            assert named_args.len() == 0u64
+        }
+        _ => assert false
+    }
+    match try_find_il_attribute_by_flag(attrs, WK_IL_EXPERIMENTAL)? {
+        .None => ()
+        .Some(_) => assert false
+    }
+}

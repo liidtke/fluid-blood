@@ -1,0 +1,258 @@
+namespace typed.tt
+
+fn ops_test_il_tref(asm: str, name: str) -> il.ILTypeRef {
+    il.ILTypeRef {
+        scope: il.ILScopeRef.Assembly {
+            assembly_ref: il.ILAssemblyRef {
+                name: asm.clone()
+                hash: Option.None
+                public_key: Option.None
+                retargetable: false
+                version: Option.None
+                locale: Option.None
+            }
+        }
+        enclosing: Vec.new<str>()
+        name: name.clone()
+    }
+}
+
+fn ops_test_add_typar(mut w: ImportWorld, name: str, flags: u32, constraints: Vec<TyparConstraint>) -> u32 {
+    let id = w.model.typars.len().to_u32()
+    let tp = default_typar()
+    tp.id = PIdent { text: name.clone(), range: PRange.dummy() }
+    tp.flags = flags
+    tp.constraints = constraints.clone()
+    tp.stamp = w.model.new_stamp()
+    w.model.typars.push(Option.Some(tp))
+    id
+}
+
+fn ops_test_set_solution(mut w: ImportWorld, id: u32, sol: TType) {
+    let tp = w.model.typar(id)
+    tp.solution = Option.Some(sol.clone())
+    w.model.set_typar(id, tp)
+}
+
+fn ops_test_add_alias(mut w: ImportWorld, name: str, typars: Vec<u32>, abbrev: TType) -> EntityRef {
+    let e = default_entity()
+    e.logical_name = name.clone()
+    e.typars = typars.clone()
+    e.type_abbrev = Option.Some(abbrev.clone())
+    let id = add_entity_raw(mut w, e)
+    EntityRef.Local { id }
+}
+
+fn ops_test_add_measureable(mut w: ImportWorld, name: str, typars: Vec<u32>, repr: TType) -> EntityRef {
+    let e = default_entity()
+    e.logical_name = name.clone()
+    e.typars = typars.clone()
+    e.tycon_repr = TyconRepresentation.MeasureableRepr { ty: repr.clone() }
+    let id = add_entity_raw(mut w, e)
+    EntityRef.Local { id }
+}
+
+fn ops_test_one_vec<T>(move x: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(x)
+    v
+}
+
+test "typed type operations: nullness, stripping, measures, instantiation, equivalence" {
+    provide { std.sys.Host } {
+        let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+        let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+        let u = unpack_signature(res)?
+        let w = ImportWorld.from_fsharp_core(move u, res.scope)
+        let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+        let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+
+        // Nullness combination.
+        assert combine_nullness(.WithoutNull, .WithNull) is .WithNull
+        assert combine_nullness(.WithoutNull, .Ambivalent) is .Ambivalent
+        assert combine_nullness(.Ambivalent, .Ambivalent) is .Ambivalent
+        assert combine_nullness(.Ambivalent, .WithNull) is .WithNull
+        assert combine_nullness(.WithNull, .Ambivalent) is .Ambivalent
+        assert combine_nullness(.WithNull, .WithoutNull) is .WithNull
+
+        let tp1 = ops_test_add_typar(mut w, "a", 1028u32, Vec.new<TyparConstraint>())
+        let string_ref = import_il_type_ref(w, ops_test_il_tref("System.Runtime", "System.String"))?
+        let int_ref = import_il_type_ref(w, ops_test_il_tref("System.Runtime", "System.Int32"))?
+        let str_ty = TType.App { tcref: string_ref.clone(), tinst: Vec.new<TType>(), nullness: .Ambivalent }
+        let int_ty = TType.App { tcref: int_ref.clone(), tinst: Vec.new<TType>(), nullness: .Ambivalent }
+
+        // add_nullness_to_ty: WithoutNull is a no-op; structs do not get outer nullness.
+        let v_ty = TType.Var { typar: tp1, nullness: .Ambivalent }
+        match add_nullness_to_ty(w, v_ty.clone(), .WithNull) {
+            .Var { nullness, .. } => assert nullness is .WithNull
+            _ => assert false
+        }
+        match add_nullness_to_ty(w, v_ty.clone(), .WithoutNull) {
+            .Var { nullness, .. } => assert nullness is .Ambivalent
+            _ => assert false
+        }
+        match add_nullness_to_ty(w, str_ty.clone(), .WithNull) {
+            .App { nullness, .. } => assert nullness is .WithNull
+            _ => assert false
+        }
+        match add_nullness_to_ty(w, int_ty.clone(), .WithNull) {
+            .App { nullness, .. } => assert nullness is .Ambivalent
+            _ => assert false
+        }
+
+        // strip_typar_eqns follows solutions and combines nullness.
+        let tp2 = ops_test_add_typar(mut w, "b", 1028u32, Vec.new<TyparConstraint>())
+        ops_test_set_solution(mut w, tp1, TType.Var { typar: tp2, nullness: .Ambivalent })
+        match strip_typar_eqns(w, TType.Var { typar: tp1, nullness: .WithNull }) {
+            .Var { typar, nullness } => {
+                assert typar == tp2
+                assert nullness is .WithNull
+            }
+            _ => assert false
+        }
+
+        // Type abbreviation with arguments and nullness propagation.
+        let ab_tp = ops_test_add_typar(mut w, "T", 1028u32, Vec.new<TyparConstraint>())
+        let list_ref = import_il_type_ref(w, ops_test_il_tref("System.Runtime", "System.Collections.Generic.IList`1"))?
+        let list_of_tp = TType.App { tcref: list_ref.clone(), tinst: ops_test_one_vec(TType.Var { typar: ab_tp, nullness: .WithoutNull }), nullness: .Ambivalent }
+        let alias = ops_test_add_alias(mut w, "MyList", ops_test_one_vec(ab_tp), list_of_tp)
+        let alias_app = TType.App { tcref: alias.clone(), tinst: ops_test_one_vec(str_ty.clone()), nullness: .WithNull }
+        match strip_ty_eqns(w, alias_app) {
+            .App { tcref, tinst, nullness } => {
+                assert tycon_ref_eq(w, tcref, list_ref)
+                assert tinst.len() == 1u64
+                assert nullness is .WithNull
+                match tinst[0u64] {
+                    .App { tcref, nullness, .. } => {
+                        assert test_ref_last_for_ops(tcref) == "String"
+                        assert nullness is .Ambivalent
+                    }
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+
+        // Measureable representation reduction only for dimensionless arguments.
+        let m_tp = ops_test_add_typar(mut w, "'u", 1028u32 | 0x100u32, Vec.new<TyparConstraint>())
+        let meas_repr_tp = ops_test_add_typar(mut w, "U", 1028u32, Vec.new<TyparConstraint>())
+        let measureable = ops_test_add_measureable(mut w, "floatM", ops_test_one_vec(meas_repr_tp), int_ty.clone())
+        let dim_app = TType.App { tcref: measureable.clone(), tinst: ops_test_one_vec(TType.Measure { measure: .One }), nullness: .Ambivalent }
+        match strip_ty_eqns(w, dim_app) {
+            .App { tcref, .. } => assert test_ref_last_for_ops(tcref) == "Int32"
+            _ => assert false
+        }
+        let measureable_ref = measureable.clone()
+        let non_dim_app = TType.App { tcref: measureable, tinst: ops_test_one_vec(TType.Measure { measure: .Var { typar: m_tp } }), nullness: .Ambivalent }
+        match strip_ty_eqns(w, non_dim_app) {
+            .App { tcref, .. } => assert tycon_ref_eq(w, tcref, measureable_ref)
+            _ => assert false
+        }
+
+        // byref<'T> normalizes to byref<'T, ByRefKinds.InOut> when FSharp.Core provides it.
+        let byref_ty = TType.App { tcref: core_ref(w, "byref`1"), tinst: ops_test_one_vec(int_ty.clone()), nullness: .Ambivalent }
+        match strip_ty_eqns(w, byref_ty) {
+            .App { tcref, tinst, .. } => {
+                assert test_ref_last_for_ops(tcref) == "byref`2"
+                assert tinst.len() == 2u64
+                match tinst[1u64] {
+                    .App { tcref, .. } => assert test_ref_last_for_ops(tcref) == "InOut"
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+
+        // instantiate_type substitutes free typars and leaves shadowed bound typars.
+        let tp3 = ops_test_add_typar(mut w, "c", 1028u32, Vec.new<TyparConstraint>())
+        let pair_body = TType.App { tcref: string_ref.clone(), tinst: ops_test_one_vec(TType.Var { typar: tp3, nullness: .WithoutNull }), nullness: .Ambivalent }
+        let subst = Vec.with_capacity<(u32, TType)>(1u64)
+        subst.push((tp3, int_ty.clone()))
+        match instantiate_type(w, subst.clone(), pair_body) {
+            .App { tinst, .. } => match tinst[0u64] {
+                .App { tcref, .. } => assert test_ref_last_for_ops(tcref) == "Int32"
+                _ => assert false
+            }
+            _ => assert false
+        }
+        let shadowed = TType.Forall { typars: ops_test_one_vec(tp3), body: Box.new(TType.Var { typar: tp3, nullness: .WithoutNull }) }
+        match instantiate_type(w, subst, shadowed) {
+            .Forall { body, .. } => match body.get().clone() {
+                .Var { typar, .. } => assert typar == tp3
+                _ => assert false
+            }
+            _ => assert false
+        }
+
+        // Constructors and destructuring.
+        let fun_ty = mk_fun_ty(w, int_ty.clone(), mk_fun_ty(w, str_ty.clone(), int_ty.clone()))
+        assert is_fun_type(w, fun_ty.clone())
+        let (args, ret) = strip_fun_ty(w, fun_ty)
+        assert args.len() == 2u64
+        assert is_fun_type(w, ret) == false
+        let arr2 = mk_array_ty(w, 2u64, .Ambivalent, int_ty.clone())
+        match arr2 {
+            .App { tcref, .. } => assert test_ref_last_for_ops(tcref) == "[,]`1"
+            _ => assert false
+        }
+        let byref2 = mk_byref_type(w, int_ty.clone())
+        match byref2 {
+            .App { tcref, .. } => assert test_ref_last_for_ops(tcref) == "byref`1"
+            _ => assert false
+        }
+
+        // Type equivalence ignores nullness by default and checks it on request.
+        let f1 = TType.Fun { domain: Box.new(int_ty.clone()), range: Box.new(str_ty.clone()), nullness: .Ambivalent }
+        let f2 = TType.Fun { domain: Box.new(int_ty.clone()), range: Box.new(str_ty.clone()), nullness: .WithNull }
+        assert type_equiv(w, f1, f2.clone())
+        assert !type_equiv_with_nullness(w, f1, f2)
+
+        // Equivalence after alias stripping.
+        let alias_app2 = TType.App { tcref: alias, tinst: ops_test_one_vec(str_ty.clone()), nullness: .Ambivalent }
+        let list_app = TType.App {
+            tcref: list_ref
+            tinst: ops_test_one_vec(TType.App { tcref: string_ref, tinst: Vec.new<TType>(), nullness: .Ambivalent })
+            nullness: .Ambivalent
+        }
+        assert type_equiv(w, alias_app2, list_app)
+
+        // Alpha-equivalence of forall types with matching constraints, and mismatch detection.
+        let c_eq = Vec.with_capacity<TyparConstraint>(1u64)
+        c_eq.push(.SupportsEquality)
+        let a1 = ops_test_add_typar(mut w, "'a", 1028u32, c_eq.clone())
+        let a2 = ops_test_add_typar(mut w, "'a", 1028u32, c_eq.clone())
+        let c_ord = Vec.with_capacity<TyparConstraint>(1u64)
+        c_ord.push(.SupportsComparison)
+        let a3 = ops_test_add_typar(mut w, "'a", 1028u32, c_ord)
+        let forall1 = TType.Forall { typars: ops_test_one_vec(a1), body: Box.new(TType.Var { typar: a1, nullness: .WithoutNull }) }
+        let forall2 = TType.Forall { typars: ops_test_one_vec(a2), body: Box.new(TType.Var { typar: a2, nullness: .WithoutNull }) }
+        let forall3 = TType.Forall { typars: ops_test_one_vec(a3), body: Box.new(TType.Var { typar: a3, nullness: .WithoutNull }) }
+        assert type_equiv(w, forall1.clone(), forall2)
+        assert !type_equiv(w, forall1, forall3)
+
+        // Tuple structness equivalence.
+        let tup_ref = TType.Tuple { is_struct: false, tys: ops_test_one_vec(int_ty.clone()) }
+        let tup_st = TType.Tuple { is_struct: true, tys: ops_test_one_vec(int_ty.clone()) }
+        assert type_equiv(w, tup_ref.clone(), tup_ref)
+        assert !type_equiv(w, tup_ref, tup_st)
+
+        // Unit-of-measure equivalence is commutative and tracks exponents.
+        let vm1 = Measure.Var { typar: m_tp }
+        let m_one = Measure.Prod { left: Box.new(vm1.clone()), right: Box.new(Measure.Inv { arg: Box.new(Measure.Const { entity: int_ref.clone() }) }) }
+        let m_two = Measure.Prod { left: Box.new(Measure.Inv { arg: Box.new(Measure.Const { entity: int_ref }) }), right: Box.new(vm1.clone()) }
+        let t1 = TType.Measure { measure: m_one.clone() }
+        let t2 = TType.Measure { measure: m_two }
+        assert type_equiv(w, t1.clone(), t2)
+        assert is_dimensionless(w, .Prod { left: Box.new(Measure.One), right: Box.new(Measure.One) })
+        assert !is_dimensionless(w, m_one)
+        let m_sq = Measure.Prod { left: Box.new(vm1.clone()), right: Box.new(vm1) }
+        assert !type_equiv(w, t1, TType.Measure { measure: m_sq })
+    }
+}
+
+fn test_ref_last_for_ops(e: EntityRef) -> str {
+    match e {
+        .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone()
+        .Local { id } => "local:$id".clone()
+    }
+}

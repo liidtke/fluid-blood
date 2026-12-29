@@ -1,0 +1,200 @@
+/// Shared wire-level state for `TypedTreePickle` reader/writer.
+namespace typed.tt
+
+@derive(Show)
+pub struct PickleError {
+    pub message: str
+}
+
+pub struct ReaderTables {
+    pub ccu_names: Vec<str>
+    pub strings: Vec<str>
+    pub pubpaths: Vec<Vec<str>>
+    pub nlerefs: Vec<NonLocalName>
+    pub simpletypes: Vec<EntityRef>
+}
+
+pub struct PickleReader {
+    pub main: Vec<u8>
+    pub main_pos: u64
+    pub b: Vec<u8>
+    pub b_pos: u64
+    pub tables: ReaderTables
+    pub model: PickleModel
+    pub viewed_scope: il.ILScopeRef
+    pub compiling_fsharp_core: bool
+    pub lang_feature_nullness: bool
+}
+
+pub struct WriteTables {
+    pub ccu_names: Map<str, u32>
+    pub ccu_rows: Vec<str>
+    pub strings: Map<str, u32>
+    pub string_rows: Vec<str>
+    pub pubpaths: Map<str, u32>
+    pub pubpath_rows: Vec<Vec<str>>
+    pub nlerefs: Map<str, u32>
+    pub nleref_rows: Vec<NonLocalName>
+    pub simpletypes: Map<str, u32>
+    pub simpletype_rows: Vec<EntityRef>
+}
+
+pub fn WriteTables.new() -> WriteTables {
+    WriteTables {
+        ccu_names: Map.new<str, u32>()
+        ccu_rows: Vec.new<str>()
+        strings: Map.new<str, u32>()
+        string_rows: Vec.new<str>()
+        pubpaths: Map.new<str, u32>()
+        pubpath_rows: Vec.new<Vec<str>>()
+        nlerefs: Map.new<str, u32>()
+        nleref_rows: Vec.new<NonLocalName>()
+        simpletypes: Map.new<str, u32>()
+        simpletype_rows: Vec.new<EntityRef>()
+    }
+}
+
+pub struct PickleWriter {
+    pub main: Vec<u8>
+    pub b: Vec<u8>
+    pub tables: WriteTables
+    pub entity_map: Map<u32, u32>
+    pub typar_map: Map<u32, u32>
+    pub val_map: Map<u32, u32>
+    pub anon_map: Map<u32, u32>
+    pub viewed_scope: il.ILScopeRef
+    pub compiling_fsharp_core: bool
+    pub lang_feature_nullness: bool
+    pub in_mem: bool
+    pub model: PickleModel
+    pub entity_by_path: Map<str, u32>
+    pub entity_by_name: Map<str, u32>
+    pub primary_assembly_ref: Option<il.ILAssemblyRef>
+}
+
+pub fn PickleReader.new(
+    move main: Vec<u8>,
+    move b: Vec<u8>,
+    move tables: ReaderTables,
+    move model: PickleModel,
+    scope: il.ILScopeRef,
+    compiling_fsharp_core: bool,
+    lang_feature_nullness: bool,
+) -> PickleReader {
+    PickleReader {
+        main
+        main_pos: 0
+        b
+        b_pos: 0
+        tables
+        model
+        viewed_scope: scope.clone()
+        compiling_fsharp_core
+        lang_feature_nullness
+    }
+}
+
+pub fn PickleWriter.new(
+    move model: PickleModel,
+    scope: il.ILScopeRef,
+    compiling_fsharp_core: bool,
+    lang_feature_nullness: bool,
+    in_mem: bool,
+    primary_assembly_ref: Option<il.ILAssemblyRef>,
+) -> PickleWriter {
+    let by_path = Map.new<str, u32>()
+    let by_name = Map.new<str, u32>()
+    let i = 0u64
+    while i < model.entities.len() {
+        match model.entities.get_view(i) {
+            .Some(.Some(e)) => {
+                let key = map_key_strings(e.full_path())
+                if by_path.lookup(key) is .None {
+                    by_path.insert(key, i.to_u32())
+                }
+                if by_name.lookup(e.logical_name) is .None {
+                    by_name.insert(e.logical_name.clone(), i.to_u32())
+                }
+            }
+            _ => ()
+        }
+        i += 1
+    }
+    PickleWriter {
+        main: Vec.with_capacity<u8>(50000)
+        b: Vec.with_capacity<u8>(5000)
+        tables: WriteTables.new()
+        entity_map: Map.new<u32, u32>()
+        typar_map: Map.new<u32, u32>()
+        val_map: Map.new<u32, u32>()
+        anon_map: Map.new<u32, u32>()
+        viewed_scope: scope.clone()
+        compiling_fsharp_core
+        lang_feature_nullness
+        in_mem
+        model
+        entity_by_path: by_path
+        entity_by_name: by_name
+        primary_assembly_ref: primary_assembly_ref.clone()
+    }
+}
+
+pub fn map_key_strings(xs: Vec<str>) -> str {
+    let out = ""
+    for s in xs {
+        std.text.push_u64(mut out, s.len())
+        out.push(":")
+        out.push(s)
+    }
+    out
+}
+
+pub fn map_key_nleref(n: NonLocalName) -> str {
+    let out = ""
+    std.text.push_u64(mut out, n.assembly.len())
+    out.push(":")
+    out.push(n.assembly)
+    out.push("|")
+    for i in 0..n.path.len() {
+        std.text.push_u64(mut out, n.path[i].len())
+        out.push(":")
+        out.push(n.path[i])
+    }
+    out
+}
+
+pub fn map_key_entity_ref(e: EntityRef) -> str {
+    match e {
+        .Local { id } => {
+            let out = "L"
+            std.text.push_u64(mut out, id.to_u64())
+            out
+        }
+        .NonLocal { nlr } => {
+            let out = "N"
+            out.push(map_key_nleref(nlr))
+            out
+        }
+    }
+}
+
+pub fn entity_local_id(e: EntityRef) -> Option<u32> {
+    match e {
+        .Local { id } => .Some(id)
+        .NonLocal { .. } => .None
+    }
+}
+
+pub fn entity_nonlocal(e: EntityRef) -> Option<NonLocalName> {
+    match e {
+        .Local { .. } => .None
+        .NonLocal { nlr } => .Some(nlr.clone())
+    }
+}
+
+pub fn val_local_id(v: ValRef) -> Option<u32> {
+    match v {
+        .Local { id } => .Some(id)
+        .NonLocal { .. } => .None
+    }
+}

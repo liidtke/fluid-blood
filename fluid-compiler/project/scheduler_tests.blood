@@ -1,0 +1,101 @@
+namespace project
+
+fn sched_solution() -> SolutionEval fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/app")?
+        std.sys.Fs.make_dir_all("/w/lib")?
+        std.sys.write_text("/w/Test.sln", "Project(\"{F2A71F9B-5D33-465A-A702-920D77279786}\") = \"App\", \"app/App.fsproj\", \"{1}\"\nEndProject\nProject(\"{F2A71F9B-5D33-465A-A702-920D77279786}\") = \"Lib\", \"lib/Lib.fsproj\", \"{2}\"\nEndProject\n")?
+        std.sys.write_text("/w/lib/Lib.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><Compile Include=\"A.fs\" /><Compile Include=\"B.fs\" /></ItemGroup></Project>")?
+        std.sys.write_text("/w/app/App.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><Compile Include=\"Program.fs\" /><ProjectReference Include=\"../lib/Lib.fsproj\" /></ItemGroup></Project>")?
+        load_solution_projects("/w/Test.sln", EvalOptions.default())
+    }
+}
+
+test "build graph phases, declaration order and project references" {
+    provide { std.sys.Host } {
+        let sol = sched_solution()?
+        let plan = build_plan(sol)
+        assert plan.ok()
+        assert plan.projects.len() == 2u64
+        let app = plan.projects[0u64].clone()
+        let lib = plan.projects[1u64].clone()
+        assert app.files.len() == 1u64
+        assert lib.files.len() == 2u64
+        // Each file has five phase nodes plus barrier/assemble per project.
+        assert plan.graph.nodes.len() == 3u64 * 5u64 + 4u64
+        // Declaration order on checks within Lib.
+        assert plan.graph.has_edge(lib.files[0u64].check, lib.files[1u64].check)
+        assert !plan.graph.has_edge(lib.files[0u64].parse, lib.files[1u64].parse)
+        // Downstream Check waits for upstream ProjectCheck, Parse does not.
+        assert plan.graph.has_edge(lib.check_barrier, app.files[0u64].check)
+        assert !plan.graph.has_edge(lib.check_barrier, app.files[0u64].parse)
+        // Assemble waits for upstream Assemble.
+        assert plan.graph.has_edge(lib.assemble, app.assemble)
+        let order = plan.graph.topo_order() ?? []
+        assert order.len() == plan.graph.nodes.len()
+        let waves = plan.waves() ?? []
+        assert waves.len() > 0u64
+        // All parse nodes are in wave 0 and can run together.
+        let parse_wave0 = 0u64
+        for f in lib.files {
+            if plan.graph.deps[f.parse.to_u64()].len() == 0u64 { parse_wave0 += 1u64 }
+        }
+        if plan.graph.deps[app.files[0u64].parse.to_u64()].len() == 0u64 { parse_wave0 += 1u64 }
+        assert parse_wave0 == 3u64
+    }
+}
+
+test "build graph detects cycles and is deterministic" {
+    let g = BuildGraph.new()
+    let a = g.add_node(0u32, Option.None, .Parse)
+    let b = g.add_node(0u32, Option.None, .Check)
+    g.add_edge(a, b)
+    g.add_edge(a, b)
+    assert g.deps[b.to_u64()].len() == 1u64
+    assert g.topo_order() == .Some([a, b])
+    g.add_edge(b, a)
+    assert g.topo_order().is_none()
+    assert g.topo_waves().is_none()
+
+    provide { std.sys.Host } {
+        let sol = sched_solution()?
+        let p1 = build_plan(sol.clone())
+        let p2 = build_plan(sol.clone())
+        assert p1.graph.topo_order() == p2.graph.topo_order()
+        assert p1.waves() == p2.waves()
+    }
+}
+
+test "run_waves executes every node once in node-id order" {
+    provide { std.sys.Host } {
+        let sol = sched_solution()?
+        let plan = build_plan(sol)
+        let results = provide { std.tasks.PoolTasks } {
+            let bias = 100u64
+            run_waves(plan, { node => bias + node.id.to_u64() })
+        }
+        match results {
+            .None => assert false
+            .Some(values) => {
+                assert values.len() == plan.graph.nodes.len()
+                for i in 0..values.len() {
+                    match values[i] {
+                        .Some(v) => assert v == 100u64 + i
+                        .None => assert false
+                    }
+                }
+            }
+        }
+        // Cyclic graphs do not execute.
+        let g = BuildGraph.new()
+        let a = g.add_node(0u32, Option.None, .Parse)
+        let b = g.add_node(0u32, Option.None, .Check)
+        g.add_edge(a, b)
+        g.add_edge(b, a)
+        let bad = BuildPlan { graph: g, projects: Vec.new<ProjectNodes>() }
+        let none = provide { std.tasks.PoolTasks } {
+            run_waves(bad, { node => node.id.to_u64() })
+        }
+        assert none.is_none()
+    }
+}

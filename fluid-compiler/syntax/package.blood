@@ -1,0 +1,6 @@
+Package {
+    name: "syntax"
+    deps: [
+        Dep { name: "util" }
+    ]
+}

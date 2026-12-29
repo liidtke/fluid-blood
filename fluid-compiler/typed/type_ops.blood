@@ -1,0 +1,905 @@
+/// Core typed-tree type operations on the M4/M5 model: stripping inference equations and
+/// type abbreviations, measure normalization/exponents, instantiation, and type equivalence.
+/// Ported slice of `TypedTreeBasics.fs` and `TypedTreeOps.Remap.fs`.
+namespace typed.tt
+
+// ---------------------------------------------------------------------------
+// Nullness and inference-equation stripping
+// ---------------------------------------------------------------------------
+
+pub fn combine_nullness(orig: NullnessInfo, new_n: NullnessInfo) -> NullnessInfo {
+    match orig {
+        .WithoutNull => new_n
+        .Ambivalent => match new_n {
+            .WithoutNull => .Ambivalent
+            .Ambivalent => .Ambivalent
+            .WithNull => .WithNull
+        }
+        .WithNull => match new_n {
+            .WithoutNull => .WithNull
+            .Ambivalent => .Ambivalent
+            .WithNull => .WithNull
+        }
+    }
+}
+
+fn il_type_full_name(ty: il.ILType) -> str {
+    match ty {
+        .Boxed { spec } | .Value { spec } => {
+            let r = spec.type_ref
+            let out = ""
+            match r.scope {
+                .Local => ()
+                _ => ()
+            }
+            for e in r.enclosing {
+                out.push(e)
+                out.push(".")
+            }
+            out.push(r.name)
+            out
+        }
+        _ => "".clone()
+    }
+}
+
+fn entity_is_struct_or_enum(w: ImportWorld, e: EntityRef) -> bool {
+    match resolve_entity_ref_id(w, e, 0i64) {
+        .Some(id) => {
+            let ed = w.model.entity(id)
+            match ed.il_def {
+                .Some(td) => match td.extends {
+                    .Some(base) => {
+                        let nm = il_type_full_name(base)
+                        nm == "System.ValueType" || nm == "System.Enum"
+                    }
+                    .None => false
+                }
+                .None => match ed.tycon_repr {
+                    .FSharp { kind, .. } => match kind {
+                        .Record | .Union => (ed.flags & 32u64) != 0u64
+                        .Struct | .Enum => true
+                        _ => false
+                    }
+                    _ => false
+                }
+            }
+        }
+        .None => false
+    }
+}
+
+pub fn add_nullness_to_ty(w: ImportWorld, ty: TType, nullness: NullnessInfo) -> TType {
+    if nullness is .WithoutNull {
+        return ty.clone()
+    }
+    let ty = ty.clone()
+    match move ty {
+        .Var { typar, nullness: orig } => TType.Var { typar, nullness: combine_nullness(orig, nullness) }
+        .App { tcref, tinst, nullness: orig } => {
+            if entity_is_struct_or_enum(w, tcref.clone()) {
+                TType.App { tcref, tinst, nullness: orig }
+            } else {
+                TType.App { tcref, tinst, nullness: combine_nullness(orig, nullness) }
+            }
+        }
+        .Fun { domain, range, nullness: orig } => TType.Fun {
+            domain: Box.new(domain.get().clone())
+            range: Box.new(range.get().clone())
+            nullness: combine_nullness(orig, nullness)
+        }
+        other => other.clone()
+    }
+}
+
+fn typar_solution_of(w: ImportWorld, id: u32) -> Option<TType> {
+    if id.to_u64() >= w.model.typars.len() { return Option.None }
+    w.model.typar(id).solution.clone()
+}
+
+pub fn strip_unit_eqns(w: ImportWorld, m: Measure) -> Measure {
+    strip_unit_eqns_aux(w, m, 0i64)
+}
+
+fn strip_unit_eqns_aux(w: ImportWorld, m: Measure, depth: i64) -> Measure {
+    if depth > 128i64 { return m.clone() }
+    let m = m.clone()
+    match move m {
+        .Var { typar } => {
+            let sol = typar_solution_of(w, typar)
+            match sol {
+                .Some(s) => {
+                    match s {
+                        .Measure { measure } => strip_unit_eqns_aux(w, measure.clone(), depth + 1i64)
+                        _ => Measure.Var { typar }
+                    }
+                }
+                .None => Measure.Var { typar }
+            }
+        }
+        other => other
+    }
+}
+
+fn strip_typar_eqns_aux(w: ImportWorld, nullness0: NullnessInfo, ty: TType, depth: i64) -> TType {
+    if depth > 128i64 { return ty.clone() }
+    let ty = ty.clone()
+    match move ty {
+        .Var { typar, nullness } => match typar_solution_of(w, typar) {
+            .Some(soln) => {
+                let n = combine_nullness(nullness0, nullness)
+                strip_typar_eqns_aux(w, n, soln, depth + 1i64)
+            }
+            .None => add_nullness_to_ty(w, TType.Var { typar, nullness }, nullness0)
+        }
+        .Measure { measure } => TType.Measure { measure: strip_unit_eqns_aux(w, measure, depth + 1i64) }
+        other => add_nullness_to_ty(w, other, nullness0)
+    }
+}
+
+pub fn strip_typar_eqns(w: ImportWorld, ty: TType) -> TType {
+    strip_typar_eqns_aux(w, .WithoutNull, ty, 0i64)
+}
+
+pub fn replace_nullness_of_ty(w: ImportWorld, nullness: NullnessInfo, ty: TType) -> TType {
+    match strip_typar_eqns(w, ty) {
+        .Var { typar, .. } => TType.Var { typar, nullness }
+        .App { tcref, tinst, .. } => TType.App { tcref, tinst, nullness }
+        .Fun { domain, range, .. } => TType.Fun { domain, range, nullness }
+        other => other
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Measures
+// ---------------------------------------------------------------------------
+
+pub fn strip_unit_eqns_from_measure(w: ImportWorld, m: Measure) -> Measure {
+    strip_unit_eqns_from_measure_aux(w, m, 0i64)
+}
+
+fn strip_unit_eqns_from_measure_aux(w: ImportWorld, m: Measure, depth: i64) -> Measure {
+    if depth > 128i64 { return m.clone() }
+    let m1 = strip_unit_eqns_aux(w, m, 0i64)
+    match move m1 {
+        .Const { entity } => {
+            let ent = entity.clone()
+            match resolve_entity_ref_id(w, ent.clone(), 0i64) {
+                .Some(id) => {
+                    let ed = w.model.entity(id)
+                    match ed.type_abbrev {
+                        .Some(.Measure { measure }) => {
+                            return strip_unit_eqns_from_measure_aux(w, measure.clone(), depth + 1i64)
+                        }
+                        _ => ()
+                    }
+                }
+                .None => ()
+            }
+            Measure.Const { entity: ent }
+        }
+        other => other
+    }
+}
+
+pub struct MeasureExponents {
+    pub vars: Vec<(u32, Rat)>
+    pub consts: Vec<(EntityRef, Rat)>
+}
+
+fn vec_find_var(xs: Vec<(u32, Rat)>, v: u32) -> Option<u64> {
+    let i = 0u64
+    while i < xs.len() {
+        if xs[i].0 == v { return Option.Some(i) }
+        i += 1u64
+    }
+    Option.None
+}
+
+fn vec_find_const(w: ImportWorld, xs: Vec<(EntityRef, Rat)>, c: EntityRef) -> Option<u64> {
+    let i = 0u64
+    while i < xs.len() {
+        if tycon_ref_eq(w, xs[i].0.clone(), c.clone()) { return Option.Some(i) }
+        i += 1u64
+    }
+    Option.None
+}
+
+fn add_var_exp(w: ImportWorld, acc: MeasureExponents, v: u32, e: Rat) -> MeasureExponents {
+    let vars = acc.vars.clone()
+    match vec_find_var(vars.clone(), v) {
+        .Some(i) => {
+            vars[i].1 = Rat.add(vars[i].1, e)
+        }
+        .None => vars.push((v, e))
+    }
+    MeasureExponents { vars, consts: acc.consts.clone() }
+}
+
+fn add_const_exp(w: ImportWorld, acc: MeasureExponents, c: EntityRef, e: Rat) -> MeasureExponents {
+    let consts = acc.consts.clone()
+    match vec_find_const(w, consts.clone(), c.clone()) {
+        .Some(i) => {
+            consts[i].1 = Rat.add(consts[i].1, e)
+        }
+        .None => consts.push((c.clone(), e))
+    }
+    MeasureExponents { vars: acc.vars.clone(), consts }
+}
+
+fn scale_exponents(xs: Vec<(u32, Rat)>, scale: Rat) -> Vec<(u32, Rat)> {
+    let out = Vec.with_capacity<(u32, Rat)>(xs.len())
+    for p in xs { out.push((p.0, Rat.mul(p.1, scale))) }
+    out
+}
+
+fn scale_const_exponents(xs: Vec<(EntityRef, Rat)>, scale: Rat) -> Vec<(EntityRef, Rat)> {
+    let out = Vec.with_capacity<(EntityRef, Rat)>(xs.len())
+    for p in xs { out.push((p.0.clone(), Rat.mul(p.1, scale))) }
+    out
+}
+
+fn combine_scaled_exponents(w: ImportWorld, acc: MeasureExponents, inner: MeasureExponents, scale: Rat) -> MeasureExponents {
+    let vs = Vec.with_capacity<(u32, Rat)>(acc.vars.len() + inner.vars.len())
+    for p in acc.vars { vs.push(p) }
+    for p in inner.vars { vs.push((p.0, Rat.mul(p.1, scale))) }
+    let cs = Vec.with_capacity<(EntityRef, Rat)>(acc.consts.len() + inner.consts.len())
+    for p in acc.consts { cs.push((p.0.clone(), p.1)) }
+    for p in inner.consts { cs.push((p.0.clone(), Rat.mul(p.1, scale))) }
+    compress_exponents(w, MeasureExponents { vars: vs, consts: cs })
+}
+
+fn measure_accum(w: ImportWorld, acc: MeasureExponents, m: Measure, depth: i64) -> MeasureExponents {
+    if depth > 128i64 { return acc.clone() }
+    let m1 = strip_unit_eqns_from_measure_aux(w, m, 0i64)
+    match move m1 {
+        .One => acc.clone()
+        .Const { entity } => add_const_exp(w, acc, entity, Rat.one())
+        .Var { typar } => add_var_exp(w, acc, typar, Rat.one())
+        .Inv { arg } => {
+            let inner = measure_accum(w, MeasureExponents { vars: Vec.new<(u32, Rat)>(), consts: Vec.new<(EntityRef, Rat)>() }, arg.get().clone(), depth + 1i64)
+            combine_scaled_exponents(w, acc, inner, Rat.make(-1i64, 1i64))
+        }
+        .Prod { left, right } => {
+            let a1 = measure_accum(w, acc, left.get().clone(), depth + 1i64)
+            measure_accum(w, a1, right.get().clone(), depth + 1i64)
+        }
+        .RationalPower { arg, power } => {
+            let inner = measure_accum(w, MeasureExponents { vars: Vec.new<(u32, Rat)>(), consts: Vec.new<(EntityRef, Rat)>() }, arg.get().clone(), depth + 1i64)
+            combine_scaled_exponents(w, acc, inner, power)
+        }
+    }
+}
+fn compress_exponents(w: ImportWorld, ex: MeasureExponents) -> MeasureExponents {
+    let vars = Vec.new<(u32, Rat)>()
+    for p in ex.vars {
+        if !Rat.eq(p.1, Rat.zero()) {
+            match vec_find_var(vars.clone(), p.0) {
+                .Some(i) => vars[i].1 = Rat.add(vars[i].1, p.1)
+                .None => vars.push(p)
+            }
+        }
+    }
+    let vars2 = Vec.new<(u32, Rat)>()
+    for p in vars {
+        if !Rat.eq(p.1, Rat.zero()) { vars2.push(p) }
+    }
+    let consts = Vec.new<(EntityRef, Rat)>()
+    for p in ex.consts {
+        if !Rat.eq(p.1, Rat.zero()) {
+            match vec_find_const(w, consts.clone(), p.0.clone()) {
+                .Some(i) => consts[i].1 = Rat.add(consts[i].1, p.1)
+                .None => consts.push(p.clone())
+            }
+        }
+    }
+    let consts2 = Vec.new<(EntityRef, Rat)>()
+    for p in consts {
+        if !Rat.eq(p.1, Rat.zero()) { consts2.push(p.clone()) }
+    }
+    MeasureExponents { vars: vars2, consts: consts2 }
+}
+
+pub fn measure_exponents(w: ImportWorld, m: Measure) -> MeasureExponents {
+    measure_accum(w, MeasureExponents { vars: Vec.new<(u32, Rat)>(), consts: Vec.new<(EntityRef, Rat)>() }, m, 0i64)
+}
+
+pub fn is_dimensionless(w: ImportWorld, m: Measure) -> bool {
+    let ex = measure_exponents(w, m)
+    ex.vars.len() == 0u64 && ex.consts.len() == 0u64
+}
+
+// ---------------------------------------------------------------------------
+// Entity references and abbreviations
+// ---------------------------------------------------------------------------
+
+pub fn tycon_ref_eq(w: ImportWorld, a: EntityRef, b: EntityRef) -> bool {
+    match (a, b) {
+        (.Local { id: ai }, .Local { id: bi }) => ai == bi,
+        (.NonLocal { nlr: an }, .NonLocal { nlr: bn }) => {
+            an.assembly == bn.assembly && str_vec_eq(an.path, bn.path)
+        }
+        _ => {
+            match (resolve_entity_ref_id(w, a, 0i64), resolve_entity_ref_id(w, b, 0i64)) {
+                (.Some(ai), .Some(bi)) => ai == bi
+                _ => false
+            }
+        }
+    }
+}
+
+fn entity_tycon_ref_is(w: ImportWorld, tcref: EntityRef, name: str) -> bool {
+    match tcref {
+        .NonLocal { nlr } => nlr.path.len() > 0u64 && nlr.path[nlr.path.len() - 1u64] == name,
+        .Local { id } => w.model.entity(id).logical_name == name
+    }
+}
+
+pub fn substitute_type_no_alloc(w: ImportWorld, subst: Vec<(u32, TType)>, ty: TType) -> TType {
+    let ty = ty.clone()
+    match move ty {
+        .Var { typar, nullness } => {
+            for p in subst {
+                if p.0 == typar {
+                    return add_nullness_to_ty(w, p.1.clone(), nullness)
+                }
+            }
+            TType.Var { typar, nullness }
+        }
+        .Forall { typars, body } => {
+            let inner = Vec.new<(u32, TType)>()
+            for p in subst {
+                if vec_find_var_one(typars.clone(), p.0) { () } else { inner.push(p.clone()) }
+            }
+            TType.Forall { typars: typars.clone(), body: Box.new(substitute_type_no_alloc(w, inner, body.get().clone())) }
+        }
+        .App { tcref, tinst, nullness } => {
+            let ts = Vec.with_capacity<TType>(tinst.len())
+            for t in tinst { ts.push(substitute_type_no_alloc(w, subst.clone(), t.clone())) }
+            TType.App { tcref, tinst: ts, nullness }
+        }
+        .Anon { anon_info, tys } => {
+            let ts = Vec.with_capacity<TType>(tys.len())
+            for t in tys { ts.push(substitute_type_no_alloc(w, subst.clone(), t.clone())) }
+            TType.Anon { anon_info, tys: ts }
+        }
+        .Tuple { is_struct, tys } => {
+            let ts = Vec.with_capacity<TType>(tys.len())
+            for t in tys { ts.push(substitute_type_no_alloc(w, subst.clone(), t.clone())) }
+            TType.Tuple { is_struct, tys: ts }
+        }
+        .Fun { domain, range, nullness } => TType.Fun {
+            domain: Box.new(substitute_type_no_alloc(w, subst.clone(), domain.get().clone()))
+            range: Box.new(substitute_type_no_alloc(w, subst.clone(), range.get().clone()))
+            nullness
+        }
+        .Ucase { ucref, tinst } => {
+            let ts = Vec.with_capacity<TType>(tinst.len())
+            for t in tinst { ts.push(substitute_type_no_alloc(w, subst.clone(), t.clone())) }
+            TType.Ucase { ucref, tinst: ts }
+        }
+        .Measure { measure } => TType.Measure { measure: substitute_measure_ops(subst, measure) }
+    }
+}
+
+fn vec_find_var_one(xs: Vec<u32>, v: u32) -> bool {
+    let i = 0u64
+    while i < xs.len() {
+        if xs[i] == v { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn substitute_measure_ops(subst: Vec<(u32, TType)>, m: Measure) -> Measure {
+    let m = m.clone()
+    match move m {
+        .One => .One
+        .Const { entity } => Measure.Const { entity: entity.clone() }
+        .Var { typar } => {
+            for p in subst {
+                if p.0 == typar {
+                    match p.1 {
+                        .Measure { measure } => return measure.clone()
+                        _ => return Measure.Var { typar }
+                    }
+                }
+            }
+            Measure.Var { typar }
+        }
+        .Inv { arg } => Measure.Inv { arg: Box.new(substitute_measure_ops(subst.clone(), arg.get().clone())) }
+        .Prod { left, right } => Measure.Prod {
+            left: Box.new(substitute_measure_ops(subst.clone(), left.get().clone()))
+            right: Box.new(substitute_measure_ops(subst, right.get().clone()))
+        }
+        .RationalPower { arg, power } => Measure.RationalPower {
+            arg: Box.new(substitute_measure_ops(subst, arg.get().clone()))
+            power
+        }
+    }
+}
+
+pub fn instantiate_type(w: ImportWorld, subst: Vec<(u32, TType)>, ty: TType) -> TType {
+    if subst.len() == 0u64 { return ty.clone() }
+    substitute_type_no_alloc(w, subst, ty)
+}
+
+pub fn compress_exponents_noop() -> () {}
+
+// ---------------------------------------------------------------------------
+// Abbreviation stripping
+// ---------------------------------------------------------------------------
+
+pub fn strip_ty_eqns(w: ImportWorld, ty: TType) -> TType {
+    strip_ty_eqns_aux(w, ty, 0i64)
+}
+
+fn strip_ty_eqns_aux(w: ImportWorld, ty: TType, depth: i64) -> TType {
+    if depth > 128i64 { return ty.clone() }
+    let t = strip_typar_eqns_aux(w, .WithoutNull, ty, 0i64)
+    match move t {
+        .App { tcref, tinst, nullness } => {
+            match resolve_entity_ref_id(w, tcref.clone(), 0i64) {
+                .Some(id) => {
+                    let ed = w.model.entity(id)
+                    let abbrev_opt = ed.type_abbrev.clone()
+                    match move abbrev_opt {
+                        .Some(abbrev) => {
+                            let subst = Vec.with_capacity<(u32, TType)>(ed.typars.len())
+                            let n = if ed.typars.len() < tinst.len() { ed.typars.len() } else { tinst.len() }
+                            let i = 0u64
+                            while i < n {
+                                subst.push((ed.typars[i], tinst[i].clone()))
+                                i += 1u64
+                            }
+                            let reduced = instantiate_type(w, subst, abbrev)
+                            let reduced2 = add_nullness_to_ty(w, reduced, nullness)
+                            strip_ty_eqns_aux(w, reduced2, depth + 1i64)
+                        }
+                        .None => {
+                            if entity_tycon_ref_is(w, tcref.clone(), "byref`1") && tinst.len() >= 1u64 {
+                                let byref2 = core_ref_byref2(w)
+                                if w.resolve_entity_id(byref2.clone()).is_some() {
+                                    let inout = core_ref_byrefkind(w, "InOut")
+                                    if w.resolve_entity_id(inout.clone()).is_some() {
+                                        let inout_ty = TType.App {
+                                            tcref: inout
+                                            tinst: Vec.new<TType>()
+                                            nullness: known_without_null(w)
+                                        }
+                                        let args = Vec.with_capacity<TType>(2u64)
+                                        args.push(tinst[0u64].clone())
+                                        args.push(inout_ty)
+                                        return TType.App {
+                                            tcref: byref2
+                                            tinst: args
+                                            nullness: known_without_null(w)
+                                        }
+                                    }
+                                }
+                            }
+                            let repr_opt = ed.tycon_repr.clone()
+                            match move repr_opt {
+                                .MeasureableRepr { ty: repr } => {
+                                    let all_dim = true
+                                    let i = 0u64
+                                    while i < tinst.len() {
+                                        let a = tinst[i].clone()
+                                        match strip_ty_eqns_aux(w, a, depth + 1i64) {
+                                            .Measure { measure } => if !is_dimensionless(w, measure) { all_dim = false }
+                                            _ => all_dim = false
+                                        }
+                                        i += 1u64
+                                    }
+                                    if all_dim {
+                                        let subst = Vec.with_capacity<(u32, TType)>(ed.typars.len())
+                                        let n = if ed.typars.len() < tinst.len() { ed.typars.len() } else { tinst.len() }
+                                        let j = 0u64
+                                        while j < n {
+                                            subst.push((ed.typars[j], tinst[j].clone()))
+                                            j += 1u64
+                                        }
+                                        let reduced = instantiate_type(w, subst, repr)
+                                        let reduced2 = add_nullness_to_ty(w, reduced, nullness)
+                                        return strip_ty_eqns_aux(w, reduced2, depth + 1i64)
+                                    }
+                                    TType.App { tcref, tinst, nullness }
+                                }
+                                _ => TType.App { tcref, tinst, nullness }
+                            }
+                        }
+                    }
+                }
+                .None => TType.App { tcref, tinst, nullness }
+            }
+        }
+        other => other
+    }
+}
+fn core_ref_byref2(w: ImportWorld) -> EntityRef {
+    core_ref(w, "byref`2")
+}
+
+fn core_ref_byrefkind(w: ImportWorld, name: str) -> EntityRef {
+    let asm = match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+    let path = Vec.with_capacity<str>(5u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push("ByRefKinds".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path } }
+}
+
+// ---------------------------------------------------------------------------
+// Constructors and destructors
+// ---------------------------------------------------------------------------
+
+pub fn mk_fun_ty(w: ImportWorld, dom: TType, rng: TType) -> TType {
+    TType.Fun { domain: Box.new(dom.clone()), range: Box.new(rng.clone()), nullness: known_without_null(w) }
+}
+
+pub fn mk_array_ty(w: ImportWorld, rank: u64, nullness: NullnessInfo, elem: TType) -> TType {
+    let r = if rank < 1u64 || rank > 32u64 { 4u64 } else { rank }
+    let tinst = Vec.with_capacity<TType>(1u64)
+    tinst.push(elem.clone())
+    TType.App { tcref: core_ref(w, array_core_name(r)), tinst, nullness }
+}
+
+pub fn mk_byref_type(w: ImportWorld, inner: TType) -> TType {
+    let tinst = Vec.with_capacity<TType>(1u64)
+    tinst.push(inner.clone())
+    TType.App { tcref: core_ref(w, "byref`1"), tinst, nullness: known_without_null(w) }
+}
+
+pub fn mk_native_ptr_ty(w: ImportWorld, inner: TType) -> TType {
+    let tinst = Vec.with_capacity<TType>(1u64)
+    tinst.push(inner.clone())
+    TType.App { tcref: core_ref(w, "nativeptr`1"), tinst, nullness: known_without_null(w) }
+}
+
+pub fn mk_void_ptr_ty(w: ImportWorld) -> TType {
+    TType.App { tcref: core_ref(w, "voidptr"), tinst: Vec.new<TType>(), nullness: known_without_null(w) }
+}
+
+pub fn mk_typar_ty(w: ImportWorld, id: u32) -> TType {
+    TType.Var { typar: id, nullness: known_without_null(w) }
+}
+
+pub fn is_fun_type(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .Fun { .. } => true
+        _ => false
+    }
+}
+
+pub fn is_forall_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .Forall { .. } => true
+        _ => false
+    }
+}
+
+pub fn is_tuple_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .Tuple { .. } => true
+        _ => false
+    }
+}
+
+pub fn is_struct_tuple_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .Tuple { is_struct, .. } => is_struct
+        _ => false
+    }
+}
+
+pub fn is_anon_rec_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .Anon { .. } => true
+        _ => false
+    }
+}
+
+pub fn dest_fun_ty(w: ImportWorld, ty: TType) -> Option<(TType, TType)> {
+    match strip_ty_eqns(w, ty) {
+        .Fun { domain, range, .. } => Option.Some((domain.get().clone(), range.get().clone()))
+        _ => Option.None
+    }
+}
+
+pub fn dest_forall_ty(w: ImportWorld, ty: TType) -> Option<(Vec<u32>, TType)> {
+    match strip_ty_eqns(w, ty) {
+        .Forall { typars, body } => Option.Some((typars, body.get().clone()))
+        _ => Option.None
+    }
+}
+
+pub fn try_dest_forall_ty(w: ImportWorld, ty: TType) -> (Vec<u32>, TType) {
+    match strip_ty_eqns(w, ty) {
+        .Forall { typars, body } => (typars, body.get().clone())
+        other => (Vec.new<u32>(), other)
+    }
+}
+
+pub fn dest_tuple_ty(w: ImportWorld, ty: TType) -> Option<(bool, Vec<TType>)> {
+    match strip_ty_eqns(w, ty) {
+        .Tuple { is_struct, tys } => Option.Some((is_struct, tys))
+        _ => Option.None
+    }
+}
+
+pub fn dest_anon_rec_ty(w: ImportWorld, ty: TType) -> Option<(u32, Vec<TType>)> {
+    match strip_ty_eqns(w, ty) {
+        .Anon { anon_info, tys } => Option.Some((anon_info, tys))
+        _ => Option.None
+    }
+}
+
+pub fn dest_typar_ty(w: ImportWorld, ty: TType) -> Option<u32> {
+    match strip_ty_eqns(w, ty) {
+        .Var { typar, .. } => Option.Some(typar)
+        _ => Option.None
+    }
+}
+
+pub fn strip_fun_ty(w: ImportWorld, ty: TType) -> (Vec<TType>, TType) {
+    let args = Vec.new<TType>()
+    let cur = ty.clone()
+    let done = false
+    while !done {
+        match strip_ty_eqns(w, cur.clone()) {
+            .Fun { domain, range, .. } => {
+                args.push(domain.get().clone())
+                cur = range.get().clone()
+            }
+            _ => break
+        }
+    }
+    (args, cur)
+}
+
+// ---------------------------------------------------------------------------
+// Type equivalence
+// ---------------------------------------------------------------------------
+
+pub struct TypeEquivEnv {
+    pub typars: Vec<(u32, TType)>
+    pub check_nullness: bool
+}
+
+pub fn TypeEquivEnv.empty() -> TypeEquivEnv {
+    TypeEquivEnv { typars: Vec.new<(u32, TType)>(), check_nullness: false }
+}
+
+pub fn type_equiv(w: ImportWorld, ty1: TType, ty2: TType) -> bool {
+    type_equiv_aux(w, TypeEquivEnv.empty(), ty1, ty2, 0i64)
+}
+
+pub fn type_equiv_with_nullness(w: ImportWorld, ty1: TType, ty2: TType) -> bool {
+    type_equiv_aux(w, TypeEquivEnv { typars: Vec.new<(u32, TType)>(), check_nullness: true }, ty1, ty2, 0i64)
+}
+
+pub fn type_equiv_env(w: ImportWorld, env: TypeEquivEnv, ty1: TType, ty2: TType) -> bool {
+    type_equiv_aux(w, env, ty1, ty2, 0i64)
+}
+
+fn nullness_equal(env: TypeEquivEnv, n1: NullnessInfo, n2: NullnessInfo) -> bool {
+    if !env.check_nullness { return true }
+    (n1 is .WithNull) == (n2 is .WithNull)
+}
+
+fn env_lookup(env: TypeEquivEnv, tp: u32) -> Option<TType> {
+    let i = 0u64
+    while i < env.typars.len() {
+        if env.typars[i].0 == tp { return Option.Some(env.typars[i].1.clone()) }
+        i += 1u64
+    }
+    Option.None
+}
+
+fn env_bind_typars(env: TypeEquivEnv, tps1: Vec<u32>, tps2: Vec<u32>, w: ImportWorld) -> TypeEquivEnv {
+    let pairs = env.typars.clone()
+    let n = if tps1.len() < tps2.len() { tps1.len() } else { tps2.len() }
+    let i = 0u64
+    while i < n {
+        pairs.push((tps1[i], TType.Var { typar: tps2[i], nullness: known_without_null(w) }))
+        i += 1u64
+    }
+    TypeEquivEnv { typars: pairs, check_nullness: env.check_nullness }
+}
+
+fn types_equiv(w: ImportWorld, env: TypeEquivEnv, xs: Vec<TType>, ys: Vec<TType>, depth: i64) -> bool {
+    if xs.len() != ys.len() { return false }
+    let i = 0u64
+    while i < xs.len() {
+        if !type_equiv_aux(w, env.clone(), xs[i].clone(), ys[i].clone(), depth + 1i64) { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn typar_static_req(flags: u32) -> bool { (flags & 8u32) != 0u32 }
+fn typar_is_measure(flags: u32) -> bool { (flags & 0x100u32) != 0u32 }
+
+fn typar_equivs(w: ImportWorld, env: TypeEquivEnv, tps1: Vec<u32>, tps2: Vec<u32>, depth: i64) -> bool {
+    if tps1.len() != tps2.len() { return false }
+    let env2 = env_bind_typars(env, tps1.clone(), tps2.clone(), w)
+    let i = 0u64
+    while i < tps1.len() {
+        let d1 = w.model.typar(tps1[i])
+        let d2 = w.model.typar(tps2[i])
+        if typar_static_req(d1.flags) != typar_static_req(d2.flags) { return false }
+        if typar_is_measure(d1.flags) != typar_is_measure(d2.flags) { return false }
+        if !constraint_lists_equiv(w, env2.clone(), d1.constraints, d2.constraints, depth + 1i64) { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn constraint_equiv(w: ImportWorld, env: TypeEquivEnv, a: TyparConstraint, b: TyparConstraint, depth: i64) -> bool {
+    match (a, b) {
+        (.CoercesTo { ty: t1 }, .CoercesTo { ty: t2 }) => type_equiv_aux(w, env, t1, t2, depth + 1i64),
+        (.DefaultsTo { ty: t1, .. }, .DefaultsTo { ty: t2, .. }) => type_equiv_aux(w, env, t1, t2, depth + 1i64),
+        (.SimpleChoice { tys: a1 }, .SimpleChoice { tys: a2 }) => types_equiv(w, env, a1, a2, depth + 1i64),
+        (.IsEnum { ty: t1 }, .IsEnum { ty: t2 }) => type_equiv_aux(w, env, t1, t2, depth + 1i64),
+        (.IsDelegate { aty: a1, bty: b1 }, .IsDelegate { aty: a2, bty: b2 }) => {
+            type_equiv_aux(w, env.clone(), a1, a2, depth + 1i64)
+            && type_equiv_aux(w, env, b1, b2, depth + 1i64)
+        }
+        (.MayResolveMember { info: i1 }, .MayResolveMember { info: i2 }) => {
+            i1.member_name == i2.member_name &&
+            i1.member_flags.is_instance == i2.member_flags.is_instance &&
+            types_equiv(w, env.clone(), i1.support_tys, i2.support_tys, depth + 1i64) &&
+            types_equiv(w, env.clone(), i1.obj_and_arg_tys, i2.obj_and_arg_tys, depth + 1i64) &&
+            option_types_equiv(w, env, i1.return_ty, i2.return_ty, depth + 1i64)
+        }
+        (.SupportsNull, .SupportsNull)
+        | (.IsNonNullableStruct, .IsNonNullableStruct)
+        | (.IsReferenceType, .IsReferenceType)
+        | (.RequiresDefaultConstructor, .RequiresDefaultConstructor)
+        | (.SupportsComparison, .SupportsComparison)
+        | (.SupportsEquality, .SupportsEquality)
+        | (.IsUnmanaged, .IsUnmanaged)
+        | (.NotSupportsNull, .NotSupportsNull)
+        | (.AllowsRefStruct, .AllowsRefStruct) => true,
+        _ => false
+    }
+}
+
+fn option_types_equiv(w: ImportWorld, env: TypeEquivEnv, a: Option<TType>, b: Option<TType>, depth: i64) -> bool {
+    match (a, b) {
+        (.None, .None) => true
+        (.Some(x), .Some(y)) => type_equiv_aux(w, env, x, y, depth + 1i64),
+        _ => false
+    }
+}
+
+fn constraint_lists_equiv(w: ImportWorld, env: TypeEquivEnv, xs: Vec<TyparConstraint>, ys: Vec<TyparConstraint>, depth: i64) -> bool {
+    if xs.len() != ys.len() { return false }
+    let used = Vec.filled<bool>(ys.len(), false)
+    for x in xs {
+        let matched = false
+        let j = 0u64
+        while j < ys.len() {
+            if !used[j] && constraint_equiv(w, env.clone(), x.clone(), ys[j].clone(), depth + 1i64) {
+                used[j] = true
+                matched = true
+                break
+            }
+            j += 1u64
+        }
+        if !matched { return false }
+    }
+    true
+}
+
+fn measure_equiv_env(w: ImportWorld, env: TypeEquivEnv, m1: Measure, m2: Measure) -> bool {
+    let e1 = measure_exponents(w, m1)
+    let e2 = measure_exponents(w, m2)
+    // Remap variables of m1 through the typar equivalence environment.
+    let remapped_vars = Vec.new<(u32, Rat)>()
+    for p in e1.vars {
+        match env_lookup(env, p.0) {
+            .Some(t) => match t {
+                .Var { typar, .. } => remapped_vars.push((typar, p.1)),
+                .Measure { measure } => {
+                    let inner = measure_exponents(w, measure)
+                    if inner.vars.len() == 1u64 && inner.consts.len() == 0u64 && Rat.eq(inner.vars[0u64].1, Rat.one()) {
+                        remapped_vars.push((inner.vars[0u64].0, p.1))
+                    } else {
+                        return false
+                    }
+                }
+                _ => return false
+            }
+            .None => remapped_vars.push((p.0, p.1))
+        }
+    }
+    if remapped_vars.len() != e2.vars.len() { return false }
+    for p in remapped_vars {
+        match vec_find_var(e2.vars.clone(), p.0) {
+            .Some(i) => if !Rat.eq(p.1, e2.vars[i].1) { return false }
+            .None => return false
+        }
+    }
+    if e1.consts.len() != e2.consts.len() { return false }
+    for p in e1.consts {
+        match vec_find_const(w, e2.consts.clone(), p.0.clone()) {
+            .Some(i) => if !Rat.eq(p.1, e2.consts[i].1) { return false }
+            .None => return false
+        }
+    }
+    true
+}
+
+fn anon_info_equiv(w: ImportWorld, id1: u32, id2: u32) -> bool {
+    if id1 == id2 { return true }
+    let a = w.model.anon(id1)
+    let b = w.model.anon(id2)
+    if a.assembly != b.assembly || a.is_struct != b.is_struct || a.names.len() != b.names.len() {
+        return false
+    }
+    let i = 0u64
+    while i < a.names.len() {
+        if a.names[i].text != b.names[i].text { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn type_equiv_aux(w: ImportWorld, env: TypeEquivEnv, ty1: TType, ty2: TType, depth: i64) -> bool {
+    if depth > 256i64 { return false }
+    let t1 = strip_ty_eqns(w, ty1)
+    let t2 = strip_ty_eqns(w, ty2)
+    match (t1, t2) {
+        (.Forall { typars: tps1, body: b1 }, .Forall { typars: tps2, body: b2 }) => {
+            if !typar_equivs(w, env.clone(), tps1.clone(), tps2.clone(), depth + 1i64) { return false }
+            let env2 = env_bind_typars(env, tps1, tps2, w)
+            type_equiv_aux(w, env2, b1.get().clone(), b2.get().clone(), depth + 1i64)
+        }
+        (.Var { typar: tp1, nullness: n1 }, .Var { typar: tp2, nullness: n2 }) if tp1 == tp2 => {
+            nullness_equal(env, n1, n2)
+        }
+        (.Var { typar: tp1, nullness: n1 }, _) => {
+            match env_lookup(env, tp1) {
+                .Some(mapped) => {
+                    let m2 = if nullness_equal(env, n1, known_without_null(w)) {
+                        mapped
+                    } else {
+                        add_nullness_to_ty(w, mapped, n1)
+                    }
+                    let env2 = TypeEquivEnv { typars: Vec.new<(u32, TType)>(), check_nullness: env.check_nullness }
+                    type_equiv_aux(w, env2, m2, t2, depth + 1i64)
+                }
+                .None => false
+            }
+        }
+        (.App { tcref: tc1, tinst: i1, nullness: n1 }, .App { tcref: tc2, tinst: i2, nullness: n2 }) => {
+            nullness_equal(env, n1, n2)
+            && tycon_ref_eq(w, tc1, tc2)
+            && types_equiv(w, env, i1, i2, depth + 1i64)
+        }
+        (.Ucase { ucref: u1, tinst: i1 }, .Ucase { ucref: u2, tinst: i2 }) => {
+            u1.case_name == u2.case_name
+            && tycon_ref_eq(w, u1.tycon, u2.tycon)
+            && types_equiv(w, env, i1, i2, depth + 1i64)
+        }
+        (.Tuple { is_struct: s1, tys: l1 }, .Tuple { is_struct: s2, tys: l2 }) => {
+            s1 == s2 && types_equiv(w, env, l1, l2, depth + 1i64)
+        }
+        (.Fun { domain: d1, range: r1, nullness: n1 }, .Fun { domain: d2, range: r2, nullness: n2 }) => {
+            nullness_equal(env, n1, n2)
+            && type_equiv_aux(w, env.clone(), d1.get().clone(), d2.get().clone(), depth + 1i64)
+            && type_equiv_aux(w, env, r1.get().clone(), r2.get().clone(), depth + 1i64)
+        }
+        (.Anon { anon_info: a1, tys: l1 }, .Anon { anon_info: a2, tys: l2 }) => {
+            anon_info_equiv(w, a1, a2) && types_equiv(w, env, l1, l2, depth + 1i64)
+        }
+        (.Measure { measure: m1 }, .Measure { measure: m2 }) => measure_equiv_env(w, env, m1, m2),
+        _ => false
+    }
+}

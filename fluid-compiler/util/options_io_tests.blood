@@ -1,0 +1,20 @@
+/// Response file option parsing tests (M1).
+namespace util
+
+test "response files expand options and ignore comments" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/opts.rsp", "# comment\n--define:FROM_RSP\n-o:rsp.dll\n\n--warn:4\n")?
+        let r = parse_options_fs(["@/opts.rsp", "x.fs"])
+        assert r.errors.len() == 0
+        assert r.options.out_file == .Some("rsp.dll")
+        assert r.options.warn_level == 4
+        assert r.options.defines == ["FROM_RSP"]
+        assert r.sources == ["x.fs"]
+
+        let missing = parse_options_fs(["@/nope.rsp"])
+        assert missing.errors.len() == 2
+        assert missing.errors[0].number == 3194
+        assert missing.errors[0].message == "Response file '@/nope.rsp' not found in '/nope.rsp'"
+        assert missing.errors[1].number == 207
+    }
+}

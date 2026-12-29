@@ -1,0 +1,81 @@
+namespace project
+
+test "prepare_build collects unsupported project errors before planning" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/a")?
+        std.sys.Fs.make_dir_all("/w/b")?
+        std.sys.write_text("/w/App.slnx", "<Solution><Project Path=\"a/A.fsproj\" /><Project Path=\"b/B.fsproj\" /></Solution>")?
+        std.sys.write_text("/w/a/A.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><Target Name=\"X\" /></Project>")?
+        std.sys.write_text("/w/b/B.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><UsingTask TaskName=\"T\" /></Project>")?
+        let p = prepare_build("/w/App.slnx", EvalOptions.default())
+        assert !p.ok()
+        assert p.errors.len() == 2u64
+        assert p.errors[0u64].element == "Target"
+        assert p.errors[1u64].element == "UsingTask"
+        assert p.solution.projects.len() == 2u64
+        assert p.layouts.projects.len() == 2u64
+    }
+}
+
+test "prepare_build supports single fsproj targets and rejects other extensions" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.write_text("/w/App.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><Compile Include=\"Program.fs\" /></ItemGroup></Project>")?
+        let p = prepare_build("/w/App.fsproj", EvalOptions.default())
+        assert p.ok()
+        assert p.solution.projects.len() == 1u64
+        assert p.layouts.projects.len() == 1u64
+        assert p.plan.graph.nodes.len() > 0u64
+        let bad = prepare_build("/w/App.txt", EvalOptions.default())
+        assert !bad.ok()
+        assert bad.errors[0u64].message.contains(".sln")
+    }
+}
+
+test "prepare_build reports project reference cycles" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/a")?
+        std.sys.Fs.make_dir_all("/w/b")?
+        std.sys.write_text("/w/a/A.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><ProjectReference Include=\"../b/B.fsproj\" /></ItemGroup></Project>")?
+        std.sys.write_text("/w/b/B.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><ProjectReference Include=\"../a/A.fsproj\" /></ItemGroup></Project>")?
+        let p = prepare_build("/w/a/A.fsproj", EvalOptions.default())
+        assert !p.ok()
+        assert p.errors.len() == 1u64
+        assert p.errors[0u64].element == "ProjectReference"
+        assert p.errors[0u64].message.contains("cycle")
+    }
+}
+
+test "materialize_prepared writes generated files, deps.json and content copies" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.write_text("/w/data.txt", "payload")?
+        std.sys.write_text("/w/App.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><DisableImplicitFSharpCoreReference>true</DisableImplicitFSharpCoreReference></PropertyGroup><ItemGroup><Compile Include=\"Lib.fs\" /><Content Include=\"data.txt\" CopyToOutputDirectory=\"Always\" /></ItemGroup></Project>")?
+        let p = prepare_build("/w/App.fsproj", EvalOptions.default())
+        assert p.ok()
+        let written = match materialize_prepared(p, Option.None) {
+            .Ok(v) => v
+            .Err(_) => Vec.new<str>()
+        }
+        assert written.len() >= 3u64
+        assert x_safe_exists("/w/obj/Release/net10.0/App.AssemblyInfo.fs")
+        assert x_safe_exists("/w/obj/Release/net10.0/.NETCoreApp,Version=v10.0.AssemblyAttributes.fs")
+        assert x_safe_exists("/w/bin/Release/net10.0/App.deps.json")
+        assert std.sys.Fs.read_text("/w/bin/Release/net10.0/data.txt")? == "payload"
+        let deps = std.sys.Fs.read_text("/w/bin/Release/net10.0/App.deps.json")?
+        assert deps.contains("\"App/1.0.0\"")
+        assert !deps.contains("FSharp.Core")
+    }
+}
+
+test "prepare_build includes directory config parse errors" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.write_text("/w/App.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>")?
+        std.sys.write_text("/w/NuGet.config", "<configuration><packageSources>")?
+        let p = prepare_build("/w/App.fsproj", EvalOptions.default())
+        assert !p.ok()
+        assert p.errors.len() == 1u64
+        assert p.errors[0u64].element == "NuGet.config"
+    }
+}

@@ -1,0 +1,1002 @@
+/// IL type/method metadata wrappers and metadata import helpers over `ImportWorld`.
+/// Port slice of `Checking/infos.fs` (`ILTypeInfo`, `ILMethParentTypeInfo`,
+/// `ILMethInfo`) and `Checking/TypeHierarchy.fs` metadata import helpers.
+namespace typed.tt
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+fn im_core_ref(w: ImportWorld, name: str) -> EntityRef {
+    let asm = match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path } }
+}
+
+fn im_unit_ty(w: ImportWorld) -> TType {
+    TType.App {
+        tcref: im_core_ref(w, "unit")
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+}
+
+fn im_asm_scope(assembly_name: str) -> il.ILScopeRef {
+    il.ILScopeRef.Assembly {
+        assembly_ref: il.ILAssemblyRef {
+            name: assembly_name.clone()
+            hash: Option.None
+            public_key: Option.None
+            retargetable: false
+            version: Option.None
+            locale: Option.None
+        }
+    }
+}
+
+fn im_scope_assembly_name(scope: il.ILScopeRef) -> str {
+    match scope {
+        .Assembly { assembly_ref } => assembly_ref.name.clone()
+        _ => "".clone()
+    }
+}
+
+fn im_join_access(access: Vec<(str, ModuleOrNamespaceKind)>, start: u64, end: u64) -> str {
+    let out = ""
+    let i = start
+    while i < end {
+        if out.len() > 0u64 { out.push(".") }
+        out.push(access[i].0.clone())
+        i += 1u64
+    }
+    out
+}
+
+fn im_join_path(path: Vec<str>) -> str {
+    let out = ""
+    let i = 0u64
+    while i < path.len() {
+        if out.len() > 0u64 { out.push(".") }
+        out.push(path[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+fn im_entity_short_name(e: EntityData) -> str {
+    match e.compiled_name {
+        .Some(n) => n.clone()
+        .None => e.logical_name.clone()
+    }
+}
+
+fn im_type_ref_from_cpath(scope: il.ILScopeRef, cp: CompilationPath, short_name: str) -> il.ILTypeRef {
+    let access = cp.access
+    let first_type: i64 = -1i64
+    let i = 0u64
+    while i < access.len() {
+        if first_type < 0i64 {
+            match access[i].1 {
+                .Namespace => ()
+                _ => first_type = i.to_i64()
+            }
+        }
+        i += 1u64
+    }
+    if first_type < 0i64 {
+        let ns = im_join_access(access.clone(), 0u64, access.len())
+        let full = ns
+        if full.len() > 0u64 { full.push(".") }
+        full.push(short_name)
+        return il.ILTypeRef {
+            scope: scope.clone()
+            enclosing: Vec.new<str>()
+            name: full
+        }
+    }
+    let k = first_type.to_u64()
+    let ns = im_join_access(access.clone(), 0u64, k)
+    let outer_first = access[k].0.clone()
+    let outer_full = ns
+    if outer_full.len() > 0u64 { outer_full.push(".") }
+    outer_full.push(outer_first)
+    let enclosing = Vec.with_capacity<str>(access.len() - k)
+    enclosing.push(outer_full)
+    let j = k + 1u64
+    while j < access.len() {
+        enclosing.push(access[j].0.clone())
+        j += 1u64
+    }
+    il.ILTypeRef {
+        scope: scope.clone()
+        enclosing
+        name: short_name.clone()
+    }
+}
+
+/// Reconstruct the Abstract IL type reference for an entity, using the entity's
+/// compilation path scope/namespace/enclosing types when available and falling
+/// back to the `EntityRef.NonLocal` path for unresolved top-level references.
+pub fn il_type_ref_of_entity_ref(w: ImportWorld, tcref: EntityRef) -> Option<il.ILTypeRef> {
+    match resolve_entity_ref_id(w, tcref.clone(), 0i64) {
+        .Some(id) => {
+            let e = w.model.entity(id)
+            let short_name = im_entity_short_name(e.clone())
+            match e.cpath.clone() {
+                .Some(cp) => {
+                    let tref = im_type_ref_from_cpath(cp.scope.clone(), cp, short_name)
+                    Option.Some(tref)
+                }
+                .None => {
+                    match tcref {
+                        .NonLocal { nlr } => {
+                            let scope = im_asm_scope(nlr.assembly.clone())
+                            let full = im_join_path(nlr.path.clone())
+                            Option.Some(il.ILTypeRef {
+                                scope
+                                enclosing: Vec.new<str>()
+                                name: full
+                            })
+                        }
+                        .Local { .. } => Option.None
+                    }
+                }
+            }
+        }
+        .None => match tcref {
+            .NonLocal { nlr } => {
+                let scope = im_asm_scope(nlr.assembly.clone())
+                let full = im_join_path(nlr.path.clone())
+                Option.Some(il.ILTypeRef {
+                    scope
+                    enclosing: Vec.new<str>()
+                    name: full
+                })
+            }
+            .Local { .. } => Option.None
+        }
+    }
+}
+
+fn im_entity_il_custom_attrs(w: ImportWorld, tcref: EntityRef) -> Vec<il.ILAttribute> {
+    match resolve_entity_ref_id(w, tcref, 0i64) {
+        .Some(id) => {
+            let e = w.model.entity(id)
+            match e.il_def {
+                .Some(td) => td.custom_attrs.clone()
+                .None => Vec.new<il.ILAttribute>()
+            }
+        }
+        .None => Vec.new<il.ILAttribute>()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Nullability metadata source
+// ---------------------------------------------------------------------------
+
+pub enum ILNullableFallback {
+    FromClass { attrs: Vec<il.ILAttribute> }
+    FromMethodAndClass { method_attrs: Vec<il.ILAttribute>, class_attrs: Vec<il.ILAttribute> }
+}
+
+pub struct ILNullnessSource {
+    pub direct_attrs: Vec<il.ILAttribute>
+    pub fallback: ILNullableFallback
+}
+
+fn im_try_nullable(attrs: Vec<il.ILAttribute>) -> Option<Vec<u8>> fails { ImportError } {
+    try {
+        try_get_nullable_flags(attrs)?
+    } catch {
+        std.Malformed { .. } => fail ImportError { message: "invalid nullable attribute payload" }
+    }
+}
+
+fn im_try_nullable_context(attrs: Vec<il.ILAttribute>) -> Option<Vec<u8>> fails { ImportError } {
+    try {
+        try_get_nullable_context_flags(attrs)?
+    } catch {
+        std.Malformed { .. } => fail ImportError { message: "invalid nullable context attribute payload" }
+    }
+}
+
+fn im_nullable_context_or_default(attrs: Vec<il.ILAttribute>) -> Vec<u8> fails { ImportError } {
+    match im_try_nullable_context(attrs)? {
+        .Some(flags) => flags
+        .None => {
+            let out = Vec.with_capacity<u8>(1u64)
+            out.push(0u8)
+            out
+        }
+    }
+}
+
+fn im_nullability_flags(src: ILNullnessSource) -> Vec<u8> fails { ImportError } {
+    match im_try_nullable(src.direct_attrs.clone())? {
+        .Some(flags) => flags
+        .None => match src.fallback.clone() {
+            .FromClass { attrs } => im_nullable_context_or_default(attrs)?
+            .FromMethodAndClass { method_attrs, class_attrs } => {
+                match im_try_nullable_context(method_attrs)? {
+                    .Some(flags) => flags
+                    .None => im_nullable_context_or_default(class_attrs)?
+                }
+            }
+        }
+    }
+}
+
+fn im_source_is_readonly_byref(src: ILNullnessSource) -> bool {
+    il_attrs_have_flag(src.direct_attrs.clone(), WK_IL_IS_READONLY) ||
+    il_attrs_have_flag(src.direct_attrs.clone(), WK_IL_REQUIRES_LOCATION)
+}
+
+fn im_concat_types(a: Vec<TType>, b: Vec<TType>) -> Vec<TType> {
+    let out = Vec.with_capacity<TType>(a.len() + b.len())
+    for t in a { out.push(t.clone()) }
+    for t in b { out.push(t.clone()) }
+    out
+}
+
+fn im_dest_byref_type(w: ImportWorld, ty: TType) -> Option<TType> {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, tinst, .. } => {
+            if tinst.len() == 0u64 { return Option.None; }
+            if tycon_ref_eq(w, tcref.clone(), im_core_ref(w, "byref`2")) ||
+               tycon_ref_eq(w, tcref.clone(), im_core_ref(w, "byref`1")) ||
+               tycon_ref_eq(w, tcref.clone(), im_core_ref(w, "inref`1")) ||
+               tycon_ref_eq(w, tcref.clone(), im_core_ref(w, "outref`1")) {
+                Option.Some(tinst[0u64].clone())
+            } else {
+                Option.None
+            }
+        }
+        _ => Option.None
+    }
+}
+
+fn im_apply_byref_readonly(w: ImportWorld, src: ILNullnessSource, ty: TType) -> TType {
+    if !im_source_is_readonly_byref(src) { return ty.clone(); }
+    if !is_byref_ty(w, ty.clone()) { return ty.clone(); }
+    match im_dest_byref_type(w, ty.clone()) {
+        .Some(inner) => mk_in_byref_ty(w, inner)
+        .None => ty.clone()
+    }
+}
+
+fn im_import_type_with_source(
+    w: ImportWorld,
+    scope: il.ILScopeRef,
+    tinst: Vec<TType>,
+    minst: Vec<TType>,
+    src: ILNullnessSource,
+    il_ty: il.ILType,
+) -> TType fails { ImportError } {
+    let scoped = rescope_il_type(scope.clone(), il_ty)
+    let combined = im_concat_types(tinst, minst)
+    let ty = if w.lang_feature_nullness && w.check_nullness {
+        let flags = im_nullability_flags(src.clone())?
+        let pair = import_il_type_with_nullness(
+            w,
+            combined,
+            NullableFlags.with_data(flags),
+            scoped.clone()
+        )?
+        let (t, _) = pair
+        t
+    } else {
+        import_il_type(w, combined, scoped.clone())?
+    }
+    im_apply_byref_readonly(w, src, ty)
+}
+
+// ---------------------------------------------------------------------------
+// ILTypeInfo
+// ---------------------------------------------------------------------------
+
+pub struct ILTypeInfo {
+    pub ty: TType
+    pub il_type_ref: il.ILTypeRef
+    pub il_type_def: il.ILTypeDef
+}
+
+fn im_make_il_type_info(w: ImportWorld, ty: TType, tcref: EntityRef) -> Option<ILTypeInfo> {
+    match resolve_entity_ref_id(w, tcref.clone(), 0i64) {
+        .Some(id) => {
+            let e = w.model.entity(id)
+            match e.il_def.clone() {
+                .Some(tdef) => match il_type_ref_of_entity_ref(w, tcref.clone()) {
+                    .Some(tref) => Option.Some(ILTypeInfo {
+                        ty: ty.clone()
+                        il_type_ref: tref
+                        il_type_def: tdef
+                    })
+                    .None => Option.None
+                }
+                .None => Option.None
+            }
+        }
+        .None => Option.None
+    }
+}
+
+/// Build `ILTypeInfo` for an F# type. Tuple types are represented by their compiled
+/// .NET tuple metadata type (the original F# tuple type is retained in `.ty`).
+/// Returns `None` when there is no imported IL metadata for the type.
+pub fn il_type_info_from_type(w: ImportWorld, ty: TType) -> Option<ILTypeInfo> fails { ImportError } {
+    match strip_ty_eqns(w, ty.clone()) {
+        .Tuple { .. } => {
+            let metadata_ty = convert_to_type_with_metadata_if_possible(w, ty.clone())
+            match try_tcref_of_app_ty(w, metadata_ty) {
+                .Some(tcref) => im_make_il_type_info(w, ty, tcref)
+                .None => Option.None
+            }
+        }
+        _ => match try_tcref_of_app_ty(w, ty.clone()) {
+            .Some(tcref) => im_make_il_type_info(w, ty, tcref)
+            .None => Option.None
+        }
+    }
+}
+
+pub fn il_type_info_to_app_type(w: ImportWorld, info: ILTypeInfo) -> TType {
+    convert_to_type_with_metadata_if_possible(w, info.ty.clone())
+}
+
+pub fn il_type_info_tycon_ref(w: ImportWorld, info: ILTypeInfo) -> EntityRef {
+    let app = il_type_info_to_app_type(w, info)
+    match try_tcref_of_app_ty(w, app) {
+        .Some(tcref) => tcref
+        .None => {
+            assert false
+            EntityRef.Local { id: 0u32 }
+        }
+    }
+}
+
+pub fn il_type_info_type_inst(w: ImportWorld, info: ILTypeInfo) -> Vec<TType> {
+    let app = il_type_info_to_app_type(w, info)
+    args_of_app_ty(w, app)
+}
+
+pub fn il_type_info_il_scope_ref(info: ILTypeInfo) -> il.ILScopeRef {
+    info.il_type_ref.scope.clone()
+}
+
+pub fn il_type_info_name(info: ILTypeInfo) -> str {
+    info.il_type_ref.name.clone()
+}
+
+pub fn il_type_info_is_value_type(info: ILTypeInfo) -> bool {
+    (info.il_type_def.additional_flags & (2u32 | 8u32)) != 0u32
+}
+
+pub fn il_type_info_is_read_only(info: ILTypeInfo) -> bool {
+    il_attrs_have_flag(info.il_type_def.custom_attrs.clone(), WK_IL_IS_READONLY)
+}
+
+pub fn il_type_info_map_type(info: ILTypeInfo, ty: TType) -> ILTypeInfo {
+    ILTypeInfo {
+        ty: ty.clone()
+        il_type_ref: info.il_type_ref.clone()
+        il_type_def: info.il_type_def.clone()
+    }
+}
+
+pub fn il_type_info_instantiate(
+    mut w: ImportWorld,
+    info: ILTypeInfo,
+    inst: Vec<(u32, TType)>,
+) -> ILTypeInfo {
+    let ty = inst_type(mut w, inst, info.ty.clone())
+    il_type_info_map_type(info, ty)
+}
+
+// ---------------------------------------------------------------------------
+// ILMethParentTypeInfo and ILMethInfo
+// ---------------------------------------------------------------------------
+
+pub enum ILMethParentTypeInfo {
+    IlType { info: ILTypeInfo }
+    CSharpStyleExtension { declaring: EntityRef, apparent: TType }
+}
+
+pub fn parent_to_type(parent: ILMethParentTypeInfo) -> TType {
+    match parent {
+        .IlType { info } => info.ty.clone()
+        .CSharpStyleExtension { apparent, .. } => apparent.clone()
+    }
+}
+
+pub struct ILMethInfo {
+    pub parent: ILMethParentTypeInfo
+    pub method_def: il.ILMethodDef
+    pub generic_method_tyargs: Vec<u32>
+}
+
+fn im_select_generic_fallback_attrs(
+    method_attrs: Vec<il.ILAttribute>,
+    class_attrs: Vec<il.ILAttribute>,
+) -> Vec<il.ILAttribute> {
+    if il_attrs_have_well_known_name(
+        method_attrs.clone(),
+        "System.Runtime.CompilerServices.NullableContextAttribute"
+    ) {
+        method_attrs.clone()
+    } else {
+        class_attrs.clone()
+    }
+}
+
+fn im_import_method_generic_params(
+    mut w: ImportWorld,
+    scope: il.ILScopeRef,
+    tinst: Vec<TType>,
+    method_attrs: Vec<il.ILAttribute>,
+    class_attrs: Vec<il.ILAttribute>,
+    gps: Vec<il.ILGenericParameterDef>,
+) -> Vec<u32> fails { ImportError } {
+    if gps.len() == 0u64 { return Vec.new<u32>(); }
+    let fallback_attrs = im_select_generic_fallback_attrs(method_attrs, class_attrs)
+    import_il_generic_parameters_with_attrs(mut w, scope, tinst, fallback_attrs, gps)?
+}
+
+pub fn il_meth_info_create(
+    mut w: ImportWorld,
+    ty: TType,
+    md: il.ILMethodDef,
+) -> Option<ILMethInfo> fails { ImportError } {
+    match il_type_info_from_type(w, ty)? {
+        .None => Option.None
+        .Some(tinfo) => {
+            let scope = tinfo.il_type_ref.scope.clone()
+            let tinst = il_type_info_type_inst(w, tinfo.clone())
+            let class_attrs = tinfo.il_type_def.custom_attrs.clone()
+            let tyargs = im_import_method_generic_params(
+                mut w,
+                scope,
+                tinst,
+                md.custom_attrs.clone(),
+                class_attrs,
+                md.generic_params.clone()
+            )?
+            Option.Some(ILMethInfo {
+                parent: ILMethParentTypeInfo.IlType { info: tinfo }
+                method_def: md.clone()
+                generic_method_tyargs: tyargs
+            })
+        }
+    }
+}
+
+pub fn il_meth_info_create_extension(
+    mut w: ImportWorld,
+    apparent_ty: TType,
+    declaring_tcref: EntityRef,
+    md: il.ILMethodDef,
+) -> ILMethInfo fails { ImportError } {
+    let declaring_tref = match il_type_ref_of_entity_ref(w, declaring_tcref.clone()) {
+        .Some(t) => t
+        .None => fail ImportError { message: "extension method declaring type has no IL metadata" }
+    }
+    let scope = declaring_tref.scope.clone()
+    let class_attrs = im_entity_il_custom_attrs(w, declaring_tcref.clone())
+    let tyargs = im_import_method_generic_params(
+        mut w,
+        scope,
+        Vec.new<TType>(),
+        md.custom_attrs.clone(),
+        class_attrs,
+        md.generic_params.clone()
+    )?
+    ILMethInfo {
+        parent: ILMethParentTypeInfo.CSharpStyleExtension {
+            declaring: declaring_tcref.clone()
+            apparent: apparent_ty.clone()
+        }
+        method_def: md.clone()
+        generic_method_tyargs: tyargs
+    }
+}
+
+pub fn il_meth_info_apparent_enclosing_type(info: ILMethInfo) -> TType {
+    parent_to_type(info.parent.clone())
+}
+
+pub fn il_meth_info_apparent_enclosing_app_type(w: ImportWorld, info: ILMethInfo) -> TType {
+    convert_to_type_with_metadata_if_possible(w, il_meth_info_apparent_enclosing_type(info))
+}
+
+pub fn il_meth_info_is_il_extension_method(info: ILMethInfo) -> bool {
+    match info.parent {
+        .CSharpStyleExtension { .. } => true
+        .IlType { .. } => false
+    }
+}
+
+pub fn il_meth_info_extension_declaring_tycon_ref(info: ILMethInfo) -> Option<EntityRef> {
+    match info.parent {
+        .CSharpStyleExtension { declaring, .. } => Option.Some(declaring.clone())
+        .IlType { .. } => Option.None
+    }
+}
+
+pub fn il_meth_info_raw_metadata(info: ILMethInfo) -> il.ILMethodDef {
+    info.method_def.clone()
+}
+
+pub fn il_meth_info_formal_method_typars(info: ILMethInfo) -> Vec<u32> {
+    info.generic_method_tyargs.clone()
+}
+
+pub fn il_meth_info_il_name(info: ILMethInfo) -> str {
+    info.method_def.name.clone()
+}
+
+pub fn il_meth_info_declaring_tycon_ref(w: ImportWorld, info: ILMethInfo) -> EntityRef {
+    match info.parent.clone() {
+        .CSharpStyleExtension { declaring, .. } => declaring
+        .IlType { .. } => {
+            let app = il_meth_info_apparent_enclosing_app_type(w, info)
+            match try_tcref_of_app_ty(w, app) {
+                .Some(tcref) => tcref
+                .None => {
+                    assert false
+                    EntityRef.Local { id: 0u32 }
+                }
+            }
+        }
+    }
+}
+
+pub fn il_meth_info_declaring_type_inst(w: ImportWorld, info: ILMethInfo) -> Vec<TType> {
+    if il_meth_info_is_il_extension_method(info.clone()) {
+        return Vec.new<TType>();
+    }
+    let app = il_meth_info_apparent_enclosing_app_type(w, info)
+    args_of_app_ty(w, app)
+}
+
+pub fn il_meth_info_metadata_scope(w: ImportWorld, info: ILMethInfo) -> il.ILScopeRef {
+    match info.parent {
+        .IlType { info: tinfo } => tinfo.il_type_ref.scope.clone()
+        .CSharpStyleExtension { declaring, .. } => {
+            match il_type_ref_of_entity_ref(w, declaring) {
+                .Some(tref) => tref.scope.clone()
+                .None => il.ILScopeRef.Local
+            }
+        }
+    }
+}
+
+pub fn il_meth_info_param_metadata(info: ILMethInfo) -> Vec<il.ILParameter> {
+    let ps = info.method_def.parameters.clone()
+    if il_meth_info_is_il_extension_method(info.clone()) {
+        let out = Vec.with_capacity<il.ILParameter>(
+            if ps.len() > 0u64 { ps.len() - 1u64 } else { 0u64 }
+        )
+        let i = if ps.len() > 0u64 { 1u64 } else { 0u64 }
+        while i < ps.len() {
+            out.push(ps[i].clone())
+            i += 1u64
+        }
+        out
+    } else {
+        ps
+    }
+}
+
+pub fn il_meth_info_num_params(info: ILMethInfo) -> u64 {
+    il_meth_info_param_metadata(info).len()
+}
+
+pub fn il_meth_info_is_constructor(info: ILMethInfo) -> bool {
+    info.method_def.name == ".ctor"
+}
+
+pub fn il_meth_info_is_class_constructor(info: ILMethInfo) -> bool {
+    info.method_def.name == ".cctor"
+}
+
+fn im_meth_member_access(info: ILMethInfo) -> u32 {
+    info.method_def.attributes & 7u32
+}
+
+pub fn il_meth_info_is_protected_accessibility(info: ILMethInfo) -> bool {
+    if il_meth_info_is_constructor(info.clone()) || il_meth_info_is_class_constructor(info.clone()) {
+        return false;
+    }
+    let access = im_meth_member_access(info)
+    // Family = 4, FamORAssem = 5
+    access == 4u32 || access == 5u32
+}
+
+pub fn il_meth_info_is_virtual(info: ILMethInfo) -> bool {
+    (info.method_def.attributes & 0x0040u32) != 0u32
+}
+
+pub fn il_meth_info_is_final(info: ILMethInfo) -> bool {
+    (info.method_def.attributes & 0x0020u32) != 0u32
+}
+
+pub fn il_meth_info_is_abstract(info: ILMethInfo) -> bool {
+    (info.method_def.attributes & 0x0400u32) != 0u32
+}
+
+pub fn il_meth_info_is_new_slot(info: ILMethInfo) -> bool {
+    (info.method_def.attributes & 0x0100u32) != 0u32
+}
+
+pub fn il_meth_info_is_static(info: ILMethInfo) -> bool {
+    if il_meth_info_is_il_extension_method(info.clone()) { return false; }
+    match info.method_def.calling_conv.this_conv {
+        .Static => true
+        _ => false
+    }
+}
+
+pub fn il_meth_info_is_instance(info: ILMethInfo) -> bool {
+    !il_meth_info_is_constructor(info.clone()) && !il_meth_info_is_static(info)
+}
+
+// ---------------------------------------------------------------------------
+// Nullability attributes for IL methods
+// ---------------------------------------------------------------------------
+
+pub fn il_meth_info_class_attrs(w: ImportWorld, info: ILMethInfo) -> Vec<il.ILAttribute> {
+    match info.parent {
+        .IlType { info: tinfo } => tinfo.il_type_def.custom_attrs.clone()
+        .CSharpStyleExtension { declaring, .. } => im_entity_il_custom_attrs(w, declaring)
+    }
+}
+
+pub fn il_meth_info_nullable_fallback(w: ImportWorld, info: ILMethInfo) -> ILNullableFallback {
+    let class_attrs = il_meth_info_class_attrs(w, info.clone())
+    ILNullableFallback.FromMethodAndClass {
+        method_attrs: info.method_def.custom_attrs.clone()
+        class_attrs
+    }
+}
+
+/// Build the nullability attribute source for one parameter: direct attributes
+/// from the parameter, fallback to method nullability context then class context.
+pub fn il_meth_info_param_attrs(
+    w: ImportWorld,
+    info: ILMethInfo,
+    param: il.ILParameter,
+) -> ILNullnessSource {
+    ILNullnessSource {
+        direct_attrs: param.custom_attrs.clone()
+        fallback: il_meth_info_nullable_fallback(w, info)
+    }
+}
+
+pub fn il_meth_info_get_nullness(
+    w: ImportWorld,
+    info: ILMethInfo,
+    param: il.ILParameter,
+) -> Vec<u8> fails { ImportError } {
+    let src = il_meth_info_param_attrs(w, info, param)
+    im_nullability_flags(src)?
+}
+
+fn im_meth_return_source(w: ImportWorld, info: ILMethInfo) -> ILNullnessSource {
+    ILNullnessSource {
+        direct_attrs: info.method_def.return_.custom_attrs.clone()
+        fallback: il_meth_info_nullable_fallback(w, info)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Method parameter/return types
+// ---------------------------------------------------------------------------
+
+pub fn il_meth_info_param_type(
+    w: ImportWorld,
+    info: ILMethInfo,
+    minst: Vec<TType>,
+    index: u64,
+) -> TType fails { ImportError } {
+    let ps = il_meth_info_param_metadata(info.clone())
+    if index >= ps.len() {
+        fail ImportError { message: "IL method parameter index out of range" }
+    }
+    let p = ps[index]
+    let src = il_meth_info_param_attrs(w, info.clone(), p.clone())
+    let scope = il_meth_info_metadata_scope(w, info.clone())
+    let tinst = il_meth_info_declaring_type_inst(w, info)
+    im_import_type_with_source(w, scope, tinst, minst, src, p.ty.clone())?
+}
+
+pub fn il_meth_info_raw_arg_types(
+    w: ImportWorld,
+    info: ILMethInfo,
+    minst: Vec<TType>,
+) -> Vec<TType> fails { ImportError } {
+    let scope = il_meth_info_metadata_scope(w, info.clone())
+    let tinst = il_meth_info_declaring_type_inst(w, info.clone())
+    let out = Vec.with_capacity<TType>(info.method_def.parameters.len())
+    for p in info.method_def.parameters {
+        let src = il_meth_info_param_attrs(w, info.clone(), p.clone())
+        out.push(im_import_type_with_source(
+            w,
+            scope.clone(),
+            tinst.clone(),
+            minst.clone(),
+            src,
+            p.ty.clone()
+        )?)
+    }
+    out
+}
+
+pub fn il_meth_info_param_types(
+    w: ImportWorld,
+    info: ILMethInfo,
+    minst: Vec<TType>,
+) -> Vec<TType> fails { ImportError } {
+    let scope = il_meth_info_metadata_scope(w, info.clone())
+    let tinst = il_meth_info_declaring_type_inst(w, info.clone())
+    let ps = il_meth_info_param_metadata(info.clone())
+    let out = Vec.with_capacity<TType>(ps.len())
+    for p in ps {
+        let src = il_meth_info_param_attrs(w, info.clone(), p.clone())
+        out.push(im_import_type_with_source(
+            w,
+            scope.clone(),
+            tinst.clone(),
+            minst.clone(),
+            src,
+            p.ty.clone()
+        )?)
+    }
+    out
+}
+
+pub struct ParamNameAndType {
+    pub name: Option<str>
+    pub ty: TType
+}
+
+pub fn il_meth_info_param_names_and_types(
+    w: ImportWorld,
+    info: ILMethInfo,
+    minst: Vec<TType>,
+) -> Vec<ParamNameAndType> fails { ImportError } {
+    let scope = il_meth_info_metadata_scope(w, info.clone())
+    let tinst = il_meth_info_declaring_type_inst(w, info.clone())
+    let ps = il_meth_info_param_metadata(info.clone())
+    let out = Vec.with_capacity<ParamNameAndType>(ps.len())
+    for p in ps {
+        let src = il_meth_info_param_attrs(w, info.clone(), p.clone())
+        let ty = im_import_type_with_source(
+            w,
+            scope.clone(),
+            tinst.clone(),
+            minst.clone(),
+            src,
+            p.ty.clone()
+        )?
+        out.push(ParamNameAndType { name: p.name.clone(), ty })
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// IL method reference and flags
+// ---------------------------------------------------------------------------
+
+fn im_meth_declaring_il_type_ref(w: ImportWorld, info: ILMethInfo) -> il.ILTypeRef {
+    match info.parent {
+        .IlType { info: tinfo } => tinfo.il_type_ref.clone()
+        .CSharpStyleExtension { declaring, .. } => {
+            match il_type_ref_of_entity_ref(w, declaring) {
+                .Some(tref) => tref
+                .None => il.ILTypeRef {
+                    scope: il.ILScopeRef.Local
+                    enclosing: Vec.new<str>()
+                    name: "".clone()
+                }
+            }
+        }
+    }
+}
+
+pub fn il_meth_info_il_method_ref(w: ImportWorld, info: ILMethInfo) -> il.ILMethodRef {
+    let scope = il_meth_info_metadata_scope(w, info.clone())
+    let declaring_ref = im_meth_declaring_il_type_ref(w, info.clone())
+    let args = Vec.with_capacity<il.ILType>(info.method_def.parameters.len())
+    for p in info.method_def.parameters {
+        args.push(rescope_il_type(scope.clone(), p.ty.clone()))
+    }
+    let ret_ty = rescope_il_type(scope.clone(), info.method_def.return_.ty.clone())
+    il.ILMethodRef {
+        declaring_type_ref: rescope_il_type_ref(scope, declaring_ref)
+        calling_conv: info.method_def.calling_conv.clone()
+        name: info.method_def.name.clone()
+        generic_arity: info.method_def.generic_params.len().to_i32()
+        arg_types: args
+        return_type: ret_ty
+    }
+}
+
+pub fn il_meth_info_is_dll_import(info: ILMethInfo) -> bool {
+    if il_attrs_have_well_known_name(
+        info.method_def.custom_attrs.clone(),
+        "System.Runtime.InteropServices.DllImportAttribute"
+    ) {
+        return true;
+    }
+    match info.method_def.body {
+        .PInvoke { .. } => true
+        _ => false
+    }
+}
+
+pub fn il_meth_info_is_read_only(info: ILMethInfo) -> bool {
+    il_attrs_have_flag(info.method_def.custom_attrs.clone(), WK_IL_IS_READONLY)
+}
+
+pub fn il_meth_info_get_obj_arg_types(
+    w: ImportWorld,
+    info: ILMethInfo,
+    minst: Vec<TType>,
+) -> Vec<TType> fails { ImportError } {
+    if il_meth_info_is_il_extension_method(info.clone()) {
+        let out = Vec.new<TType>()
+        if info.method_def.parameters.len() > 0u64 {
+            let p = info.method_def.parameters[0u64].clone()
+            let src = il_meth_info_param_attrs(w, info.clone(), p.clone())
+            let scope = il_meth_info_metadata_scope(w, info.clone())
+            let tinst = il_meth_info_declaring_type_inst(w, info)
+            out.push(im_import_type_with_source(w, scope, tinst, minst, src, p.ty.clone())?)
+        }
+        out
+    } else if il_meth_info_is_instance(info.clone()) {
+        let out = Vec.with_capacity<TType>(1u64)
+        out.push(il_meth_info_apparent_enclosing_type(info))
+        out
+    } else {
+        Vec.new<TType>()
+    }
+}
+
+pub fn il_meth_info_get_compiled_return_type(
+    w: ImportWorld,
+    info: ILMethInfo,
+    minst: Vec<TType>,
+) -> Option<TType> fails { ImportError } {
+    let il_return = info.method_def.return_.clone()
+    let src = im_meth_return_source(w, info.clone())
+    let scope = il_meth_info_metadata_scope(w, info.clone())
+    let tinst = il_meth_info_declaring_type_inst(w, info)
+    match il_return.ty.clone() {
+        .Void => Option.None
+        _ => Option.Some(im_import_type_with_source(
+            w,
+            scope,
+            tinst,
+            minst,
+            src,
+            il_return.ty.clone()
+        )?)
+    }
+}
+
+pub fn il_meth_info_get_fsharp_return_type(
+    w: ImportWorld,
+    info: ILMethInfo,
+    minst: Vec<TType>,
+) -> TType fails { ImportError } {
+    match il_meth_info_get_compiled_return_type(w, info, minst)? {
+        .Some(ty) => ty
+        .None => im_unit_ty(w)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TypeHierarchy metadata import helpers
+// ---------------------------------------------------------------------------
+
+/// Read an Abstract IL type from metadata including type-level attributes
+/// (nullable flags from `attrs`; byref readonly/RequiresLocation becomes inref).
+pub fn import_il_type_from_metadata_with_attributes(
+    w: ImportWorld,
+    scope: il.ILScopeRef,
+    tinst: Vec<TType>,
+    minst: Vec<TType>,
+    attrs: Vec<il.ILAttribute>,
+    il_ty: il.ILType,
+) -> TType fails { ImportError } {
+    let src = ILNullnessSource {
+        direct_attrs: attrs.clone()
+        fallback: ILNullableFallback.FromClass { attrs: attrs.clone() }
+    }
+    im_import_type_with_source(w, scope, tinst, minst, src, il_ty)?
+}
+
+/// Get the parameter type of an IL method.
+pub fn import_parameter_type_from_metadata(
+    w: ImportWorld,
+    scope: il.ILScopeRef,
+    tinst: Vec<TType>,
+    minst: Vec<TType>,
+    attrs: Vec<il.ILAttribute>,
+    il_ty: il.ILType,
+) -> TType fails { ImportError } {
+    import_il_type_from_metadata_with_attributes(w, scope, tinst, minst, attrs, il_ty)?
+}
+
+/// Get the return type of an IL method, translating `void` to `None`.
+pub fn import_return_type_from_metadata(
+    w: ImportWorld,
+    scope: il.ILScopeRef,
+    tinst: Vec<TType>,
+    minst: Vec<TType>,
+    attrs: Vec<il.ILAttribute>,
+    il_ty: il.ILType,
+) -> Option<TType> fails { ImportError } {
+    match il_ty.clone() {
+        .Void => Option.None
+        _ => Option.Some(import_il_type_from_metadata_with_attributes(
+            w,
+            scope,
+            tinst,
+            minst,
+            attrs,
+            il_ty
+        )?)
+    }
+}
+
+/// Copy type parameter constraints, instantiating type payloads with `tpref_inst`.
+/// `AllowsRefStruct` constraints are dropped (matching the reference filter).
+pub fn copy_typar_constraints(
+    mut w: ImportWorld,
+    tpref_inst: Vec<(u32, TType)>,
+    constraints: Vec<TyparConstraint>,
+) -> Vec<TyparConstraint> {
+    let out = Vec.with_capacity<TyparConstraint>(constraints.len())
+    for c in constraints {
+        match c.clone() {
+            .AllowsRefStruct => ()
+            .CoercesTo { ty } => out.push(TyparConstraint.CoercesTo {
+                ty: inst_type(mut w, tpref_inst.clone(), ty)
+            })
+            .DefaultsTo { priority, ty } => out.push(TyparConstraint.DefaultsTo {
+                priority
+                ty: inst_type(mut w, tpref_inst.clone(), ty)
+            })
+            .SupportsNull => out.push(TyparConstraint.SupportsNull)
+            .NotSupportsNull => out.push(TyparConstraint.NotSupportsNull)
+            .IsNonNullableStruct => out.push(TyparConstraint.IsNonNullableStruct)
+            .IsReferenceType => out.push(TyparConstraint.IsReferenceType)
+            .RequiresDefaultConstructor => out.push(TyparConstraint.RequiresDefaultConstructor)
+            .SupportsComparison => out.push(TyparConstraint.SupportsComparison)
+            .SupportsEquality => out.push(TyparConstraint.SupportsEquality)
+            .IsUnmanaged => out.push(TyparConstraint.IsUnmanaged)
+            .IsEnum { ty } => out.push(TyparConstraint.IsEnum {
+                ty: inst_type(mut w, tpref_inst.clone(), ty)
+            })
+            .IsDelegate { aty, bty } => out.push(TyparConstraint.IsDelegate {
+                aty: inst_type(mut w, tpref_inst.clone(), aty)
+                bty: inst_type(mut w, tpref_inst.clone(), bty)
+            })
+            .SimpleChoice { tys } => out.push(TyparConstraint.SimpleChoice {
+                tys: inst_types(mut w, tpref_inst.clone(), tys)
+            })
+            .MayResolveMember { info } => out.push(TyparConstraint.MayResolveMember {
+                info: inst_trait(mut w, tpref_inst.clone(), info)
+            })
+        }
+    }
+    out
+}

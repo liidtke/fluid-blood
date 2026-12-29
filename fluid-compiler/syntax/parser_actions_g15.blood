@@ -1,0 +1,1055 @@
+namespace syntax
+
+priv fn g15_pv_segments(move xs: Vec<SynTupleTypeSegment>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_syn_tuple_type_segment(x)) }
+    pv_any_list(move vs)
+}
+
+priv fn g15_as_segments(move v: ParseValue) -> Vec<SynTupleTypeSegment> {
+    let src = as_any_list_vec(v)
+    let out = Vec.with_capacity<SynTupleTypeSegment>(src.len())
+    for x in move src { out.push(as_syn_tuple_type_segment(x)) }
+    out
+}
+
+priv fn g15_pv_arg_infos(move xs: Vec<SynArgInfo>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_arg_info(x)) }
+    pv_any_list(move vs)
+}
+
+priv fn g15_pv_seg_arg_pairs(move xs: Vec<(SynTupleTypeSegment, Option<SynArgInfo>)>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs {
+        let (seg, opt_arg) = x
+        let opt_pv = match move opt_arg {
+            .Some(ai) => pv_some(pv_arg_info(ai)),
+            .None => pv_none(),
+        }
+        vs.push(pv_tuple2(pv_syn_tuple_type_segment(seg), opt_pv))
+    }
+    pv_any_list(move vs)
+}
+
+priv fn g15_as_seg_arg_pairs(move v: ParseValue) -> Vec<(SynTupleTypeSegment, Option<SynArgInfo>)> {
+    let src = as_any_list_vec(v)
+    let out = Vec.with_capacity<(SynTupleTypeSegment, Option<SynArgInfo>)>(src.len())
+    for x in move src {
+        let parts = as_tuple_vec(x)
+        let seg = as_syn_tuple_type_segment(pv_take_tuple(mut parts, 0u64))
+        let opt_arg: Option<SynArgInfo> = match as_opt(pv_take_tuple(mut parts, 1u64)) {
+            POpt.None => .None,
+            POpt.Some(w) => .Some(as_arg_info(w)),
+        }
+        out.push((seg, opt_arg))
+    }
+    out
+}
+
+priv fn g15_seg2(move a: SynTupleTypeSegment, move b: SynTupleTypeSegment, move tail: Vec<SynTupleTypeSegment>) -> Vec<SynTupleTypeSegment> {
+    let out = Vec.with_capacity<SynTupleTypeSegment>(tail.len() + 2u64)
+    out.push(a)
+    out.push(b)
+    for s in move tail { out.push(s) }
+    out
+}
+
+priv fn g15_single_labeled_ident(ty: SynType) -> Option<Ident> {
+    match ty {
+        SynType.LongIdent { long_dot_id } => {
+            match long_dot_id {
+                SynLongIdent.SynLongIdent { id, .. } => {
+                    if id.len() == 1u64 { .Some(id[0u64].clone()) } else { .None }
+                }
+            }
+        }
+        _ => .None
+    }
+}
+
+priv fn g15_decode_type_args(move pv: ParseValue) -> (util.Range, Option<util.Range>, Vec<SynType>, Vec<util.Range>, util.Range) {
+    let parts = as_tuple_vec(pv)
+    let m_less = as_range(pv_take_tuple(mut parts, 0u64))
+    let m_greater = as_opt_range(pv_take_tuple(mut parts, 1u64))
+    let args = as_type_list(pv_take_tuple(mut parts, 2u64))
+    let commas = as_range_list(pv_take_tuple(mut parts, 3u64))
+    let m_whole = as_range(pv_take_tuple(mut parts, 4u64))
+    (m_less, m_greater, args, commas, m_whole)
+}
+
+pub fn reduce_g15(prod: u32, mut ctx: ReduceCtx, mut env: ParseEnv) -> ParseValue fails { ParseAbort } {
+    match prod {
+        1008u32 => {
+            let m_star = ctx.rhs_range(1)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_star) }
+            report_parse_error_at(mut env, m_star, util.fscomp.pars_expecting_type())
+            let elems = g15_as_seg_arg_pairs(ctx.arg(2))
+            let path = Vec.with_capacity<SynTupleTypeSegment>(elems.len() + 2u64)
+            path.push(SynTupleTypeSegment.Type { type_name: ty })
+            path.push(SynTupleTypeSegment.Star { range: m_star })
+            let mdata = Vec.with_capacity<SynArgInfo>(elems.len())
+            for elem in move elems {
+                let (seg, opt_arg) = elem
+                path.push(seg)
+                match move opt_arg {
+                    .Some(ai) => mdata.push(ai),
+                    .None => (),
+                }
+            }
+            let tuple_ty = mk_syn_type_tuple(move path)
+            pv_tuple2(pv_type(move tuple_ty), g15_pv_arg_infos(move mdata))
+        }
+        1009u32 => {
+            let parts = ctx.arg_tuple(1)
+            let ty = as_type(pv_take_tuple(mut parts, 0u64))
+            let ai = as_arg_info(pv_take_tuple(mut parts, 1u64))
+            let infos = Vec.with_capacity<SynArgInfo>(1u64)
+            infos.push(ai)
+            pv_tuple2(pv_type(move ty), g15_pv_arg_infos(move infos))
+        }
+        1010u32 => {
+            let parts = ctx.arg_tuple(1)
+            let ty = as_type(pv_take_tuple(mut parts, 0u64))
+            let ai = as_arg_info(pv_take_tuple(mut parts, 1u64))
+            let m_star = ctx.rhs_range(2)
+            let tail = g15_as_seg_arg_pairs(ctx.arg(3))
+            let out = Vec.with_capacity<(SynTupleTypeSegment, Option<SynArgInfo>)>(tail.len() + 2u64)
+            out.push((SynTupleTypeSegment.Type { type_name: ty }, .Some(ai)))
+            out.push((SynTupleTypeSegment.Star { range: m_star }, .None))
+            for elem in move tail { out.push(elem) }
+            g15_pv_seg_arg_pairs(move out)
+        }
+        1011u32 => {
+            let parts = ctx.arg_tuple(1)
+            let ty1 = as_type(pv_take_tuple(mut parts, 0u64))
+            let ai = as_arg_info(pv_take_tuple(mut parts, 1u64))
+            let m_star = ctx.rhs_range(2)
+            let ty2 = SynType.FromParseError { range: util.Range.end_range(m_star) }
+            let out = Vec.with_capacity<(SynTupleTypeSegment, Option<SynArgInfo>)>(3u64)
+            out.push((SynTupleTypeSegment.Type { type_name: ty1 }, .Some(ai)))
+            out.push((SynTupleTypeSegment.Star { range: m_star }, .None))
+            out.push((SynTupleTypeSegment.Type { type_name: ty2 }, .Some(syn_info_empty_syn_arg_info())))
+            g15_pv_seg_arg_pairs(move out)
+        }
+        1012u32 => {
+            let m_star = ctx.rhs_range(1)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_star) }
+            report_parse_error_at(mut env, m_star, util.fscomp.pars_expecting_type())
+            let tail = g15_as_seg_arg_pairs(ctx.arg(2))
+            let out = Vec.with_capacity<(SynTupleTypeSegment, Option<SynArgInfo>)>(tail.len() + 2u64)
+            out.push((SynTupleTypeSegment.Type { type_name: ty }, .None))
+            out.push((SynTupleTypeSegment.Star { range: m_star }, .None))
+            for elem in move tail { out.push(elem) }
+            g15_pv_seg_arg_pairs(move out)
+        }
+        1013u32 => {
+            let parts = ctx.arg_tuple(1)
+            let ty = as_type(pv_take_tuple(mut parts, 0u64))
+            let ai = as_arg_info(pv_take_tuple(mut parts, 1u64))
+            let out = Vec.with_capacity<(SynTupleTypeSegment, Option<SynArgInfo>)>(1u64)
+            out.push((SynTupleTypeSegment.Type { type_name: ty }, .Some(ai)))
+            g15_pv_seg_arg_pairs(move out)
+        }
+        1014u32 => {
+            let attrs = as_attr_list_vec(ctx.arg(1))
+            let ty2 = ctx.arg_type(2)
+            let ty4 = ctx.arg_type(4)
+            let m = util.union_ranges(ctx.rhs_range(1), SynType.range(ty4))
+            match g15_single_labeled_ident(ty2) {
+                .Some(id) => {
+                    let attrs2 = attrs.clone()
+                    let id2 = id.clone()
+                    let spell_ty = SynType.SignatureParameter {
+                        attributes: attrs
+                        optional: false
+                        id: .Some(id)
+                        used_type: ty4
+                        range: m
+                    }
+                    let arg_info = SynArgInfo.SynArgInfo {
+                        attributes: attrs2
+                        optional: false
+                        ident: .Some(id2)
+                    }
+                    pv_tuple2(pv_type(move spell_ty), pv_arg_info(move arg_info))
+                }
+                .None => {
+                    raise_parse_error_at(mut env, ctx.rhs_range(2), util.fscomp.pars_syntax_error_in_labeled_type())?
+                }
+            }
+        }
+        1015u32 => {
+            let attrs = as_attr_list_vec(ctx.arg(1))
+            let ty2 = ctx.arg_type(2)
+            let m_colon = ctx.rhs_range(2)
+            let m = util.union_ranges(ctx.rhs_range(1), m_colon)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_colon) }
+            match g15_single_labeled_ident(ty2) {
+                .Some(id) => {
+                    let attrs2 = attrs.clone()
+                    let id2 = id.clone()
+                    let spell_ty = SynType.SignatureParameter {
+                        attributes: attrs
+                        optional: false
+                        id: .Some(id)
+                        used_type: ty
+                        range: m
+                    }
+                    let arg_info = SynArgInfo.SynArgInfo {
+                        attributes: attrs2
+                        optional: false
+                        ident: .Some(id2)
+                    }
+                    pv_tuple2(pv_type(move spell_ty), pv_arg_info(move arg_info))
+                }
+                .None => {
+                    raise_parse_error_at(mut env, ctx.rhs_range(2), util.fscomp.pars_syntax_error_in_labeled_type())?
+                }
+            }
+        }
+        1016u32 => {
+            let attrs = as_attr_list_vec(ctx.arg(1))
+            let id = ctx.arg_ident(3)
+            let ty5 = ctx.arg_type(5)
+            let m = util.union_ranges(ctx.rhs_range(1), SynType.range(ty5))
+            let attrs2 = attrs.clone()
+            let id2 = id.clone()
+            let spell_ty = SynType.SignatureParameter {
+                attributes: attrs
+                optional: true
+                id: .Some(id)
+                used_type: ty5
+                range: m
+            }
+            let arg_info = SynArgInfo.SynArgInfo {
+                attributes: attrs2
+                optional: true
+                ident: .Some(id2)
+            }
+            pv_tuple2(pv_type(move spell_ty), pv_arg_info(move arg_info))
+        }
+        1017u32 => {
+            let attrs = as_attr_list_vec(ctx.arg(1))
+            let id = ctx.arg_ident(3)
+            let m_colon = ctx.rhs_range(4)
+            let m = util.union_ranges(ctx.rhs_range(1), m_colon)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_colon) }
+            let attrs2 = attrs.clone()
+            let id2 = id.clone()
+            let spell_ty = SynType.SignatureParameter {
+                attributes: attrs
+                optional: true
+                id: .Some(id)
+                used_type: ty
+                range: m
+            }
+            let arg_info = SynArgInfo.SynArgInfo {
+                attributes: attrs2
+                optional: true
+                ident: .Some(id2)
+            }
+            pv_tuple2(pv_type(move spell_ty), pv_arg_info(move arg_info))
+        }
+        1018u32 => {
+            let attrs = as_attr_list_vec(ctx.arg(1))
+            let ty2 = ctx.arg_type(2)
+            let m = util.union_ranges(ctx.rhs_range(1), SynType.range(ty2))
+            let attrs2 = attrs.clone()
+            let spell_ty = SynType.SignatureParameter {
+                attributes: attrs
+                optional: false
+                id: .None
+                used_type: ty2
+                range: m
+            }
+            let arg_info = SynArgInfo.SynArgInfo {
+                attributes: attrs2
+                optional: false
+                ident: .None
+            }
+            pv_tuple2(pv_type(move spell_ty), pv_arg_info(move arg_info))
+        }
+        1019u32 => {
+            let ty1 = ctx.arg_type(1)
+            let ty3 = ctx.arg_type(3)
+            let m = util.union_ranges(ctx.rhs_range(1), SynType.range(ty3))
+            match g15_single_labeled_ident(ty1) {
+                .Some(id) => {
+                    let id2 = id.clone()
+                    let spell_ty = SynType.SignatureParameter {
+                        attributes: Vec.new<SynAttributeList>()
+                        optional: false
+                        id: .Some(id)
+                        used_type: ty3
+                        range: m
+                    }
+                    let arg_info = SynArgInfo.SynArgInfo {
+                        attributes: Vec.new<SynAttributeList>()
+                        optional: false
+                        ident: .Some(id2)
+                    }
+                    pv_tuple2(pv_type(move spell_ty), pv_arg_info(move arg_info))
+                }
+                .None => {
+                    raise_parse_error_at(mut env, ctx.rhs_range(2), util.fscomp.pars_syntax_error_in_labeled_type())?
+                }
+            }
+        }
+        1020u32 => {
+            let ty1 = ctx.arg_type(1)
+            let r1 = SynType.range(ty1)
+            let m_colon = ctx.rhs_range(2)
+            let m = util.union_ranges(r1, m_colon)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_colon) }
+            match g15_single_labeled_ident(ty1) {
+                .Some(id) => {
+                    let id2 = id.clone()
+                    let spell_ty = SynType.SignatureParameter {
+                        attributes: Vec.new<SynAttributeList>()
+                        optional: false
+                        id: .Some(id)
+                        used_type: ty
+                        range: m
+                    }
+                    let arg_info = SynArgInfo.SynArgInfo {
+                        attributes: Vec.new<SynAttributeList>()
+                        optional: false
+                        ident: .Some(id2)
+                    }
+                    pv_tuple2(pv_type(move spell_ty), pv_arg_info(move arg_info))
+                }
+                .None => {
+                    raise_parse_error_at(mut env, ctx.rhs_range(2), util.fscomp.pars_syntax_error_in_labeled_type())?
+                }
+            }
+        }
+        1021u32 => {
+            let id = ctx.arg_ident(2)
+            let ty4 = ctx.arg_type(4)
+            let m = util.union_ranges(ctx.rhs_range(1), SynType.range(ty4))
+            let id2 = id.clone()
+            let spell_ty = SynType.SignatureParameter {
+                attributes: Vec.new<SynAttributeList>()
+                optional: true
+                id: .Some(id)
+                used_type: ty4
+                range: m
+            }
+            let arg_info = SynArgInfo.SynArgInfo {
+                attributes: Vec.new<SynAttributeList>()
+                optional: true
+                ident: .Some(id2)
+            }
+            pv_tuple2(pv_type(move spell_ty), pv_arg_info(move arg_info))
+        }
+        1022u32 => {
+            let id = ctx.arg_ident(2)
+            let m_colon = ctx.rhs_range(3)
+            let m = util.union_ranges(ctx.rhs_range(1), m_colon)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_colon) }
+            let id2 = id.clone()
+            let spell_ty = SynType.SignatureParameter {
+                attributes: Vec.new<SynAttributeList>()
+                optional: true
+                id: .Some(id)
+                used_type: ty
+                range: m
+            }
+            let arg_info = SynArgInfo.SynArgInfo {
+                attributes: Vec.new<SynAttributeList>()
+                optional: true
+                ident: .Some(id2)
+            }
+            pv_tuple2(pv_type(move spell_ty), pv_arg_info(move arg_info))
+        }
+        1023u32 => {
+            let ty = ctx.arg_type(1)
+            pv_tuple2(pv_type(move ty), pv_arg_info(syn_info_empty_syn_arg_info()))
+        }
+        1024u32 => {
+            let ty1 = ctx.arg_type(1)
+            let ty3 = ctx.arg_type(3)
+            let m_arrow = ctx.rhs_range(2)
+            let m = util.union_ranges(ctx.rhs2_range(1, 2), SynType.range(ty3))
+            pv_type(SynType.Fun {
+                arg_type: ty1
+                return_type: ty3
+                range: m
+                trivia: SynTypeFunTrivia { arrow_range: m_arrow }
+            })
+        }
+        1025u32 => {
+            let ty1 = ctx.arg_type(1)
+            let m_arrow = ctx.rhs_range(2)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_arrow) }
+            let m = ctx.rhs2_range(1, 2)
+            pv_type(SynType.Fun {
+                arg_type: ty1
+                return_type: ty
+                range: m
+                trivia: SynTypeFunTrivia { arrow_range: m_arrow }
+            })
+        }
+        1026u32 => {
+            let ty1 = ctx.arg_type(1)
+            let ty4 = ctx.arg_type(4)
+            let m_arrow1 = ctx.rhs_range(2)
+            let m_arrow2 = ctx.rhs_range(3)
+            report_parse_error_at(mut env, m_arrow2, util.fscomp.pars_expecting_type())
+            let ty = SynType.FromParseError { range: util.Range.start_range(m_arrow2) }
+            let r1 = SynType.range(ty1)
+            let r4 = SynType.range(ty4)
+            let m1 = util.union_ranges(r1, r4)
+            let m2 = util.union_ranges(m_arrow2, r4)
+            let inner = SynType.Fun {
+                arg_type: ty
+                return_type: ty4
+                range: m2
+                trivia: SynTypeFunTrivia { arrow_range: m_arrow2 }
+            }
+            pv_type(SynType.Fun {
+                arg_type: ty1
+                return_type: inner
+                range: m1
+                trivia: SynTypeFunTrivia { arrow_range: m_arrow1 }
+            })
+        }
+        1027u32 => {
+            let ty1 = ctx.arg_type(1)
+            let ty3 = ctx.arg_type(3)
+            let m_arrow = ctx.rhs_range(2)
+            let m = ctx.rhs2_range(1, 3)
+            pv_type(SynType.Fun {
+                arg_type: ty1
+                return_type: ty3
+                range: m
+                trivia: SynTypeFunTrivia { arrow_range: m_arrow }
+            })
+        }
+        1028u32 => {
+            let ty1 = ctx.arg_type(1)
+            let ty3 = ctx.arg_type(3)
+            let m_arrow = ctx.rhs_range(2)
+            let m = util.union_ranges(ctx.rhs2_range(1, 2), SynType.range(ty3))
+            pv_type(SynType.Fun {
+                arg_type: ty1
+                return_type: ty3
+                range: m
+                trivia: SynTypeFunTrivia { arrow_range: m_arrow }
+            })
+        }
+        1029u32 => {
+            let ty1 = ctx.arg_type(1)
+            let m_arrow = ctx.rhs_range(2)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_arrow) }
+            let m = ctx.rhs2_range(1, 2)
+            pv_type(SynType.Fun {
+                arg_type: ty1
+                return_type: ty
+                range: m
+                trivia: SynTypeFunTrivia { arrow_range: m_arrow }
+            })
+        }
+        1030u32 => {
+            let ty1 = ctx.arg_type(1)
+            let ty4 = ctx.arg_type(4)
+            let m_arrow1 = ctx.rhs_range(2)
+            let m_arrow2 = ctx.rhs_range(3)
+            report_parse_error_at(mut env, m_arrow2, util.fscomp.pars_expecting_type())
+            let ty = SynType.FromParseError { range: util.Range.start_range(m_arrow2) }
+            let r1 = SynType.range(ty1)
+            let r4 = SynType.range(ty4)
+            let m1 = util.union_ranges(r1, r4)
+            let m2 = util.union_ranges(m_arrow2, r4)
+            let inner = SynType.Fun {
+                arg_type: ty
+                return_type: ty4
+                range: m2
+                trivia: SynTypeFunTrivia { arrow_range: m_arrow2 }
+            }
+            pv_type(SynType.Fun {
+                arg_type: ty1
+                return_type: inner
+                range: m1
+                trivia: SynTypeFunTrivia { arrow_range: m_arrow1 }
+            })
+        }
+        1031u32 => ctx.arg(1),
+        1032u32 => {
+            let cont = as_cont(ctx.arg(2))
+            check_end_of_file_error(mut env, move cont)
+            ctx.arg(1)
+        }
+        1033u32 => {
+            let ty1 = ctx.arg_type(1)
+            let m_star = ctx.rhs_range(2)
+            let tail = g15_as_segments(ctx.arg(3))
+            let path = g15_seg2(
+                SynTupleTypeSegment.Type { type_name: ty1 },
+                SynTupleTypeSegment.Star { range: m_star },
+                move tail,
+            )
+            pv_type(mk_syn_type_tuple(move path))
+        }
+        1034u32 => {
+            let ty1 = ctx.arg_type(1)
+            let m_star = ctx.rhs_range(2)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_star) }
+            let path = Vec.with_capacity<SynTupleTypeSegment>(3u64)
+            path.push(SynTupleTypeSegment.Type { type_name: ty1 })
+            path.push(SynTupleTypeSegment.Star { range: m_star })
+            path.push(SynTupleTypeSegment.Type { type_name: ty })
+            pv_type(mk_syn_type_tuple(move path))
+        }
+        1035u32 => {
+            let m_star = ctx.rhs_range(1)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_star) }
+            report_parse_error_at(mut env, m_star, util.fscomp.pars_expecting_type())
+            let tail = g15_as_segments(ctx.arg(2))
+            let path = g15_seg2(
+                SynTupleTypeSegment.Type { type_name: ty },
+                SynTupleTypeSegment.Star { range: m_star },
+                move tail,
+            )
+            pv_type(mk_syn_type_tuple(move path))
+        }
+        1036u32 => {
+            let op = ctx.arg_str(1)
+            let m_slash = ctx.rhs_range(1)
+            if op != "/" {
+                report_parse_error_at(mut env, m_slash, util.fscomp.pars_unexpected_infix_operator())
+            }
+            let tail = g15_as_segments(ctx.arg(2))
+            let path = Vec.with_capacity<SynTupleTypeSegment>(tail.len() + 1u64)
+            path.push(SynTupleTypeSegment.Slash { range: m_slash })
+            for s in move tail { path.push(s) }
+            pv_type(mk_syn_type_tuple(move path))
+        }
+        1037u32 => {
+            let op = ctx.arg_str(1)
+            let m_slash = ctx.rhs_range(1)
+            if op != "/" {
+                report_parse_error_at(mut env, m_slash, util.fscomp.pars_unexpected_infix_operator())
+            }
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_slash) }
+            let path = Vec.with_capacity<SynTupleTypeSegment>(2u64)
+            path.push(SynTupleTypeSegment.Slash { range: m_slash })
+            path.push(SynTupleTypeSegment.Type { type_name: ty })
+            pv_type(mk_syn_type_tuple(move path))
+        }
+        1038u32 => {
+            let ty1 = ctx.arg_type(1)
+            let op = ctx.arg_str(2)
+            if op != "/" {
+                report_parse_error_at(mut env, ctx.rhs_range(1), util.fscomp.pars_unexpected_infix_operator())
+            }
+            let m_slash = ctx.rhs_range(2)
+            let tail = g15_as_segments(ctx.arg(3))
+            let path = g15_seg2(
+                SynTupleTypeSegment.Type { type_name: ty1 },
+                SynTupleTypeSegment.Slash { range: m_slash },
+                move tail,
+            )
+            pv_type(mk_syn_type_tuple(move path))
+        }
+        1039u32 => {
+            let ty1 = ctx.arg_type(1)
+            let op = ctx.arg_str(2)
+            if op != "/" {
+                report_parse_error_at(mut env, ctx.rhs_range(1), util.fscomp.pars_unexpected_infix_operator())
+            }
+            let m_slash = ctx.rhs_range(2)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_slash) }
+            let path = Vec.with_capacity<SynTupleTypeSegment>(3u64)
+            path.push(SynTupleTypeSegment.Type { type_name: ty1 })
+            path.push(SynTupleTypeSegment.Slash { range: m_slash })
+            path.push(SynTupleTypeSegment.Type { type_name: ty })
+            pv_type(mk_syn_type_tuple(move path))
+        }
+        1040u32 => ctx.arg(1),
+        1041u32 => {
+            let ty1 = ctx.arg_type(1)
+            let m_star = ctx.rhs_range(2)
+            let tail = g15_as_segments(ctx.arg(3))
+            let path = g15_seg2(
+                SynTupleTypeSegment.Type { type_name: ty1 },
+                SynTupleTypeSegment.Star { range: m_star },
+                move tail,
+            )
+            g15_pv_segments(move path)
+        }
+        1042u32 => {
+            let ty1 = ctx.arg_type(1)
+            let m_star = ctx.rhs_range(2)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_star) }
+            let path = Vec.with_capacity<SynTupleTypeSegment>(3u64)
+            path.push(SynTupleTypeSegment.Type { type_name: ty1 })
+            path.push(SynTupleTypeSegment.Star { range: m_star })
+            path.push(SynTupleTypeSegment.Type { type_name: ty })
+            g15_pv_segments(move path)
+        }
+        1043u32 => {
+            let m_star = ctx.rhs_range(1)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_star) }
+            report_parse_error_at(mut env, m_star, util.fscomp.pars_expecting_type())
+            let tail = g15_as_segments(ctx.arg(2))
+            let path = g15_seg2(
+                SynTupleTypeSegment.Type { type_name: ty },
+                SynTupleTypeSegment.Star { range: m_star },
+                move tail,
+            )
+            g15_pv_segments(move path)
+        }
+        1044u32 => {
+            let ty1 = ctx.arg_type(1)
+            let op = ctx.arg_str(2)
+            if op != "/" {
+                report_parse_error_at(mut env, ctx.rhs_range(1), util.fscomp.pars_unexpected_infix_operator())
+            }
+            let m_slash = ctx.rhs_range(2)
+            let tail = g15_as_segments(ctx.arg(3))
+            let path = g15_seg2(
+                SynTupleTypeSegment.Type { type_name: ty1 },
+                SynTupleTypeSegment.Slash { range: m_slash },
+                move tail,
+            )
+            g15_pv_segments(move path)
+        }
+        1045u32 => {
+            let ty1 = ctx.arg_type(1)
+            let op = ctx.arg_str(2)
+            if op != "/" {
+                report_parse_error_at(mut env, ctx.rhs_range(1), util.fscomp.pars_unexpected_infix_operator())
+            }
+            let m_slash = ctx.rhs_range(2)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_slash) }
+            let path = Vec.with_capacity<SynTupleTypeSegment>(3u64)
+            path.push(SynTupleTypeSegment.Type { type_name: ty1 })
+            path.push(SynTupleTypeSegment.Slash { range: m_slash })
+            path.push(SynTupleTypeSegment.Type { type_name: ty })
+            g15_pv_segments(move path)
+        }
+        1046u32 => {
+            let op = ctx.arg_str(1)
+            let m_slash = ctx.rhs_range(1)
+            if op != "/" {
+                report_parse_error_at(mut env, m_slash, util.fscomp.pars_unexpected_infix_operator())
+            }
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_slash) }
+            report_parse_error_at(mut env, m_slash, util.fscomp.pars_expecting_type())
+            let tail = g15_as_segments(ctx.arg(2))
+            let path = g15_seg2(
+                SynTupleTypeSegment.Type { type_name: ty },
+                SynTupleTypeSegment.Slash { range: m_slash },
+                move tail,
+            )
+            g15_pv_segments(move path)
+        }
+        1047u32 => {
+            let ty1 = ctx.arg_type(1)
+            let path = Vec.with_capacity<SynTupleTypeSegment>(1u64)
+            path.push(SynTupleTypeSegment.Type { type_name: ty1 })
+            g15_pv_segments(move path)
+        }
+        1048u32 => {
+            let typar = ctx.arg_typar(1)
+            let parts = ctx.arg_tuple(3)
+            let constraints = as_type_list(pv_take_tuple(mut parts, 0u64))
+            let amps = as_range_list(pv_take_tuple(mut parts, 1u64))
+            std.Vec.reverse(mut constraints)
+            std.Vec.reverse(mut amps)
+            let amp_ranges = Vec.with_capacity<util.Range>(amps.len() + 1u64)
+            amp_ranges.push(ctx.rhs_range(2))
+            for r in move amps { amp_ranges.push(r) }
+            pv_type(SynType.Intersection {
+                typar: .Some(typar)
+                types: constraints
+                range: ctx.lhs_range()
+                trivia: SynTyparDeclTrivia { ampersand_ranges: amp_ranges }
+            })
+        }
+        1049u32 => {
+            let hash = ctx.arg_type(1)
+            let parts = ctx.arg_tuple(3)
+            let constraints = as_type_list(pv_take_tuple(mut parts, 0u64))
+            let amps = as_range_list(pv_take_tuple(mut parts, 1u64))
+            std.Vec.reverse(mut constraints)
+            std.Vec.reverse(mut amps)
+            let types = Vec.with_capacity<SynType>(constraints.len() + 1u64)
+            types.push(hash)
+            for t in move constraints { types.push(t) }
+            let amp_ranges = Vec.with_capacity<util.Range>(amps.len() + 1u64)
+            amp_ranges.push(ctx.rhs_range(2))
+            for r in move amps { amp_ranges.push(r) }
+            pv_type(SynType.Intersection {
+                typar: .None
+                types: types
+                range: ctx.lhs_range()
+                trivia: SynTyparDeclTrivia { ampersand_ranges: amp_ranges }
+            })
+        }
+        1050u32 => {
+            let lid = ctx.arg_long_ident(1)
+            pv_type(SynType.LongIdent { long_dot_id: lid })
+        }
+        1051u32 => {
+            let tp = ctx.arg_typar(1)
+            pv_type(SynType.Var { typar: tp, range: ctx.lhs_range() })
+        }
+        1052u32 => {
+            let base = ctx.arg_type(1)
+            let op = ctx.arg_str(2)
+            let exp = as_syn_rational_const(ctx.arg(3))
+            let m_op = ctx.rhs_range(2)
+            let m_exp = ctx.rhs_range(3)
+            if op != "^" && op != "^-" {
+                report_parse_error_at(mut env, m_op, util.fscomp.pars_unexpected_infix_operator())
+            }
+            let exponent = if op == "^-" {
+                let after_minus = util.Range.end_range(m_op)
+                let before_minus = util.shift_start(0, -1, after_minus)
+                let m = util.union_ranges(before_minus, m_exp)
+                SynRationalConst.Negate { rational_const: exp, range: m }
+            } else {
+                exp
+            }
+            pv_type(SynType.MeasurePower {
+                base_measure: base
+                exponent: exponent
+                range: ctx.lhs_range()
+            })
+        }
+        1053u32 => ctx.arg(1),
+        1054u32 => {
+            let inner = ctx.arg_type(1)
+            pv_type(SynType.WithNull {
+                inner_type: inner
+                ambivalent: false
+                range: ctx.lhs_range()
+                trivia: SynTypeWithNullTrivia { bar_range: ctx.rhs_range(2) }
+            })
+        }
+        1055u32 => ctx.arg(1),
+        1056u32 => ctx.arg(1),
+        1057u32 => {
+            let ty = ctx.arg_type(2)
+            pv_type(SynType.Paren { inner_type: ty, range: ctx.lhs_range() })
+        }
+        1058u32 => {
+            let ty = ctx.arg_type(1)
+            let rank = ctx.arg_i32(2)
+            pv_type(SynType.Array { rank: rank, element_type: ty, range: ctx.lhs_range() })
+        }
+        1059u32 => {
+            let ty = ctx.arg_type(1)
+            let rank = ctx.arg_i32(3)
+            pv_type(SynType.Array { rank: rank, element_type: ty, range: ctx.lhs_range() })
+        }
+        1060u32 => {
+            let ty1 = ctx.arg_type(1)
+            let ty2 = ctx.arg_type(2)
+            let r2 = SynType.range(ty2)
+            let m = util.union_ranges(ctx.rhs_range(1), r2)
+            let args = Vec.with_capacity<SynType>(1u64)
+            args.push(ty1)
+            pv_type(SynType.App {
+                type_name: ty2
+                less_range: .None
+                type_args: args
+                comma_ranges: Vec.new<util.Range>()
+                greater_range: .None
+                is_postfix: true
+                range: m
+            })
+        }
+        1061u32 => ctx.arg(1),
+        1062u32 => ctx.arg(1),
+        1063u32 => {
+            let tp = ctx.arg_typar(1)
+            let typ = ctx.arg_type(3)
+            let m = ctx.lhs_range()
+            let var_ty = SynType.Var { typar: tp.clone(), range: ctx.rhs_range(1) }
+            let constraints = Vec.with_capacity<SynTypeConstraint>(1u64)
+            constraints.push(SynTypeConstraint.WhereTyparSubtypeOfType {
+                typar: tp
+                type_name: typ
+                range: m
+            })
+            pv_type(SynType.WithGlobalConstraints {
+                type_name: var_ty
+                constraints: constraints
+                range: m
+            })
+        }
+        1064u32 => {
+            let ty = ctx.arg_type(3)
+            pv_type(SynType.HashConstraint { inner_type: ty, range: ctx.lhs_range() })
+        }
+        1065u32 => pv_i32(1),
+        1066u32 => pv_i32(2),
+        1067u32 => pv_i32(3),
+        1068u32 => pv_i32(4),
+        1069u32 => pv_i32(5),
+        1070u32 => pv_i32(6),
+        1071u32 => pv_i32(7),
+        1072u32 => pv_i32(8),
+        1073u32 => pv_i32(9),
+        1074u32 => pv_i32(10),
+        1075u32 => pv_i32(11),
+        1076u32 => pv_i32(12),
+        1077u32 => pv_i32(13),
+        1078u32 => pv_i32(14),
+        1079u32 => pv_i32(15),
+        1080u32 => pv_i32(16),
+        1081u32 => pv_i32(17),
+        1082u32 => pv_i32(18),
+        1083u32 => pv_i32(19),
+        1084u32 => pv_i32(20),
+        1085u32 => pv_i32(21),
+        1086u32 => pv_i32(22),
+        1087u32 => pv_i32(23),
+        1088u32 => pv_i32(24),
+        1089u32 => pv_i32(25),
+        1090u32 => pv_i32(26),
+        1091u32 => pv_i32(27),
+        1092u32 => pv_i32(28),
+        1093u32 => pv_i32(29),
+        1094u32 => pv_i32(30),
+        1095u32 => pv_i32(31),
+        1096u32 => pv_i32(32),
+        1097u32 => {
+            let parts = ctx.arg_tuple(1)
+            let type_args = as_type_list(pv_take_tuple(mut parts, 0u64))
+            let commas = as_range_list(pv_take_tuple(mut parts, 1u64))
+            let ty = ctx.arg_type(3)
+            let m_comma = ctx.rhs_range(2)
+            let new_args = Vec.with_capacity<SynType>(type_args.len() + 1u64)
+            new_args.push(ty)
+            for t in move type_args { new_args.push(t) }
+            let new_commas = Vec.with_capacity<util.Range>(commas.len() + 1u64)
+            new_commas.push(m_comma)
+            for r in move commas { new_commas.push(r) }
+            pv_tuple2(pv_type_list(move new_args), pv_range_list(move new_commas))
+        }
+        1098u32 => {
+            report_parse_error_at(mut env, ctx.rhs_range(2), util.fscomp.pars_missing_type_args())
+            let parts = ctx.arg_tuple(1)
+            let type_args = as_type_list(pv_take_tuple(mut parts, 0u64))
+            let commas = as_range_list(pv_take_tuple(mut parts, 1u64))
+            let ty = ctx.arg_type(3)
+            let m_comma = ctx.rhs_range(2)
+            let new_args = Vec.with_capacity<SynType>(type_args.len() + 1u64)
+            new_args.push(ty)
+            for t in move type_args { new_args.push(t) }
+            let new_commas = Vec.with_capacity<util.Range>(commas.len() + 1u64)
+            new_commas.push(m_comma)
+            for r in move commas { new_commas.push(r) }
+            pv_tuple2(pv_type_list(move new_args), pv_range_list(move new_commas))
+        }
+        1099u32 => {
+            pv_tuple2(
+                pv_type_list(Vec.new<SynType>()),
+                pv_range_list(Vec.new<util.Range>()),
+            )
+        }
+        1100u32 => ctx.arg(1),
+        1101u32 => {
+            let base = ctx.arg_type(1)
+            let op = ctx.arg_str(2)
+            let exp = as_syn_rational_const(ctx.arg(3))
+            let m_op = ctx.rhs_range(2)
+            let m_exp = ctx.rhs_range(3)
+            if op != "^" && op != "^-" {
+                report_parse_error_at(mut env, m_op, util.fscomp.pars_unexpected_infix_operator())
+            }
+            let exponent = if op == "^-" {
+                let after_minus = util.Range.end_range(m_op)
+                let before_minus = util.shift_start(0, -1, after_minus)
+                let m = util.union_ranges(before_minus, m_exp)
+                SynRationalConst.Negate { rational_const: exp, range: m }
+            } else {
+                exp
+            }
+            pv_type(SynType.MeasurePower {
+                base_measure: base
+                exponent: exponent
+                range: ctx.lhs_range()
+            })
+        }
+        1102u32 => ctx.arg(1),
+        1103u32 => {
+            let parts = ctx.arg_tuple(1)
+            let flds = as_field_or_spread_list(pv_take_tuple(mut parts, 0u64))
+            let is_struct = as_bool(pv_take_tuple(mut parts, 1u64))
+            let m = ctx.rhs_range(1)
+            let flds2 = Vec.with_capacity<(Ident, SynType)>(flds.len())
+            for fld in flds {
+                match fld {
+                    SynFieldOrSpread.Field { field } => {
+                        match field {
+                            SynField.SynField { attributes, is_static, id_opt, field_type, is_mutable, accessibility, .. } => {
+                                if attributes.len() == 0u64 && !is_static && id_opt.is_some() && !is_mutable && accessibility.is_none() {
+                                    let id = match id_opt.clone() {
+                                        .Some(v) => v,
+                                        .None => { assert false; ident("", m) },
+                                    }
+                                    flds2.push((id, field_type.clone()))
+                                } else {
+                                    report_parse_error_at(mut env, m, util.fscomp.pars_invalid_anon_recd_type())
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        report_parse_error_at(mut env, m, util.fscomp.pars_invalid_anon_recd_type())
+                    }
+                }
+            }
+            pv_type(SynType.AnonRecd {
+                is_struct: is_struct
+                fields: flds2
+                range: m
+            })
+        }
+        1104u32 => ctx.arg(1),
+        1105u32 => ctx.arg(1),
+        1106u32 => pv_type(SynType.Anon { range: ctx.lhs_range() }),
+        1107u32 => {
+            let ty = ctx.arg_type(2)
+            pv_type(SynType.Paren { inner_type: ty, range: ctx.lhs_range() })
+        }
+        1108u32 => {
+            report_parse_error_at(mut env, ctx.rhs_range(1), util.fscomp.pars_unmatched_paren())
+            let ty = ctx.arg_type(2)
+            pv_type(SynType.Paren { inner_type: ty, range: ctx.lhs_range() })
+        }
+        1109u32 => {
+            let ty = ctx.arg_type(3)
+            let m_star = ctx.rhs_range(4)
+            let tail = g15_as_segments(ctx.arg(5))
+            let path = g15_seg2(
+                SynTupleTypeSegment.Type { type_name: ty },
+                SynTupleTypeSegment.Star { range: m_star },
+                move tail,
+            )
+            let m = ctx.rhs2_range(1, 6)
+            pv_type(SynType.Tuple { is_struct: true, path: path, range: m })
+        }
+        1110u32 => {
+            report_parse_error_at(mut env, ctx.rhs_range(2), util.fscomp.pars_unmatched_paren())
+            let ty = ctx.arg_type(3)
+            let m_star = ctx.rhs_range(4)
+            let tail = g15_as_segments(ctx.arg(5))
+            let path = g15_seg2(
+                SynTupleTypeSegment.Type { type_name: ty },
+                SynTupleTypeSegment.Star { range: m_star },
+                move tail,
+            )
+            let m = ctx.rhs2_range(1, 5)
+            pv_type(SynType.Tuple { is_struct: true, path: path, range: m })
+        }
+        1111u32 => {
+            report_parse_error_at(mut env, ctx.rhs_range(2), util.fscomp.pars_unmatched_paren())
+            pv_type(SynType.Anon { range: ctx.lhs_range() })
+        }
+        1112u32 => {
+            report_parse_error_at(mut env, ctx.rhs_range(2), util.fscomp.pars_unmatched_paren())
+            pv_type(SynType.Anon { range: ctx.lhs_range() })
+        }
+        1113u32 => {
+            report_parse_error_at(mut env, ctx.rhs_range(2), util.fscomp.pars_unmatched_paren())
+            pv_type(SynType.Anon { range: ctx.lhs_range() })
+        }
+        1114u32 => {
+            let c = as_syn_const(ctx.arg(1))
+            pv_type(SynType.StaticConstant { constant: c, range: ctx.rhs_range(1) })
+        }
+        1115u32 => pv_type(SynType.StaticConstantNull { range: ctx.rhs_range(1) }),
+        1116u32 => {
+            let parts = ctx.arg_tuple(2)
+            let e = as_expr(pv_take_tuple(mut parts, 0u64))
+            let _hpa = as_bool(pv_take_tuple(mut parts, 1u64))
+            pv_type(SynType.StaticConstantExpr { expr: e, range: ctx.lhs_range() })
+        }
+        1117u32 => pv_type(SynType.StaticConstant {
+            constant: SynConst.Bool(false)
+            range: ctx.lhs_range()
+        }),
+        1118u32 => pv_type(SynType.StaticConstant {
+            constant: SynConst.Bool(true)
+            range: ctx.lhs_range()
+        }),
+        1119u32 => pv_type(SynType.Anon { range: ctx.lhs_range() }),
+        1120u32 => {
+            let ty = ctx.arg_type(1)
+            let (m_less, m_greater, args, commas, m_whole) = g15_decode_type_args(ctx.arg(2))
+            let m = util.union_ranges(SynType.range(ty), m_whole)
+            pv_type(SynType.App {
+                type_name: ty
+                less_range: .Some(m_less)
+                type_args: args
+                comma_ranges: commas
+                greater_range: m_greater
+                is_postfix: false
+                range: m
+            })
+        }
+        1121u32 => {
+            let ty = ctx.arg_type(1)
+            let path = ctx.arg_long_ident(3)
+            let m = util.union_ranges(ctx.rhs_range(1), SynLongIdent.range(path))
+            pv_type(SynType.LongIdentApp {
+                type_name: ty
+                long_dot_id: path
+                less_range: .None
+                type_args: Vec.new<SynType>()
+                comma_ranges: Vec.new<util.Range>()
+                greater_range: .None
+                range: m
+            })
+        }
+        1122u32 => {
+            let ty = ctx.arg_type(1)
+            let path = ctx.arg_long_ident(3)
+            let (m_less, m_greater, args, commas, m_whole) = g15_decode_type_args(ctx.arg(4))
+            let m = util.union_ranges(SynType.range(ty), m_whole)
+            pv_type(SynType.LongIdentApp {
+                type_name: ty
+                long_dot_id: path
+                less_range: .Some(m_less)
+                type_args: args
+                comma_ranges: commas
+                greater_range: m_greater
+                range: m
+            })
+        }
+        1123u32 => {
+            let ok = ctx.arg_bool(3)
+            if !ok {
+                report_parse_error_at(mut env, ctx.rhs_range(2), util.fscomp.pars_expected_name_after_token())
+            }
+            ctx.arg(1)
+        }
+        1124u32 => {
+            let parts = ctx.arg_tuple(1)
+            let m_less = as_range(pv_take_tuple(mut parts, 0u64))
+            let m_greater = as_opt_range(pv_take_tuple(mut parts, 1u64))
+            let parsed_ok = as_bool(pv_take_tuple(mut parts, 2u64))
+            let args = as_type_list(pv_take_tuple(mut parts, 3u64))
+            let commas = as_range_list(pv_take_tuple(mut parts, 4u64))
+            let m_all = as_range(pv_take_tuple(mut parts, 5u64))
+            if parsed_ok {
+                warning_r(mut env, ctx.rhs_range(1), util.fscomp.pars_non_adjacent_tyargs())
+            }
+            pv_tuple5(
+                pv_range(m_less),
+                pv_opt_range(m_greater),
+                pv_type_list(args),
+                pv_range_list(commas),
+                pv_range(m_all),
+            )
+        }
+        _ => { assert false }
+    }
+}

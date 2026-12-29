@@ -1,0 +1,626 @@
+/// F# compiler command-line option parsing (foundation slice of Driver/CompilerOptions.fs).
+///
+/// Covers the option grammar (long/short forms, switches, string/int/float/list
+/// arguments, option usage strings), validation and error reporting for the core fsc
+/// options, and stores the common options needed by the driver/pipeline.
+namespace util
+
+@derive(Copy, Eq, Show)
+pub enum CompilerTarget {
+    ConsoleExe
+    WinExe
+    Dll
+    Module
+}
+
+@derive(Copy, Eq, Show)
+pub enum DebugKind {
+    Off
+    On
+    Full
+    PdbOnly
+    Portable
+    Embedded
+}
+
+@derive(Copy, Eq, Show)
+pub enum OptionSwitch {
+    On
+    Off
+}
+
+pub struct ParsedOptions {
+    pub out_file: Option<str>
+    pub refout: Option<str>
+    pub target: CompilerTarget
+    pub optimize: bool
+    pub tailcalls: bool
+    pub deterministic: bool
+    pub debug_kind: DebugKind
+    pub defines: Vec<str>
+    pub references: Vec<str>
+    pub libs: Vec<str>
+    pub warn_level: i32
+    pub warn_as_error: bool
+    pub no_warns: Vec<str>
+    pub warn_ons: Vec<str>
+    pub lang_version: str
+    pub platform: Option<str>
+    pub target_profile: Option<str>
+    pub noframework: bool
+    pub simple_resolution: bool
+    pub flat_errors: bool
+    pub full_paths: bool
+    pub high_entropy_va: bool
+    pub no_copy_fsharpcore: bool
+    pub checked_overflow: bool
+    pub ref_only: bool
+    pub doc: Option<str>
+    pub sig_file: Option<str>
+    pub print_signature: bool
+    pub all_sigs: bool
+    pub max_errors: Option<i32>
+    pub codepage: Option<i32>
+    pub preferred_ui_lang: Option<str>
+    pub utf8output: bool
+    pub nologo: bool
+    pub help: bool
+    pub version: bool
+    pub lang_versions: bool
+    pub test_flags: Vec<str>
+    pub other_flags: Vec<str>
+}
+
+pub fn ParsedOptions.default() -> ParsedOptions {
+    ParsedOptions {
+        out_file: .None
+        refout: .None
+        target: .ConsoleExe
+        optimize: true
+        tailcalls: true
+        deterministic: false
+        debug_kind: .Off
+        defines: Vec.new<str>()
+        references: Vec.new<str>()
+        libs: Vec.new<str>()
+        warn_level: 3
+        warn_as_error: false
+        no_warns: Vec.new<str>()
+        warn_ons: Vec.new<str>()
+        lang_version: "default"
+        platform: .None
+        target_profile: .None
+        noframework: false
+        simple_resolution: false
+        flat_errors: false
+        full_paths: false
+        high_entropy_va: false
+        no_copy_fsharpcore: false
+        checked_overflow: false
+        ref_only: false
+        doc: .None
+        sig_file: .None
+        print_signature: false
+        all_sigs: false
+        max_errors: .Some(100)
+        codepage: .None
+        preferred_ui_lang: .None
+        utf8output: false
+        nologo: false
+        help: false
+        version: false
+        lang_versions: false
+        test_flags: Vec.new<str>()
+        other_flags: Vec.new<str>()
+    }
+}
+
+@derive(Eq, Show)
+pub struct OptionError {
+    pub number: u32
+    pub message: str
+}
+
+pub struct ParseResult {
+    pub options: ParsedOptions
+    pub errors: Vec<OptionError>
+    pub sources: Vec<str>
+    pub fatal: bool
+    pub exited: bool
+}
+
+struct ParseState {
+    options: ParsedOptions
+    errors: Vec<OptionError>
+    sources: Vec<str>
+    fatal: bool
+    exited: bool
+}
+
+fn ParseState.new() -> ParseState {
+    ParseState {
+        options: ParsedOptions.default()
+        errors: Vec.new<OptionError>()
+        sources: Vec.new<str>()
+        fatal: false
+        exited: false
+    }
+}
+
+fn parse_i32_opt(s: str) -> Option<i32> {
+    try {
+        .Some(std.num.parse_i32(s.trim())?)
+    } catch {
+        std.Malformed { .. } => .None
+        std.Overflow { .. } => .None
+    }
+}
+
+fn parse_f64_opt(s: str) -> Option<f64> {
+    try {
+        .Some(std.num.parse_f64(s.trim())?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+}
+
+fn is_slash_opt(s: str) -> bool {
+    if s.len() == 0 || s.byte(0) != '/' { return false }
+    if s.len() == 1 { return true }
+    !s[1..].contains("/")
+}
+
+/// Split `raw` at its first `:` returning `(before, after)` (after is empty if absent).
+fn split_first_colon(s: str) -> (str, str) {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        if s.byte(i) == ':' {
+            let before: str = s[0..i].clone()
+            let after: str = s[i + 1 .. n].clone()
+            return (before, after)
+        }
+        i += 1
+    }
+    (s.clone(), "")
+}
+
+struct ParsedFlag {
+    /// Option text with the leading switch characters removed (still includes `:arg`).
+    stripped: str
+    token: str
+    arg: str
+}
+
+fn parse_option(raw: str) -> ParsedFlag {
+    let (_, arg_text) = split_first_colon(raw)
+    let len = raw.len()
+    let opt: str = if len == 0 {
+        ""
+    } else if raw.byte(0) != '-' && raw.byte(0) != '/' {
+        ""
+    } else if raw != "--" {
+        let s = ""
+        if len == 2 || is_slash_opt(raw) {
+            s.push(raw[1..].clone())
+        } else if len >= 3 && raw.byte(2) == ':' {
+            s.push(raw[1..].clone())
+        } else if raw.starts_with("--") {
+            if len >= 4 && raw.byte(3) == ':' {
+                // reference treats `--x:...` (single-letter long name) as invalid
+            } else if len > 3 {
+                s.push(raw[2..].clone())
+            }
+        }
+        s
+    } else {
+        "--"
+    }
+    let (token, _) = split_first_colon(opt)
+    ParsedFlag { stripped: opt, token, arg: arg_text }
+}
+
+fn switch_opt_eq(token: str, name: str) -> bool {
+    if token == name { return true }
+    if token.len() == name.len() + 1 {
+        let last = token.byte(token.len() - 1)
+        if last == '+' || last == '-' {
+            return token[0 .. token.len() - 1] == name
+        }
+    }
+    false
+}
+
+fn get_switch(token: str) -> OptionSwitch {
+    if token != "--" && token.len() > 1 && token.ends_with("-") {
+        .Off
+    } else {
+        .On
+    }
+}
+
+fn option_usage(d: OptionDef) -> str {
+    let out = "--"
+    out.push(d.name)
+    match d.kind {
+        .Switch => out.push("[+|-]")
+        .StringList => {
+            out.push(":")
+            out.push(d.tag)
+        }
+        .IntList => {
+            out.push(":")
+            out.push(d.tag)
+        }
+        .StringListSwitch => {
+            out.push("[+|-]:")
+            out.push(d.tag)
+        }
+        .IntListSwitch => {
+            out.push("[+|-]:")
+            out.push(d.tag)
+        }
+        .String => {
+            out.push(":")
+            out.push(d.tag)
+        }
+        .Int => {
+            out.push(":")
+            out.push(d.tag)
+        }
+        .Float => {
+            out.push(":")
+            out.push(d.tag)
+        }
+        .Rest => out.push(" ...")
+        .General => {
+            if !d.tag.is_empty() {
+                out.push(":")
+                out.push(d.tag)
+            }
+        }
+        .Unit => ()
+        .Set => ()
+        .Clear => ()
+        .ConsoleOnly => ()
+    }
+    out
+}
+
+fn find_def(defs: Vec<OptionDef>, stripped: str, token: str, arg: str) -> Option<u64> {
+    for i in 0..defs.len() {
+        let d = defs[i]
+        let matched = match d.kind {
+            .Unit => token == d.name && arg.is_empty()
+            .Set => token == d.name && arg.is_empty()
+            .Clear => token == d.name && arg.is_empty()
+            .Switch => switch_opt_eq(token, d.name) && arg.is_empty()
+            .String => token == d.name
+            .Int => token == d.name
+            .Float => token == d.name
+            .IntList => token == d.name
+            .StringList => token == d.name
+            .IntListSwitch => switch_opt_eq(token, d.name)
+            .StringListSwitch => switch_opt_eq(token, d.name)
+            .Rest => token == d.name
+            .ConsoleOnly => stripped == d.name
+            .General => false
+        }
+        if matched { return .Some(i) }
+    }
+    .None
+}
+
+fn add_msg(mut st: ParseState, msg: (u32, str)) {
+    let (number, message) = msg
+    st.errors.push(OptionError { number, message: message.clone() })
+}
+
+fn add_fatal(mut st: ParseState, msg: (u32, str)) {
+    add_msg(mut st, msg)
+    st.fatal = true
+}
+
+fn split_list(s: str) -> Vec<str> {
+    let replaced = s.replace(";", ",")
+    let out = Vec.new<str>()
+    for part in replaced.split(",") {
+        out.push(part.clone())
+    }
+    out
+}
+
+fn valid_debug_type(s: str) -> bool {
+    s == "full" || s == "pdbonly" || s == "portable" || s == "embedded"
+}
+
+fn valid_platform(s: str) -> bool {
+    s == "x86" || s == "x64" || s == "arm" || s == "arm64" || s == "Itanium" || s == "anycpu32bitpreferred" || s == "anycpu"
+}
+
+fn normalize_lang_version(s: str) -> str {
+    std.text.ascii_lower_str(s.trim())
+}
+
+fn lang_version_supported(s: str) -> bool {
+    let v = normalize_lang_version(s)
+    v == "preview" || v == "default" || v == "latest" || v == "latestmajor" || v == "8.0" || v == "8" || v == "9.0" || v == "9" || v == "10.0" || v == "10" || v == "11.0" || v == "11" || v == "11.2"
+}
+
+fn lang_version_known_old(s: str) -> bool {
+    let v = normalize_lang_version(s)
+    v == "4.6" || v == "4.7" || v == "5.0" || v == "5" || v == "6.0" || v == "6" || v == "7.0" || v == "7"
+}
+
+fn valid_subsystem_version(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() != 2 { return false }
+    let major = parse_i32_opt(parts[0])
+    let minor = parse_i32_opt(parts[1])
+    match major {
+        .Some(m) => match minor {
+            .Some(n) => m >= 4 && m <= 65535 && n >= 0 && n <= 65535
+            .None => false
+        }
+        .None => false
+    }
+}
+
+fn apply_option(mut st: ParseState, d: OptionDef, stripped: str, token: str, arg: str) {
+    let requires_arg = match d.kind {
+        .String => true
+        .Int => true
+        .Float => true
+        .IntList => true
+        .StringList => true
+        .IntListSwitch => true
+        .StringListSwitch => true
+        .Unit => false
+        .Switch => false
+        .Set => false
+        .Clear => false
+        .Rest => false
+        .ConsoleOnly => false
+        .General => false
+    }
+    if requires_arg && arg.is_empty() {
+        add_msg(mut st, util.fscomp.build_option_requires_parameter(option_usage(d)))
+        return
+    }
+
+    match d.action {
+        .Ignore => ()
+        .Help => {
+            st.options.help = true
+            st.exited = true
+        }
+        .LangVersions => {
+            st.options.lang_versions = true
+            st.exited = true
+        }
+        .Version => {
+            st.options.version = true
+            st.exited = true
+        }
+        .Nologo => st.options.nologo = true
+        .Out => st.options.out_file = .Some(arg.clone())
+        .Target => {
+            let lower = std.text.ascii_lower_str(arg)
+            if lower == "exe" {
+                st.options.target = .ConsoleExe
+            } else if lower == "winexe" {
+                st.options.target = .WinExe
+            } else if lower == "library" {
+                st.options.target = .Dll
+            } else if lower == "module" {
+                st.options.target = .Module
+            } else {
+                add_fatal(mut st, util.fscomp.opts_unrecognized_target(arg))
+            }
+        }
+        .TargetLibrary => st.options.target = .Dll
+        .DebugSwitch => {
+            st.options.debug_kind = if get_switch(token) is .On { .On } else { .Off }
+        }
+        .DebugType => {
+            if valid_debug_type(arg) {
+                st.options.debug_kind = if arg == "full" {
+                    .Full
+                } else if arg == "pdbonly" {
+                    .PdbOnly
+                } else if arg == "portable" {
+                    .Portable
+                } else {
+                    .Embedded
+                }
+            } else {
+                add_fatal(mut st, util.fscomp.opts_unrecognized_debug_type(arg))
+            }
+        }
+        .Optimize => st.options.optimize = get_switch(token) is .On
+        .Tailcalls => st.options.tailcalls = get_switch(token) is .On
+        .Deterministic => st.options.deterministic = get_switch(token) is .On
+        .Define => st.options.defines.push(arg.clone())
+        .Reference => st.options.references.push(arg.clone())
+        .Lib => {
+            for part in split_list(arg) {
+                st.options.libs.push(part.clone())
+            }
+        }
+        .NoFramework => st.options.noframework = true
+        .SimpleResolution => st.options.simple_resolution = true
+        .TargetProfile => {
+            if arg == "mscorlib" || arg == "netcore" || arg == "netstandard" {
+                st.options.target_profile = .Some(arg.clone())
+            } else {
+                add_fatal(mut st, util.fscomp.opts_invalid_target_profile(arg))
+            }
+        }
+        .Flaterrors => st.options.flat_errors = true
+        .FullPaths => st.options.full_paths = true
+        .HighEntropy => st.options.high_entropy_va = get_switch(token) is .On
+        .NoCopyFSharpCore => st.options.no_copy_fsharpcore = true
+        .RefOut => st.options.refout = .Some(arg.clone())
+        .RefOnly => st.options.ref_only = get_switch(token) is .On
+        .Doc => st.options.doc = .Some(arg.clone())
+        .SigModule => st.options.sig_file = .Some(arg.clone())
+        .SigPrint => st.options.print_signature = true
+        .AllSigs => st.options.all_sigs = true
+        .WarnLevel => match parse_i32_opt(arg) {
+            .Some(n) => {
+                if n >= 0 && n <= 5 {
+                    st.options.warn_level = n
+                } else {
+                    add_fatal(mut st, util.fscomp.opts_invalid_warning_level(n))
+                }
+            }
+            .None => add_msg(mut st, util.fscomp.build_arg_invalid_int(arg))
+        }
+        .WarnAsErrorSwitch => st.options.warn_as_error = get_switch(token) is .On
+        .WarnAsErrorList => () // warning-number validation is reported as warnings in the reference
+        .NoWarn => {
+            for part in split_list(arg) {
+                st.options.no_warns.push(part.clone())
+            }
+        }
+        .WarnOn => {
+            for part in split_list(arg) {
+                st.options.warn_ons.push(part.clone())
+            }
+        }
+        .LangVersion => {
+            if lang_version_supported(arg) {
+                st.options.lang_version = normalize_lang_version(arg)
+            } else if lang_version_known_old(arg) {
+                add_fatal(mut st, util.fscomp.opts_lang_version_out_of_support(arg, "10.0"))
+            } else {
+                add_fatal(mut st, util.fscomp.opts_unrecognized_language_version(arg))
+            }
+        }
+        .Checked => st.options.checked_overflow = get_switch(token) is .On
+        .Platform => {
+            if valid_platform(arg) {
+                st.options.platform = .Some(arg.clone())
+            } else {
+                add_fatal(mut st, util.fscomp.opts_unknown_platform(arg))
+            }
+        }
+        .CodePage => match parse_i32_opt(arg) {
+            .Some(n) => st.options.codepage = .Some(n)
+            .None => add_msg(mut st, util.fscomp.build_arg_invalid_int(arg))
+        }
+        .PrefUiLang => st.options.preferred_ui_lang = .Some(arg.clone())
+        .Utf8Output => st.options.utf8output = true
+        .SubSystemVersion => {
+            if valid_subsystem_version(arg) {
+                ()
+            } else {
+                add_fatal(mut st, util.fscomp.opts_invalid_sub_system_version(arg))
+            }
+        }
+        .ChecksumAlgorithm => {
+            let upper = std.text.ascii_upper_str(arg)
+            if upper != "SHA1" && upper != "SHA256" {
+                add_fatal(mut st, util.fscomp.opts_unknown_checksum_algorithm(arg))
+            }
+        }
+        .MaxErrors => match parse_i32_opt(arg) {
+            .Some(n) => st.options.max_errors = .Some(n)
+            .None => {
+                add_msg(mut st, util.fscomp.build_arg_invalid_int(arg))
+                st.options.max_errors = .Some(0)
+            }
+        }
+        .TestOption => st.options.test_flags.push(arg.clone())
+    }
+}
+
+fn normalize_args(argv: Vec<str>) -> Vec<str> {
+    let out = Vec.with_capacity<str>(argv.len())
+    let i: u64 = 0
+    while i < argv.len() {
+        let a = argv[i]
+        let is_abbrev = a == "-d" || a == "/d" || a == "-r" || a == "/r" || a == "-I" || a == "/I" || a == "-o" || a == "/o"
+        if is_abbrev && i + 1 < argv.len() {
+            let s = a.clone()
+            s.push(":")
+            s.push(argv[i + 1])
+            out.push(s)
+            i += 2
+        } else {
+            out.push(a.clone())
+            i += 1
+        }
+    }
+    out
+}
+
+/// Parse fsc-compatible command-line arguments (excluding the executable name).
+/// Appends FS0207 ("No inputs specified") when no source files were given, matching fsc.
+pub fn parse_options(argv: Vec<str>) -> ParseResult {
+    let st = ParseState.new()
+    let args = normalize_args(argv)
+    let defs = option_defs()
+    let i: u64 = 0
+    while i < args.len() && !st.fatal && !st.exited {
+        let raw = args[i]
+        if raw.starts_with("@") {
+            // Response files are expanded by the driver (needs filesystem access); see M1 notes.
+            st.sources.push(raw.clone())
+            i += 1
+            continue
+        }
+        let pf = parse_option(raw)
+        match find_def(defs, pf.stripped, pf.token, pf.arg) {
+            .Some(idx) => {
+                let d = defs[idx].clone_def()
+                apply_option(mut st, d, pf.stripped, pf.token, pf.arg)
+            }
+            .None => {
+                if raw.is_empty() || raw.starts_with("-") || is_slash_opt(raw) {
+                    let (unrec, _) = split_first_colon(raw)
+                    add_msg(mut st, util.fscomp.build_unrecognized_option(unrec))
+                } else {
+                    st.sources.push(raw.clone())
+                }
+            }
+        }
+        i += 1
+    }
+    if !st.fatal && !st.exited && st.sources.len() == 0 {
+        add_msg(mut st, util.fscomp.build_no_inputs_specified())
+    }
+    ParseResult {
+        options: st.options
+        errors: st.errors
+        sources: st.sources
+        fatal: st.fatal
+        exited: st.exited
+    }
+}
+
+fn OptionDef.clone_def(d: OptionDef) -> OptionDef {
+    OptionDef { name: d.name.clone(), tag: d.tag.clone(), kind: d.kind, action: d.action }
+}
+
+pub fn format_fs_code(n: u32) -> str {
+    let out = "FS"
+    if n < 1000 { out.push("0") }
+    if n < 100 { out.push("0") }
+    if n < 10 { out.push("0") }
+    std.text.push_u64(mut out, n.to_u64())
+    out
+}
+
+/// Format option diagnostics like the reference compiler (rangeCmdArgs: no file location).
+pub fn format_option_errors(errors: Vec<OptionError>) -> str {
+    let out = ""
+    for e in errors {
+        out.push("\nerror ")
+        out.push(format_fs_code(e.number))
+        out.push(": ")
+        out.push(e.message)
+        out.push("\n")
+    }
+    out
+}

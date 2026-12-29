@@ -1,0 +1,16 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/anon/lib.fs(197,26): warning FS0025: Incomplete pattern matches on this expression.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/anon/lib.fs(208,31): warning FS0025: Incomplete pattern matches on this expression.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/anon/lib.fs(263,27): warning FS0025: Incomplete pattern matches on this expression.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/anon/lib.fs(10,14): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/anon/lib.fs(10,17): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/anon/test.fsx(12,14): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/anon/test.fsx(12,17): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/anon/test.fsx(86,9): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.

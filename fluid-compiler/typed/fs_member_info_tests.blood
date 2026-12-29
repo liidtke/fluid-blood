@@ -1,0 +1,191 @@
+/// Tests for F# record-field and union-case info wrappers.
+namespace typed.tt
+
+fn fmi_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn fmi_test_core_ty(w: ImportWorld, name: str) -> TType {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    TType.App {
+        tcref: EntityRef.NonLocal { nlr: NonLocalName { assembly: "FSharp.Core".clone(), path } }
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+}
+
+fn fmi_test_field(name: str, ty: TType, mutable_: bool, static_: bool, volatile: bool, const_: Option<Const>) -> RecdField {
+    RecdField {
+        mutable_
+        volatile
+        ty: ty.clone()
+        static_
+        secret: false
+        const_: const_.clone()
+        id: PIdent { text: name.clone(), range: PRange.dummy() }
+        pattribs: Vec.new<Attrib>()
+        fattribs: Vec.new<Attrib>()
+        xmldocsig: "".clone()
+        access: Vec.new<CompilationPath>()
+        xmldoc: PXmlDoc.empty()
+    }
+}
+
+test "record field info lookup, flags, literal and instantiated type" {
+    let w = ImportWorld.new_empty()
+    let tp = w.model.typars.len().to_u32()
+    let tpd = default_typar()
+    tpd.id = PIdent { text: "'T".clone(), range: PRange.dummy() }
+    tpd.flags = 1028u32
+    w.model.set_typar(tp, tpd)
+    let int_ty = fmi_test_core_ty(w, "int")
+    let str_ty = fmi_test_core_ty(w, "string")
+
+    let var_tp = TType.Var { typar: tp, nullness: .WithoutNull }
+    let rfields = Vec.with_capacity<RecdField>(2u64)
+    rfields.push(fmi_test_field("X".clone(), var_tp.clone(), true, false, true, Option.None))
+    rfields.push(fmi_test_field("S".clone(), int_ty.clone(), false, true, false, Option.Some(.Int32 { value: 12i32 })))
+    let e = default_entity()
+    e.logical_name = "Rec".clone()
+    e.typars = fmi_test_vec1(tp)
+    e.tycon_repr = .FSharp { kind: .Record, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields }
+    let rec_ref = EntityRef.Local { id: add_entity_raw(mut w, e) }
+
+    let info = RecdFieldInfo { tinst: fmi_test_vec1(str_ty.clone()), rfref: RecdFieldRef { tycon: rec_ref.clone(), field_name: "X".clone() } }
+    assert remap_entity_ref_eq(RecdFieldInfo.tycon_ref(info.clone()), rec_ref.clone())
+    assert RecdFieldInfo.field_name(info.clone()) == "X"
+    match RecdFieldInfo.logical_name(w, info.clone()) {
+        .Some(n) => assert n == "X"
+        .None => assert false
+    }
+    assert RecdFieldInfo.recd_field(w, info.clone()).is_some()
+    assert RecdFieldInfo.is_mutable(w, info.clone())
+    assert !RecdFieldInfo.is_static(w, info.clone())
+    assert RecdFieldInfo.is_volatile(w, info.clone())
+    assert RecdFieldInfo.literal_value(w, info.clone()).is_none()
+    match RecdFieldInfo.field_type(w, info.clone()) {
+        .Some(ft) => assert type_equiv(w, ft, str_ty.clone())
+        .None => assert false
+    }
+    match RecdFieldInfo.declaring_type(w, info.clone()) {
+        .App { tcref, tinst, nullness } => {
+            assert remap_entity_ref_eq(tcref, rec_ref.clone())
+            assert tinst.len() == 1u64
+            assert type_equiv(w, tinst[0u64].clone(), str_ty.clone())
+            assert nullness is .WithoutNull
+        }
+        _ => assert false
+    }
+
+    let sinfo = RecdFieldInfo { tinst: Vec.new<TType>(), rfref: RecdFieldRef { tycon: rec_ref.clone(), field_name: "S".clone() } }
+    assert RecdFieldInfo.is_static(w, sinfo.clone())
+    assert !RecdFieldInfo.is_mutable(w, sinfo.clone())
+    match RecdFieldInfo.literal_value(w, sinfo.clone()) {
+        .Some(.Int32 { value }) => assert value == 12i32
+        _ => assert false
+    }
+    match RecdFieldInfo.field_type(w, sinfo) {
+        .Some(ft) => assert type_equiv(w, ft, int_ty.clone())
+        .None => assert false
+    }
+
+    let missing = RecdFieldInfo { tinst: Vec.new<TType>(), rfref: RecdFieldRef { tycon: rec_ref, field_name: "Missing".clone() } }
+    assert RecdFieldInfo.recd_field(w, missing.clone()).is_none()
+    assert RecdFieldInfo.field_type(w, missing.clone()).is_none()
+    assert RecdFieldInfo.logical_name(w, missing.clone()).is_none()
+    assert !RecdFieldInfo.is_static(w, missing)
+}
+
+test "union case info lookup, instantiation, fields and return type" {
+    let w = ImportWorld.new_empty()
+    let tp = w.model.typars.len().to_u32()
+    let tpd = default_typar()
+    tpd.id = PIdent { text: "'T".clone(), range: PRange.dummy() }
+    tpd.flags = 1028u32
+    w.model.set_typar(tp, tpd)
+    let int_ty = fmi_test_core_ty(w, "int")
+    let var_tp = TType.Var { typar: tp, nullness: .WithoutNull }
+
+    let u_id = w.model.entities.len().to_u32()
+    let u_ref = EntityRef.Local { id: u_id }
+    let u_ret = TType.App { tcref: u_ref.clone(), tinst: fmi_test_vec1(var_tp.clone()), nullness: .WithoutNull }
+
+    let some_case = UnionCase {
+        fields: fmi_test_vec1(fmi_test_field("V".clone(), var_tp, false, false, false, Option.None))
+        return_type: u_ret.clone()
+        id: PIdent { text: "SomeCase".clone(), range: PRange.dummy() }
+        attribs: Vec.new<Attrib>()
+        own_xmldoc: PXmlDoc.empty()
+        xmldocsig: "".clone()
+        accessibility: Vec.new<CompilationPath>()
+    }
+    let none_case = UnionCase {
+        fields: Vec.new<RecdField>()
+        return_type: TType.App { tcref: u_ref.clone(), tinst: Vec.new<TType>(), nullness: .WithoutNull }
+        id: PIdent { text: "NoneCase".clone(), range: PRange.dummy() }
+        attribs: Vec.new<Attrib>()
+        own_xmldoc: PXmlDoc.empty()
+        xmldocsig: "".clone()
+        accessibility: Vec.new<CompilationPath>()
+    }
+    let cases = Vec.with_capacity<UnionCase>(2u64)
+    cases.push(some_case)
+    cases.push(none_case)
+    let e = default_entity()
+    e.logical_name = "U".clone()
+    e.typars = fmi_test_vec1(tp)
+    e.tycon_repr = .FSharp { kind: .Union, cases, vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+    let added = add_entity_raw(mut w, e)
+    assert added == u_id
+
+    let some_info = UnionCaseInfo { tinst: fmi_test_vec1(int_ty.clone()), ucref: UnionCaseRef { tycon: u_ref.clone(), case_name: "SomeCase".clone() } }
+    assert remap_entity_ref_eq(UnionCaseInfo.tycon_ref(some_info.clone()), u_ref.clone())
+    assert UnionCaseInfo.case_name(some_info.clone()) == "SomeCase"
+    assert UnionCaseInfo.union_case(w, some_info.clone()).is_some()
+    match UnionCaseInfo.logical_name(w, some_info.clone()) {
+        .Some(n) => assert n == "SomeCase"
+        .None => assert false
+    }
+    let inst = UnionCaseInfo.get_typar_inst(w, some_info.clone())
+    assert inst.len() == 1u64
+    assert inst[0u64].0 == tp
+    assert type_equiv(w, inst[0u64].1.clone(), int_ty.clone())
+    assert !UnionCaseInfo.is_nullary(w, some_info.clone())
+    assert UnionCaseInfo.fields(w, some_info.clone()).len() == 1u64
+    let ftypes = UnionCaseInfo.field_types(w, some_info.clone())
+    assert ftypes.len() == 1u64
+    assert type_equiv(w, ftypes[0u64].clone(), int_ty.clone())
+    match UnionCaseInfo.return_type(w, some_info.clone()) {
+        .Some(.App { tcref, tinst, .. }) => {
+            assert remap_entity_ref_eq(tcref, u_ref.clone())
+            assert tinst.len() == 1u64
+            assert type_equiv(w, tinst[0u64].clone(), int_ty.clone())
+        }
+        _ => assert false
+    }
+
+    let none_info = UnionCaseInfo { tinst: Vec.new<TType>(), ucref: UnionCaseRef { tycon: u_ref.clone(), case_name: "NoneCase".clone() } }
+    assert UnionCaseInfo.is_nullary(w, none_info.clone())
+    assert UnionCaseInfo.fields(w, none_info.clone()).len() == 0u64
+    assert UnionCaseInfo.field_types(w, none_info.clone()).len() == 0u64
+    match UnionCaseInfo.return_type(w, none_info) {
+        .Some(.App { tcref, tinst, .. }) => {
+            assert remap_entity_ref_eq(tcref, u_ref.clone())
+            assert tinst.len() == 0u64
+        }
+        _ => assert false
+    }
+
+    let missing = UnionCaseInfo { tinst: Vec.new<TType>(), ucref: UnionCaseRef { tycon: u_ref, case_name: "Missing".clone() } }
+    assert UnionCaseInfo.union_case(w, missing.clone()).is_none()
+    assert UnionCaseInfo.logical_name(w, missing.clone()).is_none()
+    assert !UnionCaseInfo.is_nullary(w, missing.clone())
+    assert UnionCaseInfo.fields(w, missing.clone()).len() == 0u64
+    assert UnionCaseInfo.return_type(w, missing).is_none()
+}

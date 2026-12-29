@@ -1,0 +1,784 @@
+/// Evaluation of an SDK-style F# project (.fsproj) against the declared MSBuild subset
+/// and the net10.0 SDK defaults table.
+namespace project
+
+/// Pinned FSharp.Core line for the net10.0 reference SDK (M8 default table).
+pub const FSHARP_CORE_VERSION: str = "10.1.405"
+
+pub struct EvalOptions {
+    pub globals: Map<str, str>
+}
+
+pub fn EvalOptions.default() -> EvalOptions {
+    let g = Map.new<str, str>()
+    g.insert(prop_key("Configuration"), "Release".clone())
+    g.insert(prop_key("Platform"), "AnyCPU".clone())
+    EvalOptions { globals: g }
+}
+
+pub fn EvalOptions.set(mut o: EvalOptions, name: str, value: str) {
+    o.globals.insert(prop_key(name), value.clone())
+}
+
+struct XmlDocEntry {
+    path: str
+    doc: XmlDocument
+}
+
+struct PendingItemGroup {
+    doc_index: u32
+    node: u32
+    file: str
+    base_dir: str
+}
+
+struct EvalCtx {
+    project_path: str
+    project_dir: str
+    project_name: str
+    props: PropertyMap
+    items: Vec<EvalItem>
+    errors: Vec<ProjectError>
+    imports: Vec<str>
+    stack: Vec<str>
+    globals: Map<str, str>
+    user_set: Map<str, str>
+    docs: Vec<XmlDocEntry>
+    pending_items: Vec<PendingItemGroup>
+    current_doc: u32
+}
+
+fn ev_add_error(mut ctx: EvalCtx, file: str, line: u32, col: u32, element: str, message: str) {
+    ctx.errors.push(ProjectError.make(file, line, col, element, message))
+}
+
+fn ev_loc(file: str, line: u32, col: u32) -> SourceLocation {
+    SourceLocation.make(file, line, col)
+}
+
+fn ev_is_global(ctx: EvalCtx, name: str) -> bool {
+    ctx.globals.lookup(prop_key(name)).is_some()
+}
+
+fn ev_set_property(mut ctx: EvalCtx, name: str, value: str, loc: SourceLocation) {
+    let key = prop_key(name)
+    if ctx.globals.lookup(key.clone()).is_some() { return }
+    ctx.props.set(name, value, loc)
+    ctx.user_set.insert(key, "1".clone())
+}
+
+fn ev_set_default(mut ctx: EvalCtx, name: str, value: str, origin: SourceLocation) {
+    let key = prop_key(name)
+    if ctx.globals.lookup(key.clone()).is_some() { return }
+    if ctx.props.get(name).is_none() {
+        ctx.props.set(name, value, origin)
+    }
+}
+
+fn ev_set_system(mut ctx: EvalCtx, name: str, value: str, origin: SourceLocation) {
+    ctx.props.set(name, value, origin)
+}
+
+fn ev_user_set(ctx: EvalCtx, name: str) -> bool {
+    ctx.user_set.lookup(prop_key(name)).is_some()
+}
+
+fn ev_last_dot(s: str) -> Option<u64> {
+    let i = s.len()
+    while i > 0u64 {
+        i -= 1u64
+        if s.byte(i) == 0x2Eu8 { return .Some(i) }
+        if s.byte(i) == 0x2Fu8 || s.byte(i) == 0x5Cu8 { return .None }
+    }
+    .None
+}
+
+fn ev_file_ext(s: str) -> str {
+    match ev_last_dot(s) {
+        .Some(at) => s[at..s.len()].clone()
+        .None => ""
+    }
+}
+
+fn ev_file_stem(s: str) -> str {
+    match ev_last_dot(s) {
+        .Some(at) => s[0u64..at].clone()
+        .None => s.clone()
+    }
+}
+
+fn ev_abs_path(path: str) -> str needs { std.sys.Fs } {
+    let p = x_slashes(path)
+    if x_is_abs(p.clone()) { return std.path.normalize(p) }
+    try {
+        std.path.normalize(std.path.resolve(p)?)
+    } catch {
+        std.sys.IoError { .. } => x_full_path("/", p)
+    }
+}
+
+fn ev_read_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+}
+
+fn ev_set_file_builtins(mut ctx: EvalCtx, file: str) {
+    let abs = file
+    let loc = ev_loc(abs.clone(), 0u32, 0u32)
+    let dir = x_ensure_trailing_slash(x_dirname(abs.clone()))
+    ev_set_system(mut ctx, "MSBuildThisFileFullPath", abs.clone(), loc.clone())
+    ev_set_system(mut ctx, "MSBuildThisFileDirectory", dir, loc.clone())
+    ev_set_system(mut ctx, "MSBuildThisFileName", ev_file_stem(x_basename(abs.clone())), loc.clone())
+    ev_set_system(mut ctx, "MSBuildThisFileExtension", ev_file_ext(x_basename(abs)), loc)
+}
+
+fn ev_set_project_builtins(mut ctx: EvalCtx) {
+    let loc = ev_loc(ctx.project_path.clone(), 0u32, 0u32)
+    ev_set_system(mut ctx, "MSBuildProjectFullPath", ctx.project_path.clone(), loc.clone())
+    ev_set_system(mut ctx, "MSBuildProjectDirectory", ctx.project_dir.clone(), loc.clone())
+    ev_set_system(mut ctx, "MSBuildProjectDirectoryNoRoot", ctx.project_dir.clone(), loc.clone())
+    ev_set_system(mut ctx, "MSBuildProjectFile", x_basename(ctx.project_path.clone()), loc.clone())
+    ev_set_system(mut ctx, "MSBuildProjectName", ctx.project_name.clone(), loc.clone())
+    ev_set_system(mut ctx, "MSBuildProjectExtension", ev_file_ext(ctx.project_path.clone()), loc.clone())
+    ev_set_system(mut ctx, "ProjectDir", x_ensure_trailing_slash(ctx.project_dir.clone()), loc.clone())
+    ev_set_system(mut ctx, "ProjectName", ctx.project_name.clone(), loc.clone())
+    ev_set_system(mut ctx, "ProjectPath", ctx.project_path.clone(), loc)
+}
+
+fn ev_seed_defaults(mut ctx: EvalCtx) {
+    let loc = ev_loc(ctx.project_path.clone(), 0u32, 0u32)
+    // Global properties first so they are visible everywhere and cannot be overwritten.
+    for name in ctx.globals.keys_view() {
+        let v = ctx.globals.lookup(name.clone()) ?? ""
+        ev_set_system(mut ctx, name, v, loc.clone())
+    }
+    ev_set_project_builtins(mut ctx)
+    let config = ctx.props.get("Configuration") ?? "Release"
+    let is_release = config == "Release"
+    let is_debug = config == "Debug"
+    ev_set_default(mut ctx, "Configuration", config.clone(), loc.clone())
+    ev_set_default(mut ctx, "Platform", "AnyCPU".clone(), loc.clone())
+    ev_set_default(mut ctx, "AssemblyName", ctx.project_name.clone(), loc.clone())
+    ev_set_default(mut ctx, "RootNamespace", ctx.project_name.clone(), loc.clone())
+    ev_set_default(mut ctx, "OutputType", "Library".clone(), loc.clone())
+    ev_set_default(mut ctx, "Optimize", if is_release { "true".clone() } else { "false".clone() }, loc.clone())
+    ev_set_default(mut ctx, "DebugSymbols", if is_debug { "true".clone() } else { "false".clone() }, loc.clone())
+    ev_set_default(mut ctx, "DebugType", "portable".clone(), loc.clone())
+    ev_set_default(mut ctx, "Tailcalls", if is_release { "true".clone() } else { "false".clone() }, loc.clone())
+    ev_set_default(mut ctx, "Deterministic", "true".clone(), loc.clone())
+    ev_set_default(mut ctx, "WarningLevel", "3".clone(), loc.clone())
+    ev_set_default(mut ctx, "TreatWarningsAsErrors", "false".clone(), loc.clone())
+    ev_set_default(mut ctx, "WarnOn", "".clone(), loc.clone())
+    ev_set_default(mut ctx, "NoWarn", "".clone(), loc.clone())
+    ev_set_default(mut ctx, "Nullable", "".clone(), loc.clone())
+    ev_set_default(mut ctx, "LangVersion", "".clone(), loc.clone())
+    ev_set_default(mut ctx, "CheckForOverflowUnderflow", "false".clone(), loc.clone())
+    ev_set_default(mut ctx, "GenerateDocumentationFile", "false".clone(), loc.clone())
+    ev_set_default(mut ctx, "ProduceReferenceAssembly", "true".clone(), loc.clone())
+    ev_set_default(mut ctx, "GenerateAssemblyInfo", "true".clone(), loc.clone())
+    ev_set_default(mut ctx, "GenerateTargetFrameworkAttribute", "true".clone(), loc.clone())
+    ev_set_default(mut ctx, "AppendTargetFrameworkToOutputPath", "true".clone(), loc.clone())
+    ev_set_default(mut ctx, "EnableDefaultItems", "true".clone(), loc.clone())
+    ev_set_default(mut ctx, "EnableDefaultCompileItems", "false".clone(), loc.clone())
+    ev_set_default(mut ctx, "EnableDefaultEmbeddedResourceItems", "true".clone(), loc.clone())
+    ev_set_default(mut ctx, "EnableDefaultNoneItems", "false".clone(), loc.clone())
+    ev_set_default(mut ctx, "DefaultLanguageSourceExtension", ".fs".clone(), loc.clone())
+    ev_set_default(mut ctx, "BaseOutputPath", "bin\\".clone(), loc.clone())
+    ev_set_default(mut ctx, "BaseIntermediateOutputPath", "obj\\".clone(), loc.clone())
+    ev_set_default(mut ctx, "VersionPrefix", "1.0.0".clone(), loc.clone())
+    ev_set_default(mut ctx, "VersionSuffix", "".clone(), loc.clone())
+    ev_set_default(mut ctx, "Version", "1.0.0".clone(), loc.clone())
+    ev_set_default(mut ctx, "DefineConstants", "TRACE".clone(), loc.clone())
+    ev_set_default(mut ctx, "OtherFlags", "".clone(), loc.clone())
+    ev_set_default(mut ctx, "ImplicitUsings", "".clone(), loc.clone())
+    ev_set_default(mut ctx, "FSCorePackageVersionSet", "true".clone(), loc.clone())
+    ev_set_default(mut ctx, "FSCorePackageVersion", FSHARP_CORE_VERSION.clone(), loc.clone())
+    ev_set_default(mut ctx, "FSharpCoreImplicitPackageVersion", "".clone(), loc.clone())
+    ev_set_default(mut ctx, "DisableImplicitFSharpCoreReference", "".clone(), loc.clone())
+    ev_set_default(mut ctx, "DisableImplicitFrameworkReferences", "".clone(), loc.clone())
+    ev_set_default(mut ctx, "TargetFrameworks", "".clone(), loc.clone())
+    ev_set_default(mut ctx, "ManagePackageVersionsCentrally", "".clone(), loc.clone())
+}
+
+fn ev_prepend_implicit_items(ctx: EvalCtx) -> Vec<EvalItem> {
+    let loc = ev_loc(ctx.project_path.clone(), 1u32, 1u32)
+    let implicit = Vec.new<EvalItem>()
+    if ctx.props.get("DisableImplicitFSharpCoreReference") != .Some("true".clone()) {
+        let version = ctx.props.get("FSCorePackageVersion") ?? FSHARP_CORE_VERSION.clone()
+        let item = EvalItem {
+            kind: "PackageReference".clone()
+            identity: "FSharp.Core".clone()
+            metadata: Vec.new<ItemMeta>()
+            loc: loc.clone()
+        }
+        let item = item_with_meta(item, "Version", version, loc.clone())
+        let item = item_with_meta(item, "ExcludeAssets", "contentFiles".clone(), loc.clone())
+        let item = item_with_meta(item, "GeneratePathProperty", "true".clone(), loc.clone())
+        implicit.push(item)
+    }
+    if ctx.props.get("DisableImplicitFrameworkReferences") != .Some("true".clone()) {
+        let item = EvalItem {
+            kind: "FrameworkReference".clone()
+            identity: "Microsoft.NETCore.App".clone()
+            metadata: Vec.new<ItemMeta>()
+            loc: loc.clone()
+        }
+        let item = item_with_meta(item, "IsImplicitlyDefined", "true".clone(), loc.clone())
+        let item = item_with_meta(item, "Pack", "false".clone(), loc.clone())
+        let item = item_with_meta(item, "PrivateAssets", "All".clone(), loc.clone())
+        implicit.push(item)
+    }
+    for item in ctx.items { implicit.push(item.clone()) }
+    implicit
+}
+
+fn item_with_meta(item: EvalItem, name: str, value: str, loc: SourceLocation) -> EvalItem {
+    let out = item.clone()
+    out.set_meta(name, value, loc)
+    out
+}
+
+fn ev_find_child_walk(mut ctx: EvalCtx, doc: XmlDocument, id: u32, file: str) {
+    // Report nested task elements inside a refused Target so diagnostics name them too.
+    for c in doc.element_children(id) {
+        let name = doc.local_name(c)
+        let low = std.text.ascii_lower_str(name.clone())
+        if low == "exec" || low == "usingtask" || low == "target" {
+            ev_add_error(mut ctx, file.clone(), doc.node_line(c), doc.node_col(c), name.clone(), "MSBuild tasks/targets are not supported")
+        }
+        ev_find_child_walk(mut ctx, doc, c, file.clone())
+    }
+}
+
+fn ev_condition_true(mut ctx: EvalCtx, doc: XmlDocument, id: u32, file: str, base_dir: str) -> bool needs { std.sys.Fs } {
+    match doc.attr_ci(id, "Condition") {
+        .None => true
+        .Some(expr) => {
+            let trimmed = expr.trim()
+            if trimmed.is_empty() { return true }
+            match eval_condition(trimmed, ctx.props, ctx.items, base_dir.clone(), ctx.project_dir.clone()) {
+                .Ok(v) => v
+                .Err(msg) => {
+                    ev_add_error(mut ctx, file.clone(), doc.node_line(id), doc.node_col(id), "Condition".clone(), msg)
+                    false
+                }
+            }
+        }
+    }
+}
+
+fn ev_eval_property_group(mut ctx: EvalCtx, doc: XmlDocument, id: u32, file: str, base_dir: str) needs { std.sys.Fs } {
+    for c in doc.element_children(id) {
+        if !ev_condition_true(mut ctx, doc, c, file.clone(), base_dir.clone()) { continue }
+        let name = doc.local_name(c)
+        let raw = doc.text_content(c)
+        let expanded = expand_properties(raw, ctx.props, base_dir.clone(), ctx.project_dir.clone())
+        let loc = ev_loc(file.clone(), doc.node_line(c), doc.node_col(c))
+        ev_set_property(mut ctx, name, expanded, loc)
+    }
+}
+
+fn ev_remove_item_patterns(items: Vec<EvalItem>, kind: str, project_dir: str, patterns: Vec<str>) -> Vec<EvalItem> {
+    let out = Vec.new<EvalItem>()
+    for item in items {
+        let mut_remove = false
+        if x_str_eq_ci(item.kind, kind.clone()) {
+            let full = x_item_full_path(project_dir.clone(), item.identity.clone())
+            if item_matches_any(item.identity.clone(), patterns.clone())
+                || item_matches_any(full, patterns.clone())
+            {
+                mut_remove = true
+            }
+        }
+        if !mut_remove { out.push(item.clone()) }
+    }
+    out
+}
+
+fn ev_parse_pattern_list(expr: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for raw in expr.split(";") {
+        let t = raw.trim()
+        if !t.is_empty() { out.push(x_slashes(t)) }
+    }
+    out
+}
+
+fn ev_expand_pattern_list(ctx: EvalCtx, raw: str, base_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let expanded = expand_with_items(raw, ctx.props, ctx.items, base_dir, ctx.project_dir, Option.None)
+    ev_parse_pattern_list(expanded)
+}
+
+struct MetaSource {
+    name: str
+    raw: str
+    loc: SourceLocation
+}
+
+fn ev_collect_meta_sources(mut ctx: EvalCtx, doc: XmlDocument, item_node: u32, file: str, base_dir: str) -> Vec<MetaSource> needs { std.sys.Fs } {
+    let out = Vec.new<MetaSource>()
+    // Metadata attributes on the item element (anything besides Include/Exclude/Remove/Update/Condition).
+    let attrs = doc.nodes[item_node.to_u64()].attrs
+    for a in attrs {
+        let low = std.text.ascii_lower_str(a.name.clone())
+        if low == "include" || low == "exclude" || low == "remove" || low == "update" || low == "condition" || low.starts_with("xmlns") { continue }
+        out.push(MetaSource { name: a.name.clone(), raw: a.value.clone(), loc: ev_loc(file.clone(), a.line, a.col) })
+    }
+    for c in doc.element_children(item_node) {
+        if !ev_condition_true(mut ctx, doc, c, file.clone(), base_dir.clone()) { continue }
+        let name = doc.local_name(c)
+        let raw = doc.text_content(c)
+        out.push(MetaSource { name, raw, loc: ev_loc(file.clone(), doc.node_line(c), doc.node_col(c)) })
+    }
+    out
+}
+
+fn ev_apply_meta_sources(ctx: EvalCtx, base_item: EvalItem, sources: Vec<MetaSource>, base_dir: str) -> EvalItem needs { std.sys.Fs } {
+    let item = base_item.clone()
+    for ms in sources {
+        let expanded = expand_item_metadata(ms.raw.clone(), ctx.props, ctx.items, base_dir.clone(), ctx.project_dir.clone(), item.clone())
+        item.set_meta(ms.name.clone(), expanded, ms.loc.clone())
+    }
+    item
+}
+
+fn ev_eval_item_group(mut ctx: EvalCtx, doc: XmlDocument, group_id: u32, file: str, base_dir: str) needs { std.sys.Fs } {
+    for c in doc.element_children(group_id) {
+        if !ev_condition_true(mut ctx, doc, c, file.clone(), base_dir.clone()) { continue }
+        let kind = doc.local_name(c)
+        let loc = ev_loc(file.clone(), doc.node_line(c), doc.node_col(c))
+        let include_raw = doc.attr_ci(c, "Include")
+        let exclude_raw = doc.attr_ci(c, "Exclude")
+        let remove_raw = doc.attr_ci(c, "Remove")
+        let update_raw = doc.attr_ci(c, "Update")
+        let sources = ev_collect_meta_sources(mut ctx, doc, c, file.clone(), base_dir.clone())
+        if remove_raw.is_some() {
+            let pats = match remove_raw {
+                .Some(raw) => ev_expand_pattern_list(ctx, raw, base_dir.clone()),
+                .None => Vec.new<str>()
+            }
+            ctx.items = ev_remove_item_patterns(ctx.items, kind.clone(), ctx.project_dir.clone(), pats)
+        }
+        if update_raw.is_some() {
+            let pats = match update_raw {
+                .Some(raw) => ev_expand_pattern_list(ctx, raw, base_dir.clone()),
+                .None => Vec.new<str>()
+            }
+            let n = ctx.items.len()
+            let i = 0u64
+            while i < n {
+                if x_str_eq_ci(ctx.items[i].kind, kind.clone()) {
+                    let full = x_item_full_path(ctx.project_dir.clone(), ctx.items[i].identity.clone())
+                    if item_matches_any(ctx.items[i].identity.clone(), pats.clone())
+                        || item_matches_any(full, pats.clone())
+                    {
+                        let updated = ev_apply_meta_sources(ctx, ctx.items[i].clone(), sources.clone(), base_dir.clone())
+                        ctx.items[i] = updated
+                    }
+                }
+                i += 1u64
+            }
+        }
+        if include_raw.is_some() {
+            let expanded = match include_raw {
+                .Some(raw) => expand_with_items(raw, ctx.props, ctx.items, base_dir.clone(), ctx.project_dir.clone(), Option.None),
+                .None => "".clone()
+            }
+            let identities = expand_item_spec(ctx.project_dir.clone(), expanded)
+            let exclude_pats = match exclude_raw {
+                .Some(raw) => ev_expand_pattern_list(ctx, raw, base_dir.clone()),
+                .None => Vec.new<str>()
+            }
+            for identity in identities {
+                let full = x_item_full_path(ctx.project_dir.clone(), identity.clone())
+                if exclude_pats.len() > 0u64
+                    && (item_matches_any(identity.clone(), exclude_pats.clone())
+                        || item_matches_any(full.clone(), exclude_pats.clone()))
+                {
+                    continue
+                }
+                let base_item = EvalItem {
+                    kind: kind.clone()
+                    identity: identity.clone()
+                    metadata: Vec.new<ItemMeta>()
+                    loc: loc.clone()
+                }
+                let item = ev_apply_meta_sources(ctx, base_item, sources.clone(), base_dir.clone())
+                ctx.items.push(item)
+            }
+        }
+    }
+}
+
+fn ev_eval_import(mut ctx: EvalCtx, doc: XmlDocument, id: u32, file: str, base_dir: str) needs { std.sys.Fs } {
+    if !ev_condition_true(mut ctx, doc, id, file.clone(), base_dir.clone()) { return }
+    let raw = match doc.attr_ci(id, "Project") {
+        .Some(p) => p
+        .None => {
+            ev_add_error(mut ctx, file, doc.node_line(id), doc.node_col(id), "Import".clone(), "Import element requires a Project attribute")
+            return
+        }
+    }
+    let expanded = expand_properties(raw, ctx.props, base_dir.clone(), ctx.project_dir.clone())
+    let rel = expanded.trim()
+    if rel.is_empty() {
+        ev_add_error(mut ctx, file, doc.node_line(id), doc.node_col(id), "Import".clone(), "Import Project attribute is empty")
+        return
+    }
+    if glob_has_wildcard(rel.clone()) {
+        ev_add_error(mut ctx, file, doc.node_line(id), doc.node_col(id), "Import".clone(), "wildcard imports are not supported")
+        return
+    }
+    let target = if x_is_abs(rel.clone()) { std.path.normalize(x_slashes(rel.clone())) } else { x_full_path(base_dir.clone(), rel.clone()) }
+    if !x_safe_exists(target.clone()) {
+        ev_add_error(mut ctx, file, doc.node_line(id), doc.node_col(id), "Import".clone(), "imported project file not found: $target")
+        return
+    }
+    ctx.imports.push(target.clone())
+    ev_eval_xml_file(mut ctx, target, false)
+    ev_set_file_builtins(mut ctx, file)
+}
+
+fn ev_eval_choose(mut ctx: EvalCtx, doc: XmlDocument, id: u32, file: str, base_dir: str) needs { std.sys.Fs } {
+    let chosen = false
+    let otherwise: Option<u32> = Option.None
+    for c in doc.element_children(id) {
+        let name = std.text.ascii_lower_str(doc.local_name(c))
+        if !chosen && name == "when" {
+            if ev_condition_true(mut ctx, doc, c, file.clone(), base_dir.clone()) {
+                ev_eval_children_props(mut ctx, doc, c, file.clone(), base_dir.clone())
+                chosen = true
+            }
+        } else if name == "otherwise" {
+            otherwise = Option.Some(c)
+        }
+    }
+    if !chosen {
+        match otherwise {
+            .Some(o) => ev_eval_children_props(mut ctx, doc, o, file, base_dir)
+            .None => ()
+        }
+    }
+}
+
+fn ev_eval_children_props(mut ctx: EvalCtx, doc: XmlDocument, parent: u32, file: str, base_dir: str) needs { std.sys.Fs } {
+    for c in doc.element_children(parent) {
+        let name = doc.local_name(c)
+        let low = std.text.ascii_lower_str(name.clone())
+        if low == "propertygroup" {
+            if ev_condition_true(mut ctx, doc, c, file.clone(), base_dir.clone()) {
+                ev_eval_property_group(mut ctx, doc, c, file.clone(), base_dir.clone())
+            }
+        } else if low == "itemgroup" {
+            // MSBuild evaluates all properties/imports before any items. Queue the
+            // ItemGroup so pass 2 sees final properties and item state.
+            ctx.pending_items.push(PendingItemGroup {
+                doc_index: ctx.current_doc
+                node: c
+                file: file.clone()
+                base_dir: base_dir.clone()
+            })
+        } else if low == "import" {
+            ev_eval_import(mut ctx, doc, c, file.clone(), base_dir.clone())
+        } else if low == "importgroup" {
+            if ev_condition_true(mut ctx, doc, c, file.clone(), base_dir.clone()) {
+                for imp in doc.element_children(c) {
+                    let iname = doc.local_name(imp)
+                    if std.text.ascii_lower_str(iname.clone()) == "import" {
+                        ev_eval_import(mut ctx, doc, imp, file.clone(), base_dir.clone())
+                    } else {
+                        ev_add_error(mut ctx, file.clone(), doc.node_line(imp), doc.node_col(imp), iname, "unsupported element inside ImportGroup")
+                    }
+                }
+            }
+        } else if low == "choose" {
+            ev_eval_choose(mut ctx, doc, c, file.clone(), base_dir.clone())
+        } else if low == "target" {
+            ev_add_error(mut ctx, file.clone(), doc.node_line(c), doc.node_col(c), name.clone(), "MSBuild targets are not supported")
+            ev_find_child_walk(mut ctx, doc, c, file.clone())
+        } else if low == "usingtask" || low == "exec" {
+            ev_add_error(mut ctx, file.clone(), doc.node_line(c), doc.node_col(c), name.clone(), "MSBuild tasks/targets are not supported")
+        } else {
+            ev_add_error(mut ctx, file.clone(), doc.node_line(c), doc.node_col(c), name.clone(), "element is outside the supported MSBuild subset")
+        }
+    }
+}
+
+fn ev_eval_xml_file(mut ctx: EvalCtx, path: str, is_project: bool) needs { std.sys.Fs } {
+    let abs = ev_abs_path(path)
+    for active in ctx.stack {
+        if active == abs {
+            ev_add_error(mut ctx, abs.clone(), 0u32, 0u32, "Import".clone(), "cyclic project import")
+            return
+        }
+    }
+    let text = match ev_read_text(abs.clone()) {
+        .Some(t) => t
+        .None => {
+            ev_add_error(mut ctx, abs.clone(), 0u32, 0u32, "Project".clone(), "cannot read project file")
+            return
+        }
+    }
+    let doc = match parse_xml(text) {
+        .Ok(d) => d
+        .Err(e) => {
+            ev_add_error(mut ctx, abs.clone(), e.line, e.col, "".clone(), e.message.clone())
+            return
+        }
+    }
+    let root = doc.root
+    if !x_str_eq_ci(doc.local_name(root), "Project") {
+        ev_add_error(mut ctx, abs.clone(), doc.node_line(root), doc.node_col(root), doc.local_name(root), "root element must be <Project>")
+        return
+    }
+    match doc.attr_ci(root, "Sdk") {
+        .Some(sdk) => {
+            let s = sdk.trim()
+            if s != "Microsoft.NET.Sdk" {
+                ev_add_error(mut ctx, abs.clone(), doc.node_line(root), doc.node_col(root), "Sdk".clone(), "SDK '$s' is not supported; only Microsoft.NET.Sdk is supported")
+            }
+        }
+        .None => {
+            if is_project {
+                ev_add_error(mut ctx, abs.clone(), doc.node_line(root), doc.node_col(root), "Project".clone(), "missing Sdk attribute; only SDK-style Microsoft.NET.Sdk projects are supported")
+            }
+        }
+    }
+    let base_dir = x_dirname(abs.clone())
+    let doc_index = ctx.docs.len().to_u32()
+    ctx.docs.push(XmlDocEntry { path: abs.clone(), doc: doc.clone() })
+    let prev_doc = ctx.current_doc
+    ctx.current_doc = doc_index
+    ev_set_file_builtins(mut ctx, abs.clone())
+    ctx.stack.push(abs.clone())
+    ev_eval_children_props(mut ctx, doc, root, abs.clone(), base_dir)
+    ctx.stack.truncate(ctx.stack.len() - 1u64)
+    ctx.current_doc = prev_doc
+    ev_set_file_builtins(mut ctx, ctx.project_path.clone())
+}
+
+fn ev_eval_pending_items(mut ctx: EvalCtx) needs { std.sys.Fs } {
+    let pending = ctx.pending_items.clone()
+    let docs = ctx.docs.clone()
+    for p in pending {
+        let doc = docs[p.doc_index.to_u64()].doc.clone()
+        if ev_condition_true(mut ctx, doc, p.node, p.file.clone(), p.base_dir.clone()) {
+            ev_eval_item_group(mut ctx, doc, p.node, p.file, p.base_dir)
+        }
+    }
+}
+
+fn ev_find_directory_file(dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let cur = dir.clone()
+    let guard = 0u32
+    while guard < 128u32 {
+        let cand = x_join_path(cur.clone(), name.clone())
+        if x_safe_exists(cand.clone()) { return .Some(std.path.normalize(cand)) }
+        let parent = x_parent_dir(cur.clone())
+        if parent == cur || parent == "." { return .None }
+        cur = parent
+        guard += 1u32
+    }
+    .None
+}
+
+fn ev_append_define(base: str, config: str) -> str {
+    let out = if base.trim().is_empty() { "TRACE".clone() } else { base.clone() }
+    let upper = std.text.ascii_upper_str(config)
+    let mut_has = false
+    for part in out.split(";") {
+        if part.trim() == upper { mut_has = true }
+    }
+    if !mut_has {
+        out.push(";")
+        out.push(upper)
+    }
+    out
+}
+
+fn ev_validate_project(mut ctx: EvalCtx, doc_line: u32, doc_col: u32, ploc: SourceLocation) {
+    let tframeworks = ctx.props.get("TargetFrameworks") ?? ""
+    let tf = ctx.props.get("TargetFramework") ?? ""
+    if !tframeworks.trim().is_empty() {
+        let lo = ctx.props.origin("TargetFrameworks") ?? ploc.clone()
+        ev_add_error(mut ctx, lo.file.clone(), lo.line, lo.col, "TargetFrameworks".clone(), "multi-targeting is not supported; set TargetFramework to net10.0")
+    } else if tf.trim().is_empty() {
+        ev_add_error(mut ctx, ctx.project_path.clone(), doc_line, doc_col, "TargetFramework".clone(), "TargetFramework must be set to net10.0")
+    } else if tf.trim() != "net10.0" {
+        let lo = ctx.props.origin("TargetFramework") ?? ploc.clone()
+        ev_add_error(mut ctx, lo.file.clone(), lo.line, lo.col, "TargetFramework".clone(), "TargetFramework '$tf' is not supported; only net10.0 is supported")
+    }
+    let output_type = ctx.props.get("OutputType") ?? "Library"
+    let low_type = std.text.ascii_lower_str(output_type.clone())
+    if low_type != "exe" && low_type != "winexe" && low_type != "library" {
+        let lo = ctx.props.origin("OutputType") ?? ploc.clone()
+        ev_add_error(mut ctx, lo.file.clone(), lo.line, lo.col, "OutputType".clone(), "unsupported OutputType '$output_type'")
+    }
+}
+
+/// Derive SDK properties that are set by props/targets before evaluation finishes.
+/// Called once after the project property pass (so Directory.Build.targets can read
+/// OutputPath/TargetFrameworkIdentifier/TargetPath/DefineConstants) and again at the end
+/// so explicit overrides from Directory.Build.targets are honoured.
+fn ev_derive(mut ctx: EvalCtx, ploc: SourceLocation) {
+    if (ctx.props.get("ManagePackageVersionsCentrally") ?? "") == "true"
+        && (ctx.props.get("DisableImplicitFSharpCoreReference") ?? "").trim().is_empty()
+    {
+        ev_set_system(mut ctx, "DisableImplicitFSharpCoreReference", "true".clone(), ploc.clone())
+    }
+
+    let config = ctx.props.get("Configuration") ?? "Release"
+    let asm = ctx.props.get("AssemblyName") ?? ctx.project_name.clone()
+    let output_type = ctx.props.get("OutputType") ?? "Library"
+    let low_type = std.text.ascii_lower_str(output_type.clone())
+
+    ev_set_system(mut ctx, "TargetFrameworkIdentifier", ".NETCoreApp".clone(), ploc.clone())
+    ev_set_system(mut ctx, "TargetFrameworkVersion", "v10.0".clone(), ploc.clone())
+    ev_set_system(mut ctx, "TargetFrameworkMoniker", ".NETCoreApp,Version=v10.0".clone(), ploc.clone())
+    ev_set_system(mut ctx, "AssemblyName", asm.clone(), ploc.clone())
+
+    let version_prefix = ctx.props.get("VersionPrefix") ?? "1.0.0"
+    let version_suffix = ctx.props.get("VersionSuffix") ?? ""
+    let version = if ev_user_set(ctx, "Version") {
+        ctx.props.get("Version") ?? "1.0.0"
+    } else if version_suffix.is_empty() {
+        version_prefix.clone()
+    } else {
+        "$version_prefix-$version_suffix"
+    }
+    ev_set_system(mut ctx, "Version", version, ploc.clone())
+
+    if (ctx.props.get("Company") ?? "").trim().is_empty() { ev_set_system(mut ctx, "Company", asm.clone(), ploc.clone()) }
+    if (ctx.props.get("Product") ?? "").trim().is_empty() { ev_set_system(mut ctx, "Product", asm.clone(), ploc.clone()) }
+    if (ctx.props.get("Authors") ?? "").trim().is_empty() { ev_set_system(mut ctx, "Authors", asm.clone(), ploc.clone()) }
+    if (ctx.props.get("AssemblyTitle") ?? "").trim().is_empty() { ev_set_system(mut ctx, "AssemblyTitle", asm.clone(), ploc.clone()) }
+    if !ev_user_set(ctx, "Copyright") { ev_set_system(mut ctx, "Copyright", "".clone(), ploc.clone()) }
+    if !ev_user_set(ctx, "Description") { ev_set_system(mut ctx, "Description", "".clone(), ploc.clone()) }
+
+    let tf_raw = ctx.props.get("TargetFramework") ?? ""
+    let tf = if tf_raw.trim().is_empty() { "net10.0".clone() } else { tf_raw.trim().clone() }
+    let append_tfm = (ctx.props.get("AppendTargetFrameworkToOutputPath") ?? "true") != "false"
+    let base_out = x_ensure_trailing_slash(ctx.props.get("BaseOutputPath") ?? "bin\\")
+    let base_obj = x_ensure_trailing_slash(ctx.props.get("BaseIntermediateOutputPath") ?? "obj\\")
+    let derived_out = if append_tfm { "${base_out}${config}/${tf}/" } else { "${base_out}${config}/" }
+    let derived_obj = "${base_obj}${config}/${tf}/"
+    if !ev_user_set(ctx, "OutputPath") {
+        ev_set_system(mut ctx, "OutputPath", derived_out.clone(), ploc.clone())
+    } else {
+        let op = x_ensure_trailing_slash(x_slashes(ctx.props.get("OutputPath") ?? derived_out.clone()))
+        ev_set_system(mut ctx, "OutputPath", op, ploc.clone())
+    }
+    let out_path = ctx.props.get("OutputPath") ?? derived_out
+    if !ev_user_set(ctx, "OutDir") {
+        ev_set_system(mut ctx, "OutDir", out_path.clone(), ploc.clone())
+    }
+    if !ev_user_set(ctx, "IntermediateOutputPath") {
+        ev_set_system(mut ctx, "IntermediateOutputPath", derived_obj.clone(), ploc.clone())
+    } else {
+        let ip = x_ensure_trailing_slash(x_slashes(ctx.props.get("IntermediateOutputPath") ?? derived_obj.clone()))
+        ev_set_system(mut ctx, "IntermediateOutputPath", ip, ploc.clone())
+    }
+    let target_dir = x_ensure_trailing_slash(x_full_path(ctx.project_dir.clone(), out_path))
+    let target_ext = ".dll".clone()
+    if !ev_user_set(ctx, "TargetExt") {
+        ev_set_system(mut ctx, "TargetExt", target_ext, ploc.clone())
+    }
+    let target_ext_final = ctx.props.get("TargetExt") ?? ".dll".clone()
+    let target_name = if ev_user_set(ctx, "TargetName") { ctx.props.get("TargetName") ?? asm.clone() } else { asm.clone() }
+    if !ev_user_set(ctx, "TargetDir") { ev_set_system(mut ctx, "TargetDir", target_dir, ploc.clone()) }
+    if !ev_user_set(ctx, "TargetName") { ev_set_system(mut ctx, "TargetName", target_name, ploc.clone()) }
+    // Recompute TargetPath from final TargetDir/TargetName/TargetExt unless the user set it.
+    let final_path = if ev_user_set(ctx, "TargetPath") {
+        ctx.props.get("TargetPath") ?? ""
+    } else {
+        "${ctx.props.get("TargetDir") ?? ""}${ctx.props.get("TargetName") ?? ""}${ctx.props.get("TargetExt") ?? ""}"
+    }
+    if !ev_user_set(ctx, "TargetPath") { ev_set_system(mut ctx, "TargetPath", final_path, ploc.clone()) }
+
+    let defines = ev_append_define(ctx.props.get("DefineConstants") ?? "TRACE", config.clone())
+    ev_set_system(mut ctx, "DefineConstants", defines, ploc)
+}
+
+fn ev_finalize(mut ctx: EvalCtx, doc_line: u32, doc_col: u32) {
+    let ploc = ev_loc(ctx.project_path.clone(), doc_line, doc_col)
+    ev_validate_project(mut ctx, doc_line, doc_col, ploc.clone())
+    ev_derive(mut ctx, ploc)
+}
+
+fn ev_finalize_implicit_constraints(mut ctx: EvalCtx) {
+    // Keep empty defaults present in the property table for parity with SDK queries.
+    let loc = ev_loc(ctx.project_path.clone(), 0u32, 0u32)
+    for name in ["TargetFrameworks", "WarnOn", "NoWarn", "Nullable", "LangVersion", "ImplicitUsings", "OtherFlags", "Copyright", "Description", "FSharpCoreImplicitPackageVersion"] {
+        if ctx.props.get(name).is_none() {
+            ev_set_system(mut ctx, name, "".clone(), loc.clone())
+        }
+    }
+}
+
+/// Evaluate one .fsproj (with nearest Directory.Build.props/targets and explicit imports).
+pub fn eval_project(path: str, options: EvalOptions) -> ProjectEval needs { std.sys.Fs } {
+    let abs = ev_abs_path(path)
+    let dir = x_dirname(abs.clone())
+    let name = ev_file_stem(x_basename(abs.clone()))
+    let init_props = PropertyMap.new()
+    let ctx = EvalCtx {
+        project_path: abs.clone()
+        project_dir: dir.clone()
+        project_name: name.clone()
+        props: init_props
+        items: Vec.new<EvalItem>()
+        errors: Vec.new<ProjectError>()
+        imports: Vec.new<str>()
+        stack: Vec.new<str>()
+        globals: options.globals.clone()
+        user_set: Map.new<str, str>()
+        docs: Vec.new<XmlDocEntry>()
+        pending_items: Vec.new<PendingItemGroup>()
+        current_doc: 0u32
+    }
+    ev_seed_defaults(mut ctx)
+
+    match ev_find_directory_file(dir.clone(), "Directory.Build.props".clone()) {
+        .Some(p) => {
+            ctx.imports.push(p.clone())
+            ev_eval_xml_file(mut ctx, p, false)
+        }
+        .None => ()
+    }
+    match ev_find_directory_file(dir.clone(), "Directory.Packages.props".clone()) {
+        .Some(p) => {
+            ctx.imports.push(p.clone())
+            ev_eval_xml_file(mut ctx, p, false)
+        }
+        .None => ()
+    }
+    ev_eval_xml_file(mut ctx, abs.clone(), true)
+    ev_derive(mut ctx, ev_loc(ctx.project_path.clone(), 1u32, 1u32))
+    match ev_find_directory_file(dir.clone(), "Directory.Build.targets".clone()) {
+        .Some(p) => {
+            ctx.imports.push(p.clone())
+            ev_eval_xml_file(mut ctx, p, false)
+        }
+        .None => ()
+    }
+    ev_finalize(mut ctx, 1u32, 1u32)
+    ev_finalize_implicit_constraints(mut ctx)
+    // Implicit SDK items are conceptually first in item order (from SDK props),
+    // but their conditions read final properties, matching MSBuild's property pass
+    // before its item pass.
+    ctx.items = ev_prepend_implicit_items(ctx)
+    ev_eval_pending_items(mut ctx)
+    ProjectEval {
+        path: abs
+        dir
+        name
+        properties: ctx.props
+        items: ctx.items
+        imports: ctx.imports
+        errors: ctx.errors
+    }
+}

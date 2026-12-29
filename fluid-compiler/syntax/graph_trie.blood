@@ -1,0 +1,949 @@
+/// Trie construction and dependency resolution for the GraphChecking slice.
+///
+/// Ported from:
+/// - `Driver/GraphChecking/Types.fs`
+/// - `Driver/GraphChecking/TrieMapping.fs`
+/// - `Driver/GraphChecking/DependencyResolution.fs`
+///
+/// File index sets are represented as sorted, duplicate-free `Vec<u32>` values and
+/// identifier-path sets as sorted, duplicate-free `Vec<Vec<str>>` values. This keeps
+/// every query/result deterministic while matching the reference set-based semantics.
+namespace syntax.graph
+
+/// Combines the file name, index and parsed syntax tree of a file in a project.
+pub struct FileInProject {
+    pub idx: u32
+    pub file_name: str
+    pub parsed_input: syntax.ParsedInput
+}
+
+pub fn FileInProject.is_script(file: FileInProject) -> bool {
+    match file.parsed_input {
+        syntax.ParsedInput.ImplFile(impl_file) => match impl_file {
+            syntax.ParsedImplFileInput.ParsedImplFileInput { is_script, .. } => is_script
+        }
+        syntax.ParsedInput.SigFile(_) => false
+    }
+}
+
+/// There is a subtle difference between a module and namespace.
+/// A namespace does not necessarily expose a set of dependent files; only when it
+/// exposes types that could later be inferred.
+pub enum TrieNodeInfo {
+    Root { files: Vec<u32> }
+    Module { name: str, file: u32 }
+    Namespace {
+        name: str
+        files_expose_types: Vec<u32>
+        files_without_types: Vec<u32>
+    }
+}
+
+pub fn TrieNodeInfo.files(info: TrieNodeInfo) -> Vec<u32> {
+    match info {
+        TrieNodeInfo.Root { files } => normalize_files(files)
+        TrieNodeInfo.Module { file, .. } => {
+            let out = Vec.with_capacity<u32>(1u64)
+            out.push(file)
+            out
+        }
+        TrieNodeInfo.Namespace { files_expose_types, .. } => normalize_files(files_expose_types)
+    }
+}
+
+pub fn TrieNodeInfo.name(info: TrieNodeInfo) -> Option<str> {
+    match info {
+        TrieNodeInfo.Root { .. } => .None
+        TrieNodeInfo.Module { name, .. } => .Some(name.clone())
+        TrieNodeInfo.Namespace { name, .. } => .Some(name.clone())
+    }
+}
+
+pub struct TrieNode {
+    pub current: TrieNodeInfo
+    pub children: Vec<(str, TrieNode)>
+}
+
+pub fn TrieNode.empty() -> TrieNode {
+    TrieNode {
+        current: TrieNodeInfo.Root { files: Vec.new<u32>() }
+        children: Vec.new<(str, TrieNode)>()
+    }
+}
+
+pub fn TrieNode.root(files: Vec<u32>) -> TrieNode {
+    TrieNode {
+        current: TrieNodeInfo.Root { files: normalize_files(files) }
+        children: Vec.new<(str, TrieNode)>()
+    }
+}
+
+pub fn TrieNode.root_with_children(files: Vec<u32>, children: Vec<(str, TrieNode)>) -> TrieNode {
+    TrieNode {
+        current: TrieNodeInfo.Root { files: normalize_files(files) }
+        children: sort_children(children)
+    }
+}
+
+pub fn TrieNode.module_node(name: str, file: u32, children: Vec<(str, TrieNode)>) -> TrieNode {
+    TrieNode {
+        current: TrieNodeInfo.Module { name: name.clone(), file }
+        children: sort_children(children)
+    }
+}
+
+pub fn TrieNode.namespace_node(
+    name: str,
+    files_expose_types: Vec<u32>,
+    files_without_types: Vec<u32>,
+    children: Vec<(str, TrieNode)>,
+) -> TrieNode {
+    TrieNode {
+        current: TrieNodeInfo.Namespace {
+            name: name.clone()
+            files_expose_types: normalize_files(files_expose_types)
+            files_without_types: normalize_files(files_without_types)
+        }
+        children: sort_children(children)
+    }
+}
+
+pub fn TrieNode.files(node: TrieNode) -> Vec<u32> {
+    TrieNodeInfo.files(node.current)
+}
+
+/// Find a direct child by identifier.
+pub fn TrieNode.find_child(node: TrieNode, name: str) -> Option<TrieNode> {
+    let i = 0u64
+    while i < node.children.len() {
+        match node.children[i] {
+            (child_name, child) => {
+                if child_name == name {
+                    return .Some(child.clone())
+                }
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn TrieNode.has_child(node: TrieNode, name: str) -> bool {
+    TrieNode.find_child(node, name).is_some()
+}
+
+/// A significant construct found in the syntax tree of a file.
+pub enum FileContentEntry {
+    /// Any toplevel namespace a file might have.
+    /// In case a file has `module X.Y.Z`, then `X.Y` is considered to be the toplevel namespace.
+    TopLevelNamespace { path: Vec<str>, content: Vec<FileContentEntry> }
+    /// The `open X.Y.Z` syntax.
+    OpenStatement { path: Vec<str> }
+    /// Any identifier with more than one piece; the last part is excluded.
+    PrefixedIdentifier { path: Vec<str> }
+    /// Nested module scopes its open statements without leaking them to the outer scope.
+    NestedModule { name: str, nested_content: Vec<FileContentEntry> }
+    /// A single identifier that could be the name of a module.
+    ModuleName { name: str }
+    /// Synthetic marker standing in for a type/exception declaration when building
+    /// tries directly from synthetic `FileContent` (the AST trie builder derives the
+    /// same exposure from `syntax.SynModuleDecl.Types`/`Exception`).
+    TypeDeclaration { name: str }
+}
+
+pub struct FileContent {
+    pub file_name: str
+    pub idx: u32
+    pub content: Vec<FileContentEntry>
+}
+
+pub struct FileContentQueryState {
+    pub own_namespace: Option<Vec<str>>
+    pub opened_namespaces: Vec<Vec<str>>
+    pub namespaces_opened_in_nested_modules: Vec<Vec<str>>
+    pub found_dependencies: Vec<u32>
+}
+
+pub fn FileContentQueryState.create(files_at_root: Vec<u32>) -> FileContentQueryState {
+    FileContentQueryState {
+        own_namespace: .None
+        opened_namespaces: Vec.new<Vec<str>>()
+        namespaces_opened_in_nested_modules: Vec.new<Vec<str>>()
+        found_dependencies: normalize_files(files_at_root)
+    }
+}
+
+pub fn FileContentQueryState.add_own_namespace(
+    state: FileContentQueryState,
+    ns: Vec<str>,
+    files: Option<Vec<u32>>,
+) -> FileContentQueryState {
+    let next = state.clone()
+    next.own_namespace = .Some(ns.clone())
+    match files {
+        .Some(found) => {
+            next.found_dependencies = union_files(next.found_dependencies, found)
+        }
+        .None => ()
+    }
+    next
+}
+
+pub fn FileContentQueryState.add_dependencies(
+    state: FileContentQueryState,
+    files: Vec<u32>,
+) -> FileContentQueryState {
+    let next = state.clone()
+    next.found_dependencies = union_files(next.found_dependencies, files)
+    next
+}
+
+pub fn FileContentQueryState.add_open_namespace(
+    state: FileContentQueryState,
+    path: Vec<str>,
+    files: Option<Vec<u32>>,
+) -> FileContentQueryState {
+    let next = state.clone()
+    next.opened_namespaces = insert_path_sorted(next.opened_namespaces, path)
+    match files {
+        .Some(found) => {
+            next.found_dependencies = union_files(next.found_dependencies, found)
+        }
+        .None => ()
+    }
+    next
+}
+
+pub fn FileContentQueryState.open_namespaces(state: FileContentQueryState) -> Vec<Vec<str>> {
+    match state.own_namespace {
+        .None => normalize_paths(state.opened_namespaces)
+        .Some(own_ns) => insert_path_sorted(state.opened_namespaces, own_ns)
+    }
+}
+
+pub enum QueryTrieNodeResult {
+    /// No node was found for the path in the trie.
+    NodeDoesNotExist
+    /// A node was found but it yielded no file links.
+    NodeDoesNotExposeData
+    /// A node was found with one or more file links.
+    NodeExposesData { files: Vec<u32> }
+}
+
+// ---------------------------------------------------------------------------
+// Sorted-set helpers
+// ---------------------------------------------------------------------------
+
+fn normalize_files(files: Vec<u32>) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    for file in files {
+        out = file_insert_sorted(out, file)
+    }
+    out
+}
+
+fn file_insert_sorted(xs: Vec<u32>, x: u32) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(xs.len() + 1u64)
+    let inserted = false
+    for y in xs {
+        if !inserted && x < y {
+            out.push(x)
+            inserted = true
+        }
+        if y != x {
+            out.push(y)
+        }
+    }
+    if !inserted {
+        out.push(x)
+    }
+    out
+}
+
+fn union_files(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    let out = normalize_files(a)
+    for x in b {
+        out = file_insert_sorted(out, x)
+    }
+    out
+}
+
+fn contains_file(xs: Vec<u32>, x: u32) -> bool {
+    let i = 0u64
+    while i < xs.len() {
+        if xs[i] == x {
+            return true
+        }
+        if xs[i] > x {
+            return false
+        }
+        i += 1u64
+    }
+    false
+}
+
+fn overlaps_files(a: Vec<u32>, b: Vec<u32>) -> bool {
+    for x in a {
+        if contains_file(b, x) {
+            return true
+        }
+    }
+    false
+}
+
+fn filter_files_less(xs: Vec<u32>, limit: u32) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    for x in xs {
+        if x < limit {
+            out.push(x)
+        }
+    }
+    out
+}
+
+fn path_order(a: Vec<str>, b: Vec<str>) -> std.Ordering {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    let i = 0u64
+    while i < n {
+        match util.compare_str_utf16(a[i], b[i]) {
+            .Less => return .Less
+            .Greater => return .Greater
+            .Equal => ()
+        }
+        i += 1u64
+    }
+    if a.len() == b.len() {
+        .Equal
+    } else if a.len() < b.len() {
+        .Less
+    } else {
+        .Greater
+    }
+}
+
+fn insert_path_sorted(xs: Vec<Vec<str>>, path: Vec<str>) -> Vec<Vec<str>> {
+    let out = Vec.with_capacity<Vec<str>>(xs.len() + 1u64)
+    let inserted = false
+    for existing in xs {
+        if inserted {
+            out.push(existing.clone())
+        } else {
+            match path_order(existing, path) {
+                .Equal => {
+                    out.push(existing.clone())
+                    inserted = true
+                }
+                .Greater => {
+                    out.push(path.clone())
+                    out.push(existing.clone())
+                    inserted = true
+                }
+                .Less => out.push(existing.clone())
+            }
+        }
+    }
+    if !inserted {
+        out.push(path.clone())
+    }
+    out
+}
+
+fn normalize_paths(paths: Vec<Vec<str>>) -> Vec<Vec<str>> {
+    let out = Vec.new<Vec<str>>()
+    for path in paths {
+        out = insert_path_sorted(out, path)
+    }
+    out
+}
+
+fn union_paths(a: Vec<Vec<str>>, b: Vec<Vec<str>>) -> Vec<Vec<str>> {
+    let out = normalize_paths(a)
+    for path in b {
+        out = insert_path_sorted(out, path)
+    }
+    out
+}
+
+fn concat_paths(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out = Vec.with_capacity<str>(a.len() + b.len())
+    for part in a {
+        out.push(part.clone())
+    }
+    for part in b {
+        out.push(part.clone())
+    }
+    out
+}
+
+fn take_path(path: Vec<str>, n: u64) -> Vec<str> {
+    let out = Vec.with_capacity<str>(n)
+    let i = 0u64
+    while i < n {
+        out.push(path[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+fn single_path(name: str) -> Vec<str> {
+    let out = Vec.with_capacity<str>(1u64)
+    out.push(name.clone())
+    out
+}
+
+fn sort_children(children: Vec<(str, TrieNode)>) -> Vec<(str, TrieNode)> {
+    let out = children.clone()
+    out.sort_by { a, b => util.compare_str_utf16(a.0, b.0) }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// TrieMapping
+// ---------------------------------------------------------------------------
+
+pub fn is_any_attribute_auto_open(attributes: Vec<syntax.SynAttributeList>) -> bool {
+    syntax.find_syn_attribute("AutoOpen", attributes)
+}
+
+fn is_global_namespace(kind: syntax.SynModuleOrNamespaceKind) -> bool {
+    match kind {
+        .GlobalNamespace => true
+        _ => false
+    }
+}
+
+/// Checks to see if the top level ModuleOrNamespace exposes content that could be
+/// inferred by any subsequent files. This happens for `namespace global` or a
+/// module with a single identifier name and the `[<AutoOpen>]` attribute.
+pub fn does_file_expose_content_to_the_root(ast: syntax.ParsedInput) -> bool {
+    match ast {
+        syntax.ParsedInput.SigFile(contents) => match contents {
+            syntax.ParsedSigFileInput.ParsedSigFileInput { contents: modules, .. } => {
+                for module_or_namespace in modules {
+                    match module_or_namespace {
+                        syntax.SynModuleOrNamespaceSig.SynModuleOrNamespaceSig { attribs, long_id, kind, .. } => {
+                            if (is_any_attribute_auto_open(attribs) && long_id.len() < 2u64)
+                                || is_global_namespace(kind)
+                            {
+                                return true
+                            }
+                        }
+                    }
+                }
+                false
+            }
+        }
+        syntax.ParsedInput.ImplFile(contents) => match contents {
+            syntax.ParsedImplFileInput.ParsedImplFileInput { contents: modules, .. } => {
+                for module_or_namespace in modules {
+                    match module_or_namespace {
+                        syntax.SynModuleOrNamespace.SynModuleOrNamespace { attribs, long_id, kind, .. } => {
+                            if (is_any_attribute_auto_open(attribs) && long_id.len() < 2u64)
+                                || is_global_namespace(kind)
+                            {
+                                return true
+                            }
+                        }
+                    }
+                }
+                false
+            }
+        }
+    }
+}
+
+/// Merge all the accumulator Trie nodes into the current Trie node.
+pub fn merge_trie_nodes(accumulator_trie: TrieNode, current_trie: TrieNode) -> TrieNode {
+    let next_node_info: TrieNodeInfo = match (accumulator_trie.current, current_trie.current) {
+        (TrieNodeInfo.Root { files: acc_files }, TrieNodeInfo.Root { files: current_files }) => {
+            TrieNodeInfo.Root { files: union_files(acc_files, current_files) }
+        }
+        (
+            TrieNodeInfo.Namespace { name, files_expose_types: acc_expose, files_without_types: acc_without },
+            TrieNodeInfo.Namespace {
+                name: _name
+                files_expose_types: cur_expose
+                files_without_types: cur_without
+            },
+        ) => {
+            TrieNodeInfo.Namespace {
+                name: name.clone()
+                files_expose_types: union_files(acc_expose, cur_expose)
+                files_without_types: union_files(acc_without, cur_without)
+            }
+        }
+        // Edge case from dotnet/fsharp#15985: keep the namespace because it can
+        // still have nested children, and add the module file to its exposing set.
+        (
+            TrieNodeInfo.Namespace { name, files_expose_types, files_without_types, .. },
+            TrieNodeInfo.Module { name: _name, file },
+        ) => {
+            TrieNodeInfo.Namespace {
+                name: name.clone()
+                files_expose_types: file_insert_sorted(files_expose_types, file)
+                files_without_types: normalize_files(files_without_types)
+            }
+        }
+        (
+            TrieNodeInfo.Module { name: _name, file },
+            TrieNodeInfo.Namespace { name, files_expose_types, files_without_types },
+        ) => {
+            TrieNodeInfo.Namespace {
+                name: name.clone()
+                files_expose_types: file_insert_sorted(files_expose_types, file)
+                files_without_types: normalize_files(files_without_types)
+            }
+        }
+        // Multiple files define the same module name in the same namespace.
+        // Promote to a Namespace node so both file indices are preserved.
+        (
+            TrieNodeInfo.Module { name, file: file1 },
+            TrieNodeInfo.Module { name: _name, file: file2 },
+        ) => {
+            TrieNodeInfo.Namespace {
+                name: name.clone()
+                files_expose_types: union_files(
+                    { let one = Vec.with_capacity<u32>(1u64); one.push(file1); one },
+                    {
+                        let two = Vec.with_capacity<u32>(1u64)
+                        two.push(file2)
+                        two
+                    },
+                )
+                files_without_types: Vec.new<u32>()
+            }
+        }
+        _ => accumulator_trie.current.clone(),
+    }
+
+    let children = accumulator_trie.children.clone()
+    let current_children = current_trie.children.clone()
+    for child in current_children {
+        match child {
+            (key, current_child) => {
+                let found_index: Option<u64> = Option.None
+                let i = 0u64
+                while i < children.len() {
+                    if children[i].0 == key {
+                        found_index = Option.Some(i)
+                        break
+                    }
+                    i += 1u64
+                }
+                match found_index {
+                    .Some(idx) => {
+                        let merged_child = merge_trie_nodes(children[idx].1.clone(), current_child)
+                        children[idx] = (key.clone(), merged_child)
+                    }
+                    .None => {
+                        children.push((key.clone(), current_child.clone()))
+                    }
+                }
+            }
+        }
+    }
+
+    TrieNode { current: next_node_info, children: sort_children(children) }
+}
+
+/// Build the child trie entries for nested modules directly inside a FileContent
+/// declaration list. Only `NestedModule` entries produce trie nodes.
+fn mk_trie_children_from_content(file_index: u32, content: Vec<FileContentEntry>) -> Vec<(str, TrieNode)> {
+    let out = Vec.new<(str, TrieNode)>()
+    for entry in content {
+        match entry {
+            FileContentEntry.NestedModule { name, nested_content } => {
+                let children = mk_trie_children_from_content(file_index, nested_content)
+                let node = TrieNode {
+                    current: TrieNodeInfo.Module { name: name.clone(), file: file_index }
+                    children: children
+                }
+                out.push((name.clone(), node.clone()))
+            }
+            _ => ()
+        }
+    }
+    sort_children(out)
+}
+
+fn content_exposes_types(content: Vec<FileContentEntry>) -> bool {
+    for entry in content {
+        match entry {
+            FileContentEntry.TypeDeclaration { .. } => return true
+            _ => ()
+        }
+    }
+    false
+}
+
+/// Concrete port of `processSynModuleOrNamespace` for `FileContentEntry` declarations.
+pub fn process_syn_module_or_namespace(
+    file_index: u32,
+    name: Vec<str>,
+    attributes: Vec<syntax.SynAttributeList>,
+    kind: syntax.SynModuleOrNamespaceKind,
+    has_types_or_auto_open_nested_modules: bool,
+    decls: Vec<FileContentEntry>,
+) -> TrieNode {
+    let is_namespace = match kind {
+        .AnonModule => false
+        .NamedModule => false
+        .DeclaredNamespace => true
+        .GlobalNamespace => true
+    }
+
+    if name.len() == 0u64 {
+        return TrieNode {
+            current: TrieNodeInfo.Root { files: Vec.new<u32>() }
+            children: Vec.new<(str, TrieNode)>()
+        }
+    }
+
+    let decl_children = mk_trie_children_from_content(file_index, decls)
+    let last_index = name.len() - 1u64
+    let last_name = name[last_index].clone()
+
+    let current = if is_namespace {
+        let expose = Vec.new<u32>()
+        let without = Vec.new<u32>()
+        if has_types_or_auto_open_nested_modules {
+            expose.push(file_index)
+        } else {
+            without.push(file_index)
+        }
+        TrieNodeInfo.Namespace {
+            name: last_name.clone()
+            files_expose_types: expose
+            files_without_types: without
+        }
+    } else {
+        TrieNodeInfo.Module { name: last_name.clone(), file: file_index }
+    }
+
+    let node = TrieNode { current: current, children: decl_children }
+
+    // Build the path backwards. Every non-final segment is a namespace node.
+    let child_node = node
+    let child_key = last_name.clone()
+    let i = last_index
+    while i > 0u64 {
+        i -= 1u64
+        let segment = name[i].clone()
+        let expose = Vec.new<u32>()
+        let without = Vec.new<u32>()
+        let is_parent_of_final = i + 1u64 == last_index
+        let top_level_auto_open = is_any_attribute_auto_open(attributes)
+        if is_parent_of_final && top_level_auto_open && !is_namespace {
+            expose.push(file_index)
+        } else {
+            without.push(file_index)
+        }
+        let children = Vec.with_capacity<(str, TrieNode)>(1u64)
+        children.push((child_key.clone(), child_node.clone()))
+        child_node = TrieNode {
+            current: TrieNodeInfo.Namespace {
+                name: segment.clone()
+                files_expose_types: expose
+                files_without_types: without
+            }
+            children: children
+        }
+        child_key = segment
+    }
+
+    let root_children = Vec.with_capacity<(str, TrieNode)>(1u64)
+    root_children.push((child_key, child_node))
+    TrieNode {
+        current: TrieNodeInfo.Root { files: Vec.new<u32>() }
+        children: root_children
+    }
+}
+
+fn trie_for_file_content(file: FileContent) -> TrieNode {
+    let result = TrieNode.empty()
+    for entry in file.content.clone() {
+        match entry {
+            FileContentEntry.TopLevelNamespace { path, content } => {
+                let file_trie = if path.len() == 0u64 {
+                    TrieNode {
+                        current: TrieNodeInfo.Root { files: Vec.new<u32>() }
+                        children: mk_trie_children_from_content(file.idx, content)
+                    }
+                } else {
+                    process_syn_module_or_namespace(
+                        file.idx,
+                        path,
+                        Vec.new<syntax.SynAttributeList>(),
+                        syntax.SynModuleOrNamespaceKind.DeclaredNamespace,
+                        content_exposes_types(content),
+                        content,
+                    )
+                }
+                result = merge_trie_nodes(result, file_trie)
+            }
+            FileContentEntry.NestedModule { name, nested_content } => {
+                let file_trie = process_syn_module_or_namespace(
+                    file.idx,
+                    single_path(name),
+                    Vec.new<syntax.SynAttributeList>(),
+                    syntax.SynModuleOrNamespaceKind.NamedModule,
+                    true,
+                    nested_content,
+                )
+                result = merge_trie_nodes(result, file_trie)
+            }
+            _ => ()
+        }
+    }
+    result
+}
+
+/// Build the cumulative trie for all files in index order.
+pub fn mk_trie_for_file_content(files: Vec<FileContent>) -> TrieNode {
+    let ordered = files.clone()
+    ordered.sort_by { a, b => a.idx.cmp(b.idx) }
+    let result = TrieNode.empty()
+    for file in ordered {
+        let file_trie = trie_for_file_content(file)
+        result = merge_trie_nodes(result, file_trie)
+    }
+    result
+}
+
+// ---------------------------------------------------------------------------
+// DependencyResolution
+// ---------------------------------------------------------------------------
+
+/// Find a path from a starting TrieNode and return the end node or None.
+pub fn query_trie_partial(trie: TrieNode, path: Vec<str>) -> Option<TrieNode> {
+    let current = trie.clone()
+    let i = 0u64
+    while i < path.len() {
+        match TrieNode.find_child(current, path[i]) {
+            .Some(child) => current = child
+            .None => return .None
+        }
+        i += 1u64
+    }
+    .Some(current)
+}
+
+fn map_node_to_query_result(node: Option<TrieNode>) -> QueryTrieNodeResult {
+    match node {
+        .Some(final_node) => {
+            let files = TrieNode.files(final_node)
+            if files.len() == 0u64 {
+                QueryTrieNodeResult.NodeDoesNotExposeData
+            } else {
+                QueryTrieNodeResult.NodeExposesData { files: files }
+            }
+        }
+        .None => QueryTrieNodeResult.NodeDoesNotExist
+    }
+}
+
+/// Find a path in the Trie.
+pub fn query_trie(trie: TrieNode, path: Vec<str>) -> QueryTrieNodeResult {
+    map_node_to_query_result(query_trie_partial(trie, path))
+}
+
+/// Same as `query_trie` but combines two path parts.
+pub fn query_trie_dual(trie: TrieNode, path1: Vec<str>, path2: Vec<str>) -> QueryTrieNodeResult {
+    let node: Option<TrieNode> = match query_trie_partial(trie, path1) {
+        .Some(intermediate) => query_trie_partial(intermediate, path2)
+        .None => Option.None
+    }
+    map_node_to_query_result(node)
+}
+
+/// Process a namespace declaration.
+pub fn process_namespace_declaration(
+    trie: TrieNode,
+    path: Vec<str>,
+    state: FileContentQueryState,
+) -> FileContentQueryState {
+    match query_trie(trie, path.clone()) {
+        QueryTrieNodeResult.NodeDoesNotExist => state.clone()
+        QueryTrieNodeResult.NodeDoesNotExposeData => {
+            FileContentQueryState.add_own_namespace(state, path, .None)
+        }
+        QueryTrieNodeResult.NodeExposesData { files } => {
+            FileContentQueryState.add_own_namespace(state, path, .Some(files))
+        }
+    }
+}
+
+/// Process an `open` statement.
+pub fn process_open_path(
+    trie: TrieNode,
+    path: Vec<str>,
+    state: FileContentQueryState,
+) -> FileContentQueryState {
+    match query_trie(trie, path.clone()) {
+        QueryTrieNodeResult.NodeDoesNotExist => state.clone()
+        QueryTrieNodeResult.NodeDoesNotExposeData => {
+            FileContentQueryState.add_open_namespace(state, path, .None)
+        }
+        QueryTrieNodeResult.NodeExposesData { files } => {
+            FileContentQueryState.add_open_namespace(state, path, .Some(files))
+        }
+    }
+}
+
+/// Process an identifier query result.
+pub fn process_identifier(
+    query_result: QueryTrieNodeResult,
+    state: FileContentQueryState,
+) -> FileContentQueryState {
+    match query_result {
+        QueryTrieNodeResult.NodeDoesNotExist => state.clone()
+        QueryTrieNodeResult.NodeDoesNotExposeData => state.clone()
+        QueryTrieNodeResult.NodeExposesData { files } => {
+            FileContentQueryState.add_dependencies(state, files)
+        }
+    }
+}
+
+/// Fold a FileContentEntry into a FileContentQueryState.
+pub fn process_state_entry(
+    trie: TrieNode,
+    state: FileContentQueryState,
+    entry: FileContentEntry,
+) -> FileContentQueryState {
+    match entry {
+        FileContentEntry.TopLevelNamespace { path, content } => {
+            let current = if path.len() == 0u64 {
+                state.clone()
+            } else {
+                process_namespace_declaration(trie, path, state)
+            }
+            let folded = current
+            for child in content {
+                folded = process_state_entry(trie, folded, child)
+            }
+            folded
+        }
+        FileContentEntry.OpenStatement { path } => {
+            // Open statement can directly reference a file or be a partial open
+            // statement; both need processing.
+            let open_ns = FileContentQueryState.open_namespaces(state)
+            let current = process_open_path(trie, path.clone(), state)
+            let folded = current
+            for existing_open in open_ns {
+                let extended = concat_paths(existing_open, path)
+                folded = process_open_path(trie, extended, folded)
+            }
+            folded
+        }
+        FileContentEntry.PrefixedIdentifier { path } => {
+            if path.len() == 0u64 {
+                state.clone()
+            } else {
+                let open_ns = FileContentQueryState.open_namespaces(state)
+                let folded = state.clone()
+                let take_parts = 1u64
+                while take_parts <= path.len() {
+                    let prefix = take_path(path, take_parts)
+                    let full_result = query_trie_dual(trie, Vec.new<str>(), prefix.clone())
+                    folded = process_identifier(full_result, folded)
+                    for existing_open in open_ns {
+                        let query_result = query_trie_dual(trie, existing_open, prefix)
+                        folded = process_identifier(query_result, folded)
+                    }
+                    take_parts += 1u64
+                }
+                folded
+            }
+        }
+        FileContentEntry.NestedModule { name: _name, nested_content } => {
+            // Open statements in the nested module must not affect the outer state.
+            let nested_state = state.clone()
+            for nested_entry in nested_content {
+                nested_state = process_state_entry(trie, nested_state, nested_entry)
+            }
+            let next = state.clone()
+            next.found_dependencies = union_files(state.found_dependencies, nested_state.found_dependencies)
+            next.namespaces_opened_in_nested_modules = union_paths(
+                nested_state.opened_namespaces,
+                nested_state.namespaces_opened_in_nested_modules,
+            )
+            next
+        }
+        FileContentEntry.ModuleName { name } => {
+            let state_after_full = process_identifier(query_trie(trie, single_path(name)), state)
+            match state.own_namespace {
+                .None => state_after_full
+                .Some(ns) => {
+                    let query_result = query_trie_dual(trie, ns, single_path(name))
+                    process_identifier(query_result, state_after_full)
+                }
+            }
+        }
+        FileContentEntry.TypeDeclaration { name: _name } => state.clone()
+    }
+}
+
+/// Process all top-level entries of a FileContent, starting from state.
+pub fn process_file_content(
+    trie: TrieNode,
+    state: FileContentQueryState,
+    file_content: FileContent,
+) -> FileContentQueryState {
+    let current = state.clone()
+    for entry in file_content.content {
+        current = process_state_entry(trie, current, entry)
+    }
+    current
+}
+
+/// For a given file's content, collect missing ("ghost") file dependencies that
+/// the core resolution did not return but are required to satisfy the type checker.
+pub fn collect_ghost_dependencies(
+    file_index: u32,
+    trie: TrieNode,
+    result: FileContentQueryState,
+) -> Vec<u32> {
+    let paths = union_paths(result.opened_namespaces, result.namespaces_opened_in_nested_modules)
+    let out = Vec.new<u32>()
+    for path in paths {
+        match query_trie_partial(trie, path) {
+            .None => ()
+            .Some(node) => {
+                match node.current {
+                    TrieNodeInfo.Root { .. } => ()
+                    TrieNodeInfo.Module { .. } => ()
+                    TrieNodeInfo.Namespace { files_expose_types, files_without_types, .. } => {
+                        let defining = union_files(files_expose_types, files_without_types)
+                        if !overlaps_files(defining, result.found_dependencies) {
+                            let found = false
+                            for candidate in defining {
+                                if !found && candidate < file_index {
+                                    out = file_insert_sorted(out, candidate)
+                                    found = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Resolve dependencies for one file against a trie of preceding files.
+pub fn get_dependent_files(trie: TrieNode, file_content: FileContent) -> Vec<u32> {
+    let files_from_root = filter_files_less(TrieNode.files(trie), file_content.idx)
+    let initial = FileContentQueryState.create(files_from_root)
+    let result = process_file_content(trie, initial, file_content)
+    filter_files_less(normalize_files(result.found_dependencies), file_content.idx)
+}
+
+/// Resolve dependencies including ghost dependencies for unused namespace opens.
+pub fn get_dependent_files_with_ghosts(trie: TrieNode, file_content: FileContent) -> Vec<u32> {
+    let files_from_root = filter_files_less(TrieNode.files(trie), file_content.idx)
+    let initial = FileContentQueryState.create(files_from_root)
+    let result = process_file_content(trie, initial, file_content)
+    let ghosts = collect_ghost_dependencies(file_content.idx, trie, result)
+    filter_files_less(union_files(result.found_dependencies, ghosts), file_content.idx)
+}

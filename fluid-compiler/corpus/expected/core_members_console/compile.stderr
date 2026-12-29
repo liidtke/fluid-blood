@@ -1,0 +1,10 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/members/console/console2.fs(1,1): error FS1205: The use of '#light "off"' or '#indent "off"' is no longer supported
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/members/console/console2.fs(36,3): error FS0010: Unexpected keyword 'begin' in type definition
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/members/console/console2.fs(39,5): error FS0010: Incomplete structured construct at or before this point in implementation file
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/members/console/console2.fs(37,5): info FS3520: XML comment is not placed on a valid language element.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/members/console/console2.fs(46,5): info FS3520: XML comment is not placed on a valid language element.

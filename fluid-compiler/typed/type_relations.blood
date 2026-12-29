@@ -1,0 +1,507 @@
+/// Type relations over the imported typed-tree world. Port slice of
+/// `Checking/TypeRelations.fs`: ref/obj predicates, definite subsumption,
+/// feasible equivalence and feasible coercions.
+namespace typed.tt
+
+// ---------------------------------------------------------------------------
+// Enum
+// ---------------------------------------------------------------------------
+
+pub enum CanCoerce {
+    CanCoerce
+    NoCoerce
+}
+
+// ---------------------------------------------------------------------------
+// Local core-type reference helpers
+// ---------------------------------------------------------------------------
+
+fn tr_core_assembly_name(w: ImportWorld) -> str {
+    match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+}
+
+fn tr_primary_assembly_name(w: ImportWorld) -> str {
+    match w.primary_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => {
+            let i = 0u64
+            while i < w.assemblies.len() {
+                if !w.assemblies[i].is_fsharp {
+                    return w.assemblies[i].name.clone()
+                }
+                i += 1u64
+            }
+            "System.Runtime".clone()
+        }
+    }
+}
+
+fn tr_core_name(w: ImportWorld, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: tr_core_assembly_name(w), path } }
+}
+
+fn tr_sys_name(w: ImportWorld, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(2u64)
+    path.push("System".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: tr_primary_assembly_name(w), path } }
+}
+
+fn tr_ty_nullness(w: ImportWorld, ty: TType) -> NullnessInfo {
+    match strip_ty_eqns(w, ty) {
+        .App { nullness, .. } => nullness
+        .Fun { nullness, .. } => nullness
+        .Var { nullness, .. } => nullness
+        _ => known_without_null(w)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reference / object predicates
+// ---------------------------------------------------------------------------
+
+fn tr_entity_is_il_value_type(td: il.ILTypeDef) -> bool {
+    // ValueType = 2, Enum = 8
+    (td.additional_flags & 10u32) != 0u32
+}
+
+fn tr_is_struct_or_enum_tycon_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, .. } => match resolve_entity_ref_id(w, tcref, 0i64) {
+            .Some(id) => {
+                let ed = w.model.entity(id)
+                match ed.il_def {
+                    .Some(td) => tr_entity_is_il_value_type(td),
+                    .None => match ed.tycon_repr {
+                        .FSharp { kind, .. } => match kind {
+                            .Record | .Union => (ed.flags & 32u64) != 0u64
+                            .Struct | .Enum => true
+                            _ => false
+                        }
+                        _ => false
+                    }
+                }
+            }
+            .None => false
+        }
+        _ => false
+    }
+}
+
+fn tr_is_known_unresolved_ref_name(name: str) -> bool {
+    // Primitive aliases from FSharp.Core signatures reference the `netstandard`
+    // facade; their IL definitions are not imported into the world.
+    match name {
+        "Object" | "String" | "Exception" | "Array" | "Type" | "Delegate" | "MulticastDelegate" | "ValueType" | "Enum" => true
+        _ => false
+    }
+}
+
+fn tr_is_unresolved_system_ref(w: ImportWorld, tcref: EntityRef) -> bool {
+    match resolve_entity_ref_id(w, tcref.clone(), 0i64) {
+        .Some(_) => false
+        .None => match tcref {
+            .NonLocal { nlr } => nlr.path.len() == 2u64 &&
+                nlr.path[0u64] == "System" &&
+                tr_is_known_unresolved_ref_name(nlr.path[1u64].clone()),
+            .Local { .. } => false
+        }
+    }
+}
+
+fn tr_is_il_reference_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty.clone()) {
+        .App { tcref, .. } => match resolve_entity_ref_id(w, tcref.clone(), 0i64) {
+            .Some(id) => {
+                let ed = w.model.entity(id)
+                match ed.il_def {
+                    .Some(td) => !tr_entity_is_il_value_type(td),
+                    .None => is_array_ty(w, ty)
+                }
+            }
+            .None => tr_is_unresolved_system_ref(w, tcref)
+        }
+        _ => false
+    }
+}
+
+fn tr_is_fsharp_obj_model_ref_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, .. } => match resolve_entity_ref_id(w, tcref, 0i64) {
+            .Some(id) => {
+                let ed = w.model.entity(id)
+                match ed.tycon_repr {
+                    .FSharp { kind, .. } => match kind {
+                        .Class | .Interface | .Delegate { .. } => true
+                        _ => false
+                    }
+                    _ => false
+                }
+            }
+            .None => false
+        }
+        _ => false
+    }
+}
+
+fn tr_is_unit_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, .. } => {
+            tycon_ref_eq(w, tcref.clone(), tr_core_name(w, "unit")) ||
+            tycon_ref_eq(w, tcref, tr_core_name(w, "Unit"))
+        }
+        _ => false
+    }
+}
+
+fn tr_is_ref_anon_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .Anon { anon_info, .. } => !w.model.anon(anon_info).is_struct
+        _ => false
+    }
+}
+
+/// Reference: `isRefTy` in `TypedTreeOps`.
+pub fn is_ref_ty(w: ImportWorld, ty: TType) -> bool {
+    if tr_is_struct_or_enum_tycon_ty(w, ty.clone()) { return false }
+    is_union_ty(w, ty.clone()) ||
+    is_ref_tuple_ty(w, ty.clone()) ||
+    is_recd_ty(w, ty.clone()) ||
+    tr_is_il_reference_ty(w, ty.clone()) ||
+    is_fun_type(w, ty.clone()) ||
+    is_repr_hidden_ty(w, ty.clone()) ||
+    tr_is_fsharp_obj_model_ref_ty(w, ty.clone()) ||
+    tr_is_unit_ty(w, ty.clone()) ||
+    tr_is_ref_anon_ty(w, ty)
+}
+
+fn tr_is_obj_tcref(w: ImportWorld, tcref: EntityRef) -> bool {
+    if tycon_ref_eq(w, tcref.clone(), tr_core_name(w, "obj")) { return true }
+    if tycon_ref_eq(w, tcref.clone(), tr_sys_name(w, "Object")) { return true }
+    // FSharp.Core primitive aliases strip to `System.Object` in the `netstandard`
+    // facade assembly; accept that path as the System.Object alias too.
+    match tcref {
+        .NonLocal { nlr } => nlr.path.len() == 2u64 &&
+            nlr.path[0u64] == "System" &&
+            nlr.path[1u64] == "Object",
+        .Local { .. } => false
+    }
+}
+
+/// Reference: `isObjTyAnyNullness` in `TypedTreeOps`.
+pub fn is_obj_ty_any_nullness(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, .. } => tr_is_obj_tcref(w, tcref)
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Definite subsumption
+// ---------------------------------------------------------------------------
+
+/// Reference: `TypeDefinitelySubsumesTypeNoCoercion`.
+pub fn type_definitely_subsumes_type_no_coercion(
+    ndeep: i64,
+    w: ImportWorld,
+    ty1: TType,
+    ty2: TType,
+) -> bool fails { ImportError } {
+    if ndeep > 100i64 { return false }
+    if type_equiv(w, ty1.clone(), ty2.clone()) { return true }
+    let t1 = strip_ty_eqns(w, ty1)
+    let t2 = strip_ty_eqns(w, ty2)
+    // F# reference types are subtypes of type 'obj'.
+    if is_obj_ty_any_nullness(w, t1.clone()) && is_ref_ty(w, t2.clone()) {
+        return true
+    }
+    if is_app_ty(w, t2.clone()) && is_ref_ty(w, t2.clone()) {
+        // Follow the supertype chain.
+        match get_super_type_of_type(w, t2.clone())? {
+            .Some(sup) => {
+                if type_definitely_subsumes_type_no_coercion(ndeep + 1i64, w, t1.clone(), sup)? {
+                    return true
+                }
+            }
+            .None => ()
+        }
+        // Follow the interface hierarchy.
+        if is_interface_ty(w, t1.clone()) {
+            let interfaces = get_immediate_interfaces_of_type(w, .Yes, t2.clone())?
+            for intf in interfaces {
+                if type_definitely_subsumes_type_no_coercion(ndeep + 1i64, w, t1.clone(), intf.clone())? {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Feasible equivalence
+// ---------------------------------------------------------------------------
+
+fn tr_strip_all(w: ImportWorld, strip_measures: bool, ty: TType) -> TType {
+    if strip_measures {
+        let erased = strip_ty_eqns_and_erase(w, true, ty)
+        strip_measures_from_ty(w, erased)
+    } else {
+        strip_ty_eqns(w, ty)
+    }
+}
+
+fn tr_anon_info_eq(w: ImportWorld, id1: u32, id2: u32) -> bool {
+    if id1 == id2 { return true }
+    let a = w.model.anon(id1)
+    let b = w.model.anon(id2)
+    if a.is_struct != b.is_struct { return false }
+    if a.assembly != b.assembly { return false }
+    if a.names.len() != b.names.len() { return false }
+    let i = 0u64
+    while i < a.names.len() {
+        if a.names[i].text != b.names[i].text { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Reference: `TypesFeasiblyEquivalent`.
+pub fn types_feasibly_equivalent(
+    strip_measures: bool,
+    ndeep: i64,
+    w: ImportWorld,
+    ty1: TType,
+    ty2: TType,
+) -> bool {
+    if ndeep > 100i64 { return false }
+    let t1 = tr_strip_all(w, strip_measures, ty1)
+    let t2 = tr_strip_all(w, strip_measures, ty2)
+    match (t1, t2) {
+        (.Measure { .. }, .Measure { .. }) => true,
+        (.Var { .. }, _) => true,
+        (_, .Var { .. }) => true,
+        (.App { tcref: tc1, tinst: l1, .. }, .App { tcref: tc2, tinst: l2, .. }) => {
+            if !tycon_ref_eq(w, tc1, tc2) { return false }
+            if l1.len() != l2.len() { return false }
+            let ok = true
+            let i = 0u64
+            while i < l1.len() {
+                if !types_feasibly_equivalent(
+                    strip_measures,
+                    ndeep + 1i64,
+                    w,
+                    l1[i].clone(),
+                    l2[i].clone(),
+                ) {
+                    ok = false
+                    break
+                }
+                i += 1u64
+            }
+            ok
+        }
+        (.Anon { anon_info: a1, tys: l1 }, .Anon { anon_info: a2, tys: l2 }) => {
+            if !tr_anon_info_eq(w, a1, a2) { return false }
+            if l1.len() != l2.len() { return false }
+            let ok = true
+            let i = 0u64
+            while i < l1.len() {
+                if !types_feasibly_equivalent(
+                    strip_measures,
+                    ndeep + 1i64,
+                    w,
+                    l1[i].clone(),
+                    l2[i].clone(),
+                ) {
+                    ok = false
+                    break
+                }
+                i += 1u64
+            }
+            ok
+        }
+        (.Tuple { is_struct: s1, tys: l1 }, .Tuple { is_struct: s2, tys: l2 }) => {
+            if s1 != s2 { return false }
+            if l1.len() != l2.len() { return false }
+            let ok = true
+            let i = 0u64
+            while i < l1.len() {
+                if !types_feasibly_equivalent(
+                    strip_measures,
+                    ndeep + 1i64,
+                    w,
+                    l1[i].clone(),
+                    l2[i].clone(),
+                ) {
+                    ok = false
+                    break
+                }
+                i += 1u64
+            }
+            ok
+        }
+        (.Fun { domain: d1, range: r1, .. }, .Fun { domain: d2, range: r2, .. }) => {
+            types_feasibly_equivalent(
+                strip_measures,
+                ndeep + 1i64,
+                w,
+                d1.get().clone(),
+                d2.get().clone(),
+            ) &&
+            types_feasibly_equivalent(
+                strip_measures,
+                ndeep + 1i64,
+                w,
+                r1.get().clone(),
+                r2.get().clone(),
+            )
+        }
+        _ => false
+    }
+}
+
+/// Reference: `TypesFeasiblyEquiv`.
+pub fn types_feasibly_equiv(ndeep: i64, w: ImportWorld, ty1: TType, ty2: TType) -> bool {
+    types_feasibly_equivalent(false, ndeep, w, ty1, ty2)
+}
+
+/// Reference: `TypesFeasiblyEquivStripMeasures`.
+pub fn types_feasibly_equiv_strip_measures(w: ImportWorld, ty1: TType, ty2: TType) -> bool {
+    types_feasibly_equivalent(true, 0i64, w, ty1, ty2)
+}
+
+// ---------------------------------------------------------------------------
+// Feasible subsumption
+// ---------------------------------------------------------------------------
+
+/// Reference: `TypeFeasiblySubsumesType`.
+pub fn type_feasibly_subsumes_type(
+    ndeep: i64,
+    w: ImportWorld,
+    ty1: TType,
+    can_coerce: CanCoerce,
+    ty2: TType,
+) -> bool fails { ImportError } {
+    if ndeep > 100i64 { return false }
+    let t1 = strip_ty_eqns(w, ty1)
+    let t2 = strip_ty_eqns(w, ty2)
+    match (t1.clone(), t2.clone()) {
+        (.Measure { .. }, .Measure { .. }) => true,
+        (.Var { .. }, _) => true,
+        (_, .Var { .. }) => true,
+        (.App { tcref: tc1, tinst: l1, .. }, .App { tcref: tc2, tinst: l2, .. })
+            if tycon_ref_eq(w, tc1.clone(), tc2.clone()) => {
+            if l1.len() != l2.len() { return false }
+            let ok = true
+            let i = 0u64
+            while i < l1.len() {
+                if !types_feasibly_equiv(ndeep, w, l1[i].clone(), l2[i].clone()) {
+                    ok = false
+                    break
+                }
+                i += 1u64
+            }
+            ok
+        }
+        (.Tuple { .. }, .Tuple { .. })
+        | (.Anon { .. }, .Anon { .. })
+        | (.Fun { .. }, .Fun { .. }) => {
+            types_feasibly_equiv(ndeep, w, t1, t2)
+        }
+        _ => {
+            let can = can_coerce is .CanCoerce
+            // F# reference types are subtypes of type 'obj'.
+            if is_obj_ty_any_nullness(w, t1.clone()) && (can || is_ref_ty(w, t2.clone())) {
+                true
+            } else {
+                let super_ok = false
+                if is_app_ty(w, t2.clone()) && (can || is_ref_ty(w, t2.clone())) {
+                    match get_super_type_of_type(w, t2.clone())? {
+                        .Some(sup) => {
+                            if type_feasibly_subsumes_type(
+                                ndeep + 1i64,
+                                w,
+                                t1.clone(),
+                                .NoCoerce,
+                                sup,
+                            )? {
+                                super_ok = true
+                            }
+                        }
+                        .None => ()
+                    }
+                }
+                if super_ok {
+                    true
+                } else {
+                    // See if any interface in the hierarchy of ty2 subsumes ty1.
+                    let interfaces = get_immediate_interfaces_of_type(w, .Yes, t2.clone())?
+                    let found = false
+                    for intf in interfaces {
+                        if type_feasibly_subsumes_type(
+                            ndeep + 1i64,
+                            w,
+                            t1.clone(),
+                            .NoCoerce,
+                            intf.clone(),
+                        )? {
+                            found = true
+                            break
+                        }
+                    }
+                    found
+                }
+            }
+        }
+    }
+}
+
+/// Reference: `TypeFeasiblySubsumesTypeWithSupertypeCheck`.
+pub fn type_feasibly_subsumes_type_with_supertype_check(
+    ndeep: i64,
+    w: ImportWorld,
+    ty1: TType,
+    ty2: TType,
+) -> bool fails { ImportError } {
+    match get_super_type_of_type(w, ty2)? {
+        .None => false,
+        .Some(sup) => type_feasibly_subsumes_type(ndeep + 1i64, w, ty1, .NoCoerce, sup)?
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unique feasible supertype
+// ---------------------------------------------------------------------------
+
+/// Reference: `FindUniqueFeasibleSupertype`.
+pub fn find_unique_feasible_supertype(
+    w: ImportWorld,
+    ty1: TType,
+    ty2: TType,
+) -> Option<TType> fails { ImportError } {
+    let n2 = tr_ty_nullness(w, ty2.clone())
+    let supertypes = Vec.new<TType>()
+    match get_super_type_of_type(w, ty2.clone())? {
+        .Some(sup) => supertypes.push(sup)
+        .None => ()
+    }
+    let interfaces = get_immediate_interfaces_of_type(w, .Yes, ty2.clone())?
+    for intf in interfaces {
+        supertypes.push(intf.clone())
+    }
+    for candidate in supertypes {
+        if type_feasibly_subsumes_type(0i64, w, ty1.clone(), .NoCoerce, candidate.clone())? {
+            return Option.Some(add_nullness_to_ty(w, candidate, n2))
+        }
+    }
+    Option.None
+}

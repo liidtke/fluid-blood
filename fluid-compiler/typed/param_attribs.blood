@@ -1,0 +1,375 @@
+/// Optional/caller/reflected parameter attribute analysis (port slice of
+/// `Checking/infos.fs`: OptionalArgInfo, CallerInfo, ReflectedArgInfo,
+/// ParamAttribs and CrackParamAttribsInfo).
+namespace typed.tt
+
+pub enum OptionalArgCallerSideValue {
+    Constant { value: il.ILFieldInit }
+    DefaultValue
+    MissingValue
+    WrapperForIDispatch
+    WrapperForIUnknown
+    PassByRef { ty: TType, inner: Box<OptionalArgCallerSideValue> }
+}
+
+pub enum OptionalArgInfo {
+    NotOptional
+    CalleeSide
+    CallerSide { value: OptionalArgCallerSideValue }
+}
+
+pub fn is_optional_arg_info(info: OptionalArgInfo) -> bool {
+    match info {
+        .NotOptional => false
+        _ => true
+    }
+}
+
+pub enum CallerInfo {
+    NoCallerInfo
+    CallerLineNumber
+    CallerMemberName
+    CallerFilePath
+}
+
+pub enum ReflectedArgInfo {
+    None
+    Quote { value: bool }
+}
+
+pub fn reflected_arg_auto_quote(info: ReflectedArgInfo) -> bool {
+    match info {
+        .None => false
+        .Quote { .. } => true
+    }
+}
+
+pub struct ParamAttribs {
+    pub is_param_array: bool
+    pub is_in_arg: bool
+    pub is_out_arg: bool
+    pub opt_arg_info: OptionalArgInfo
+    pub caller_info: CallerInfo
+    pub refl_arg_info: ReflectedArgInfo
+}
+
+fn oa_core_ref(w: ImportWorld, path: Vec<str>) -> EntityRef {
+    let asm = match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path: path.clone() } }
+}
+
+fn oa_core_named(w: ImportWorld, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    oa_core_ref(w, path)
+}
+
+fn oa_primary_name(w: ImportWorld, name: str) -> EntityRef {
+    let asm = match w.primary_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => {
+            let found_name = "System.Runtime".clone()
+            let j = 0u64
+            while j < w.assemblies.len() {
+                if !w.assemblies[j].is_fsharp {
+                    found_name = w.assemblies[j].name.clone()
+                    break
+                }
+                j += 1u64
+            }
+            found_name
+        }
+    }
+    let path = Vec.with_capacity<str>(2u64)
+    path.push("System".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path } }
+}
+
+fn oa_tcref_is_object(w: ImportWorld, tcref: EntityRef) -> bool {
+    if tycon_ref_eq(w, tcref.clone(), oa_core_named(w, "obj")) { return true }
+    if tycon_ref_eq(w, tcref.clone(), oa_primary_name(w, "Object")) { return true }
+    match tcref.clone() {
+        .NonLocal { nlr } => {
+            if nlr.path.len() == 2u64 && nlr.path[0u64] == "System" && nlr.path[1u64] == "Object" {
+                return true
+            }
+        }
+        .Local { .. } => ()
+    }
+    match resolve_entity_ref_id(w, tcref, 0i64) {
+        .Some(id) => w.model.entity(id).logical_name == "Object",
+        .None => false
+    }
+}
+
+fn oa_is_obj_ty_any_nullness(w: ImportWorld, ty: TType) -> bool {
+    match ty.clone() {
+        .App { tcref, .. } => if oa_tcref_is_object(w, tcref) { return true }
+        _ => ()
+    }
+    match try_app_ty(w, ty) {
+        .Some((tcref, _)) => oa_tcref_is_object(w, tcref),
+        .None => false
+    }
+}
+
+fn oa_dest_byref_ty(w: ImportWorld, ty: TType) -> Option<TType> {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, tinst, .. } => {
+            if tinst.len() == 0u64 { return Option.None }
+            if tycon_ref_eq(w, tcref.clone(), oa_core_named(w, "byref`2")) ||
+               tycon_ref_eq(w, tcref.clone(), oa_core_named(w, "byref`1")) ||
+               tycon_ref_eq(w, tcref.clone(), oa_core_named(w, "inref`1")) ||
+               tycon_ref_eq(w, tcref, oa_core_named(w, "outref`1")) {
+                Option.Some(tinst[0u64].clone())
+            } else {
+                Option.None
+            }
+        }
+        _ => Option.None
+    }
+}
+
+fn oa_byref_kind_matches(w: ImportWorld, ty: TType, kind: str) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, tinst, .. } => {
+            if tinst.len() != 2u64 { return false }
+            if !tycon_ref_eq(w, tcref, oa_core_named(w, "byref`2")) { return false }
+            let tag = tinst[1u64].clone()
+            let path = Vec.with_capacity<str>(5u64)
+            path.push("Microsoft".clone())
+            path.push("FSharp".clone())
+            path.push("Core".clone())
+            path.push("ByRefKinds".clone())
+            path.push(kind.clone())
+            let target = oa_core_ref(w, path)
+            match try_tcref_of_app_ty(w, tag.clone()) {
+                .Some(tref) => tycon_ref_eq(w, tref, target),
+                .None => false
+            }
+        }
+        _ => false
+    }
+}
+
+fn oa_analyze_optional_type(w: ImportWorld, ty: TType, param: il.ILParameter, depth: i64) -> OptionalArgCallerSideValue fails { ImportError } {
+    if depth > 32i64 { return .MissingValue }
+    if is_byref_ty(w, ty.clone()) {
+        match oa_dest_byref_ty(w, ty) {
+            .Some(inner) => {
+                let rec_val = oa_analyze_optional_type(w, inner.clone(), param.clone(), depth + 1i64)?
+                return OptionalArgCallerSideValue.PassByRef { ty: inner, inner: Box.new(rec_val) }
+            }
+            .None => ()
+        }
+    }
+    if oa_is_obj_ty_any_nullness(w, ty.clone()) {
+        match param.marshal.clone() {
+            .Some(.IUnknown) | .Some(.IDispatch) | .Some(.Interface) => {
+                return OptionalArgCallerSideValue.Constant { value: .Null }
+            }
+            _ => ()
+        }
+        if il_attrs_have_flag(param.custom_attrs.clone(), WK_IL_IUNKNOWN_CONSTANT) {
+            return OptionalArgCallerSideValue.WrapperForIUnknown
+        }
+        if il_attrs_have_flag(param.custom_attrs.clone(), WK_IL_IDISPATCH_CONSTANT) {
+            return OptionalArgCallerSideValue.WrapperForIDispatch
+        }
+        return OptionalArgCallerSideValue.MissingValue
+    }
+    OptionalArgCallerSideValue.DefaultValue
+}
+
+pub fn optional_arg_info_from_il_parameter(
+    w: ImportWorld,
+    scope: il.ILScopeRef,
+    tinst: Vec<TType>,
+    param: il.ILParameter,
+) -> OptionalArgInfo fails { ImportError } {
+    if !param.is_optional { return .NotOptional }
+    match param.default.clone() {
+        .Some(v) => .CallerSide { value: .Constant { value: v } }
+        .None => {
+            let ty = import_il_type_rescoped(w, scope, tinst, param.ty.clone())?
+            let analyzed = oa_analyze_optional_type(w, ty, param.clone(), 0i64)?
+            .CallerSide { value: analyzed }
+        }
+    }
+}
+
+fn oa_const_to_field_init(c: Const) -> Option<il.ILFieldInit> {
+    match c {
+        .String { value } => Option.Some(.String { value: value.clone() })
+        .Bool { value } => Option.Some(.Bool { value })
+        .Char { value } => Option.Some(.Char { value })
+        .SByte { value } => Option.Some(.Int8 { value })
+        .Byte { value } => Option.Some(.UInt8 { value })
+        .Int16 { value } => Option.Some(.Int16 { value })
+        .UInt16 { value } => Option.Some(.UInt16 { value })
+        .Int32 { value } => Option.Some(.Int32 { value })
+        .UInt32 { value } => Option.Some(.UInt32 { value })
+        .Int64 { value } => Option.Some(.Int64 { value })
+        .UInt64 { value } => Option.Some(.UInt64 { value })
+        .Single { bits } => Option.Some(.Single { bits })
+        .Double { bits } => Option.Some(.Double { bits })
+        _ => Option.None
+    }
+}
+
+pub fn optional_arg_value_of_default_parameter_value_attrib(
+    attrib: Attrib,
+) -> Option<Expr> {
+    match attrib {
+        .Attrib { unnamed_args, .. } => {
+            if unnamed_args.len() == 0u64 { return Option.None }
+            match unnamed_args[0u64].clone() {
+                .AttribExpr { evaluated, .. } => match evaluated {
+                    .Const { .. } => Option.Some(evaluated)
+                    _ => Option.None
+                }
+            }
+        }
+    }
+}
+
+pub fn optional_arg_field_init_for_default_parameter_value_attrib(
+    attrib: Attrib,
+) -> Option<il.ILFieldInit> {
+    match optional_arg_value_of_default_parameter_value_attrib(attrib) {
+        .Some(.Const { value, .. }) => oa_const_to_field_init(value)
+        _ => Option.None
+    }
+}
+
+fn oa_is_option_int32_ty(w: ImportWorld, ty: TType) -> bool {
+    match strip_ty_eqns(w, ty) {
+        .App { tcref, tinst, .. } => {
+            if tinst.len() != 1u64 { return false }
+            let is_opt =
+                tycon_ref_eq(w, tcref.clone(), oa_core_named(w, "option`1")) ||
+                tycon_ref_eq(w, tcref.clone(), oa_core_named(w, "Option`1")) ||
+                match resolve_entity_ref_id(w, tcref.clone(), 0i64) {
+                    .Some(id) => {
+                        let ln = w.model.entity(id).logical_name
+                        ln == "option`1" || ln == "Option`1" || ln == "option" || ln == "Option"
+                    }
+                    .None => false
+                }
+            if !is_opt { return false }
+            let elem = tinst[0u64].clone()
+            if type_equiv(w, elem.clone(), TType.App {
+                tcref: oa_core_named(w, "int")
+                tinst: Vec.new<TType>()
+                nullness: known_without_null(w)
+            }) { return true }
+            match try_tcref_of_app_ty(w, elem) {
+                .Some(tref) => match resolve_entity_ref_id(w, tref, 0i64) {
+                    .Some(id) => {
+                        let ln = w.model.entity(id).logical_name
+                        ln == "int" || ln == "int32" || ln == "Int32"
+                    }
+                    .None => false
+                }
+                .None => false
+            }
+        }
+        _ => false
+    }
+}
+
+pub fn crack_param_attribs_info(
+    w: ImportWorld,
+    ty: TType,
+    arg_info: ArgReprInfo,
+) -> ParamAttribs {
+    let attribs = arg_info.attribs.clone()
+    let is_param_array = attribs_have_val_flag(w, WK_VAL_PARAM_ARRAY, attribs.clone())
+
+    let refl_arg_info = if attribs_have_val_flag(w, WK_VAL_REFLECTED_DEFINITION_TRUE, attribs.clone()) {
+        ReflectedArgInfo.Quote { value: true }
+    } else if attribs_have_val_flag(w, WK_VAL_REFLECTED_DEFINITION_FALSE, attribs.clone()) {
+        ReflectedArgInfo.Quote { value: false }
+    } else {
+        ReflectedArgInfo.None
+    }
+
+    let is_byref = is_byref_ty(w, ty.clone())
+    let is_out_arg =
+        (attribs_have_val_flag(w, WK_VAL_OUT, attribs.clone()) && is_byref) ||
+        oa_byref_kind_matches(w, ty.clone(), "Out".clone())
+    let is_in_arg =
+        (attribs_have_val_flag(w, WK_VAL_IN, attribs.clone()) && is_byref) ||
+        oa_byref_kind_matches(w, ty.clone(), "In".clone())
+
+    let is_callee_side = attribs_have_val_flag(w, WK_VAL_OPTIONAL_ARGUMENT, attribs.clone())
+    let is_caller_side = attribs_have_val_flag(w, WK_VAL_OPTIONAL, attribs.clone())
+    let opt_arg_info = if is_callee_side {
+        OptionalArgInfo.CalleeSide
+    } else if is_caller_side {
+        match try_find_val_attrib_by_flag(w, WK_VAL_DEFAULT_PARAMETER_VALUE, attribs.clone()) {
+            .None => {
+                let v = if oa_is_obj_ty_any_nullness(w, ty.clone()) {
+                    OptionalArgCallerSideValue.MissingValue
+                } else {
+                    OptionalArgCallerSideValue.DefaultValue
+                }
+                OptionalArgInfo.CallerSide { value: v }
+            }
+            .Some(attr) => {
+                let mut_res: OptionalArgInfo = .NotOptional
+                match optional_arg_value_of_default_parameter_value_attrib(attr.clone()) {
+                    .Some(.Const { ty: ty2, .. }) => {
+                        if !type_equiv(w, ty2, ty.clone()) {
+                            mut_res = .NotOptional
+                        } else {
+                            match optional_arg_field_init_for_default_parameter_value_attrib(attr.clone()) {
+                                .Some(fi) => mut_res = .CallerSide { value: .Constant { value: fi } }
+                                .None => mut_res = .NotOptional
+                            }
+                        }
+                    }
+                    _ => mut_res = .NotOptional
+                }
+                mut_res
+            }
+        }
+    } else {
+        OptionalArgInfo.NotOptional
+    }
+
+    let has_line = attribs_have_val_flag(w, WK_VAL_CALLER_LINE_NUMBER, attribs.clone())
+    let has_file = attribs_have_val_flag(w, WK_VAL_CALLER_FILE_PATH, attribs.clone())
+    let has_member = attribs_have_val_flag(w, WK_VAL_CALLER_MEMBER_NAME, attribs.clone())
+    let caller_info = if !has_line && !has_file && !has_member {
+        CallerInfo.NoCallerInfo
+    } else if has_line && !has_file && !has_member {
+        CallerInfo.CallerLineNumber
+    } else if !has_line && has_file && !has_member {
+        CallerInfo.CallerFilePath
+    } else if !has_line && !has_file && has_member {
+        CallerInfo.CallerMemberName
+    } else if !has_line && has_file && has_member {
+        CallerInfo.CallerFilePath
+    } else if oa_is_option_int32_ty(w, ty) {
+        CallerInfo.CallerFilePath
+    } else {
+        CallerInfo.CallerLineNumber
+    }
+
+    ParamAttribs {
+        is_param_array
+        is_in_arg
+        is_out_arg
+        opt_arg_info
+        caller_info
+        refl_arg_info
+    }
+}

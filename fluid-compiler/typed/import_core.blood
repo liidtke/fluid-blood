@@ -1,0 +1,1171 @@
+/// Import of .NET metadata into the typed-tree model (M5 foundation; primary slice of
+/// `Checking/import.fs`). Assemblies from IL metadata are represented as namespaces,
+/// entities with `ILTypeDef` metadata and generic parameters; IL types are converted to
+/// F# `TType`, with the reference `improveType` aliases for core .NET/F# types.
+namespace typed.tt
+
+@derive(Show)
+pub struct ImportError {
+    pub message: str
+}
+
+pub struct ForwarderEntry {
+    pub path: Vec<str>
+    pub target: EntityRef
+}
+
+pub struct ImportedAssembly {
+    pub name: str
+    pub scope: il.ILScopeRef
+    pub root: u32
+    pub is_fsharp: bool
+    pub forwarders: Vec<ForwarderEntry>
+}
+
+pub struct ImportWorld {
+    pub model: PickleModel
+    pub assemblies: Vec<ImportedAssembly>
+    pub primary_assembly: Option<u32>
+    pub fsharp_core_assembly: Option<u32>
+    pub lang_feature_nullness: bool
+    pub check_nullness: bool
+}
+
+pub fn ImportWorld.new_empty() -> ImportWorld {
+    ImportWorld {
+        model: PickleModel.new(0u32, 0u32, 0u32, 0u32)
+        assemblies: Vec.new<ImportedAssembly>()
+        primary_assembly: Option.None
+        fsharp_core_assembly: Option.None
+        lang_feature_nullness: true
+        check_nullness: true
+    }
+}
+
+pub fn ImportWorld.from_fsharp_core(move u: UnpickledCcuInfo, scope: il.ILScopeRef) -> ImportWorld {
+    let name = match scope {
+        .Assembly { assembly_ref } => assembly_ref.name.clone()
+        _ => u.info.mspec.logical_name.clone()
+    }
+    let root = u.info.mspec_id
+    let assemblies = Vec.with_capacity<ImportedAssembly>(1u64)
+    assemblies.push(ImportedAssembly {
+        name
+        scope: scope.clone()
+        root
+        is_fsharp: true
+        forwarders: Vec.new<ForwarderEntry>()
+    })
+    ImportWorld {
+        model: u.model
+        assemblies
+        primary_assembly: Option.None
+        fsharp_core_assembly: Option.Some(0u32)
+        lang_feature_nullness: true
+        check_nullness: true
+    }
+}
+
+pub fn ImportWorld.set_primary_assembly(mut w: ImportWorld, name: str) fails { ImportError } {
+    match find_assembly_index(w, name) {
+        .Some(i) => w.primary_assembly = Option.Some(i)
+        .None => fail ImportError { message: "primary assembly not imported: $name" }
+    }
+}
+
+fn find_assembly_index(w: ImportWorld, name: str) -> Option<u32> {
+    let i = 0u64
+    while i < w.assemblies.len() {
+        if w.assemblies[i].name == name {
+            return Option.Some(i.to_u32())
+        }
+        i += 1u64
+    }
+    Option.None
+}
+
+fn path_prefix_eq(fp: Vec<str>, path: Vec<str>, prefix_len: u64) -> bool {
+    if fp.len() != prefix_len { return false }
+    let i = 0u64
+    while i < prefix_len {
+        if fp[i] != path[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn find_child_entity(w: ImportWorld, parent_id: u32, name: str) -> Option<u32> {
+    if parent_id.to_u64() >= w.model.entities.len() { return Option.None }
+    let parent = w.model.entity(parent_id)
+    for child in parent.modul_type.entities {
+        if child.to_u64() < w.model.entities.len() {
+            let ed = w.model.entity(child)
+            if ed.logical_name == name {
+                return Option.Some(child)
+            }
+        }
+    }
+    Option.None
+}
+
+fn resolve_entity_in_assembly(w: ImportWorld, asm_idx: u32, path: Vec<str>, depth: i64) -> Option<u32> {
+    if depth > 16 { return Option.None }
+    if asm_idx.to_u64() >= w.assemblies.len() { return Option.None }
+    let root = w.assemblies[asm_idx.to_u64()].root
+    let cur = root
+    let direct_ok = true
+    let i = 0u64
+    while i < path.len() {
+        match find_child_entity(w, cur, path[i]) {
+            .Some(id) => {
+                cur = id
+            }
+            .None => {
+                direct_ok = false
+                break
+            }
+        }
+        i += 1u64
+    }
+    if direct_ok && path.len() > 0u64 {
+        return Option.Some(cur)
+    }
+    // Try type forwarders by prefix path, then continue traversing nested segments.
+    let prefix_len: u64 = 1u64
+    while prefix_len <= path.len() {
+        let fwd = w.assemblies[asm_idx.to_u64()].forwarders
+        let f = 0u64
+        let matched = false
+        let target: Option<EntityRef> = Option.None
+        while f < fwd.len() {
+            let fp = fwd[f].path
+            if path_prefix_eq(fp, path, prefix_len) {
+                matched = true
+                target = Option.Some(fwd[f].target.clone())
+                break
+            }
+            f += 1u64
+        }
+        if matched {
+            let target_ref = target ?? EntityRef.Local { id: 0u32 }
+            match resolve_entity_ref_id(w, target_ref, depth + 1) {
+                .Some(target_id) => {
+                    let cur2 = target_id
+                    let j = prefix_len
+                    let ok = true
+                    while j < path.len() {
+                        match find_child_entity(w, cur2, path[j]) {
+                            .Some(id) => { cur2 = id }
+                            .None => { ok = false; break }
+                        }
+                        j += 1u64
+                    }
+                    if ok { return Option.Some(cur2) }
+                }
+                .None => ()
+            }
+        }
+        prefix_len += 1u64
+    }
+    Option.None
+}
+
+pub fn resolve_entity_ref_id(w: ImportWorld, e: EntityRef, depth: i64) -> Option<u32> {
+    match e {
+        .Local { id } => if id.to_u64() < w.model.entities.len() { Option.Some(id) } else { Option.None }
+        .NonLocal { nlr } => match find_assembly_index(w, nlr.assembly) {
+            .Some(idx) => resolve_entity_in_assembly(w, idx, nlr.path, depth)
+            .None => Option.None
+        }
+    }
+}
+
+pub fn ImportWorld.resolve_entity_id(w: ImportWorld, e: EntityRef) -> Option<u32> {
+    resolve_entity_ref_id(w, e, 0i64)
+}
+
+pub fn ImportWorld.resolve_entity(w: ImportWorld, e: EntityRef) -> Option<EntityData> {
+    match resolve_entity_ref_id(w, e, 0i64) {
+        .Some(id) => Option.Some(w.model.entity(id))
+        .None => Option.None
+    }
+}
+
+fn split_il_type_name(name: str) -> (Vec<str>, str) {
+    let n = name.len()
+    let last = -1i64
+    let i = 0u64
+    while i < n {
+        if name.byte(i) == 46u8 {
+            last = i.to_i64()
+        }
+        i += 1u64
+    }
+    if last < 0i64 {
+        return (Vec.new<str>(), name.clone())
+    }
+    let cut = last.to_u64()
+    let ns = Vec.new<str>()
+    let start = 0u64
+    let j = 0u64
+    while j < cut {
+        if name.byte(j) == 46u8 {
+            ns.push(name[start..j].clone())
+            start = j + 1u64
+        }
+        j += 1u64
+    }
+    if start < cut {
+        ns.push(name[start..cut].clone())
+    }
+    (ns, name[cut + 1u64..n].clone())
+}
+
+pub fn il_type_ref_path(tref: il.ILTypeRef) -> Vec<str> {
+    let out = Vec.new<str>()
+    if tref.enclosing.len() == 0u64 {
+        let (ns, nm) = split_il_type_name(tref.name)
+        for s in ns { out.push(s.clone()) }
+        out.push(nm)
+    } else {
+        let first = tref.enclosing[0u64]
+        let (ns, tname) = split_il_type_name(first)
+        for s in ns { out.push(s.clone()) }
+        out.push(tname)
+        let i = 1u64
+        while i < tref.enclosing.len() {
+            out.push(tref.enclosing[i].clone())
+            i += 1u64
+        }
+        out.push(tref.name.clone())
+    }
+    out
+}
+
+pub fn rescope_il_type_ref(viewed: il.ILScopeRef, t: il.ILTypeRef) -> il.ILTypeRef {
+    let s2 = rescope_il_scope_ref(viewed, t.scope)
+    il.ILTypeRef { scope: s2, enclosing: t.enclosing.clone(), name: t.name.clone() }
+}
+
+pub fn rescope_il_scope_ref(viewed: il.ILScopeRef, raw: il.ILScopeRef) -> il.ILScopeRef {
+    match (viewed, raw) {
+        (_, .Local) => viewed.clone()
+        (.Local, _) => raw
+        (_, .Module { .. }) => viewed.clone()
+        (.Module { .. }, _) => raw
+        _ => raw
+    }
+}
+
+pub fn rescope_il_type(viewed: il.ILScopeRef, ty: il.ILType) -> il.ILType {
+    let viewed = viewed.clone()
+    let ty = ty.clone()
+    match ty {
+        .Void => .Void
+        .Array { shape, elem } => .Array { shape, elem: rescope_il_type(viewed, elem) }
+        .Value { spec } => .Value { spec: rescope_il_type_spec(viewed, spec) }
+        .Boxed { spec } => .Boxed { spec: rescope_il_type_spec(viewed, spec) }
+        .Ptr { ty } => .Ptr { ty: rescope_il_type(viewed, ty) }
+        .Byref { ty } => .Byref { ty: rescope_il_type(viewed, ty) }
+        .FunctionPointer { sig } => .FunctionPointer {
+            sig: il.ILCallingSignature {
+                calling_conv: sig.calling_conv.clone()
+                arg_types: rescope_il_types(viewed, sig.arg_types)
+                return_type: rescope_il_type(viewed, sig.return_type)
+            }
+        }
+        .TypeVar { index } => .TypeVar { index }
+        .Modified { required, modifier, ty } => .Modified {
+            required
+            modifier: rescope_il_type_ref(viewed, modifier)
+            ty: rescope_il_type(viewed, ty)
+        }
+    }
+}
+
+pub fn rescope_il_type_spec(viewed: il.ILScopeRef, spec: il.ILTypeSpec) -> il.ILTypeSpec {
+    let viewed = viewed.clone()
+    let spec = spec.clone()
+    il.ILTypeSpec {
+        type_ref: rescope_il_type_ref(viewed, spec.type_ref)
+        generic_args: rescope_il_types(viewed, spec.generic_args)
+    }
+}
+
+pub fn rescope_il_types(viewed: il.ILScopeRef, tys: Vec<il.ILType>) -> Vec<il.ILType> {
+    let out = Vec.with_capacity<il.ILType>(tys.len())
+    for t in tys { out.push(rescope_il_type(viewed.clone(), t.clone())) }
+    out
+}
+
+fn scope_assembly_name(w: ImportWorld, scope: il.ILScopeRef) -> str fails { ImportError } {
+    match scope {
+        .Local => fail ImportError { message: "unresolved local IL scope" }
+        .Module { .. } => fail ImportError { message: "cannot import type from a netmodule" }
+        .Assembly { assembly_ref } => assembly_ref.name.clone()
+        .PrimaryAssembly => match w.primary_assembly {
+            .Some(i) => w.assemblies[i.to_u64()].name.clone()
+            .None => fail ImportError { message: "primary assembly not available while importing IL type" }
+        }
+    }
+}
+
+pub fn import_il_type_ref(w: ImportWorld, tref: il.ILTypeRef) -> EntityRef fails { ImportError } {
+    let asm = scope_assembly_name(w, tref.scope)?
+    let path = il_type_ref_path(tref)
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path } }
+}
+
+fn il_type_ref_in_scope(w: ImportWorld, current: il.ILScopeRef, tref: il.ILTypeRef) -> EntityRef fails { ImportError } {
+    import_il_type_ref(w, rescope_il_type_ref(current, tref))?
+}
+
+pub fn can_import_il_scope_ref(w: ImportWorld, s: il.ILScopeRef) -> bool {
+    match s {
+        .Local | .Module { .. } => true
+        .PrimaryAssembly => w.primary_assembly.is_some()
+        .Assembly { assembly_ref } => find_assembly_index(w, assembly_ref.name).is_some()
+    }
+}
+
+pub fn can_import_il_type_ref(w: ImportWorld, tref: il.ILTypeRef) -> bool {
+    can_import_il_scope_ref(w, tref.scope)
+}
+
+pub fn can_import_il_type(w: ImportWorld, ty: il.ILType) -> bool {
+    match ty {
+        .Void => true
+        .Array { elem, .. } => can_import_il_type(w, elem)
+        .Value { spec } | .Boxed { spec } => {
+            if !can_import_il_type_ref(w, spec.type_ref) { return false }
+            for a in spec.generic_args {
+                if !can_import_il_type(w, a) { return false }
+            }
+            true
+        }
+        .Byref { ty } => can_import_il_type(w, ty)
+        .Ptr { ty } => can_import_il_type(w, ty)
+        .FunctionPointer { .. } => true
+        .Modified { ty, .. } => can_import_il_type(w, ty)
+        .TypeVar { .. } => true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Entity construction helpers
+// ---------------------------------------------------------------------------
+
+fn known_without_null(w: ImportWorld) -> NullnessInfo {
+    if w.lang_feature_nullness { .WithoutNull } else { .Ambivalent }
+}
+
+fn known_ambivalent(w: ImportWorld) -> NullnessInfo {
+    .Ambivalent
+}
+
+fn comp_path_nested(p: CompilationPath, name: str, kind: ModuleOrNamespaceKind) -> CompilationPath {
+    let access = Vec.with_capacity<(str, ModuleOrNamespaceKind)>(p.access.len() + 1u64)
+    for x in p.access { access.push((x.0.clone(), x.1)) }
+    access.push((name.clone(), kind))
+    CompilationPath { scope: p.scope.clone(), access }
+}
+
+fn new_entity_data(
+    logical_name: str,
+    cpath: Option<CompilationPath>,
+    flags: u64,
+    typars: Vec<u32>,
+    modul_type: ModuleOrNamespaceType,
+    tycon_repr: TyconRepresentation,
+    il_def: Option<il.ILTypeDef>,
+    stamp: i64,
+) -> EntityData {
+    EntityData {
+        typars: typars.clone()
+        logical_name: logical_name.clone()
+        compiled_name: Option.None
+        range: PRange.dummy()
+        accessibility: Vec.new<CompilationPath>()
+        repr_accessibility: Vec.new<CompilationPath>()
+        attribs: Vec.new<Attrib>()
+        tycon_repr: tycon_repr.clone()
+        type_abbrev: Option.None
+        tcaug: TyconAugmentation {
+            compare: Option.None
+            compare_withc: Option.None
+            hash_and_equals_withc: Option.None
+            equals: Option.None
+            adhoc: Vec.new<(str, ValRef)>()
+            interfaces: Vec.new<(TType, bool)>()
+            super: Option.None
+            is_abstract: false
+        }
+        kind: .Type
+        flags
+        cpath: cpath.clone()
+        modul_type: modul_type.clone()
+        exn_info: .TExnNone
+        xmldoc: PXmlDoc.empty()
+        stamp
+        il_def: il_def.clone()
+    }
+}
+
+fn add_entity_raw(mut w: ImportWorld, move e: EntityData) -> u32 {
+    let id = w.model.entities.len().to_u32()
+    w.model.entities.push(Option.Some(e))
+    id
+}
+
+fn add_module_entity(
+    mut w: ImportWorld,
+    name: str,
+    parent_cpath: CompilationPath,
+    move modul_type: ModuleOrNamespaceType,
+) -> u32 {
+    let stamp = w.model.new_stamp()
+    let e = new_entity_data(
+        name,
+        Option.Some(parent_cpath.clone()),
+        1u64,
+        Vec.new<u32>(),
+        modul_type,
+        .NoRepr,
+        Option.None,
+        stamp
+    )
+    add_entity_raw(mut w, move e)
+}
+
+// ---------------------------------------------------------------------------
+// Import IL types as F# types
+// ---------------------------------------------------------------------------
+
+fn path_equals(path: Vec<str>, expected: [str]) -> bool {
+    if path.len() != expected.len { return false }
+    let i = 0u64
+    while i < path.len() {
+        if path[i] != expected[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn core_ref(w: ImportWorld, name: str) -> EntityRef {
+    let asm = match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path } }
+}
+
+fn collections_core_ref(w: ImportWorld, name: str) -> EntityRef {
+    let asm = match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Collections".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path } }
+}
+
+fn non_generic_core(w: ImportWorld, name: str) -> TType {
+    TType.App {
+        tcref: core_ref(w, name)
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+}
+
+fn system_alias_name(path: Vec<str>) -> Option<str> {
+    if path.len() != 2u64 || path[0u64] != "System" { return Option.None }
+    let nm = path[1u64]
+    match nm {
+        "Int32" => Option.Some("int")
+        "IntPtr" => Option.Some("nativeint")
+        "UIntPtr" => Option.Some("unativeint")
+        "Int16" => Option.Some("int16")
+        "Int64" => Option.Some("int64")
+        "UInt16" => Option.Some("uint16")
+        "UInt32" => Option.Some("uint32")
+        "UInt64" => Option.Some("uint64")
+        "SByte" => Option.Some("sbyte")
+        "Decimal" => Option.Some("decimal")
+        "Byte" => Option.Some("byte")
+        "Boolean" => Option.Some("bool")
+        "String" => Option.Some("string")
+        "Object" => Option.Some("obj")
+        "Exception" => Option.Some("exn")
+        "Char" => Option.Some("char")
+        "Double" => Option.Some("float")
+        "Single" => Option.Some("float32")
+        _ => Option.None
+    }
+}
+
+fn array_core_name(rank: u64) -> str {
+    if rank <= 1u64 { return "[]`1".clone() }
+    let out = "["
+    let i = 1u64
+    while i < rank {
+        out.push(",")
+        i += 1u64
+    }
+    out.push("]`1")
+    out
+}
+
+pub fn array_tcr_name(rank: u64) -> str {
+    array_core_name(rank)
+}
+
+fn add_nullness_ambivalent(ty: TType) -> TType {
+    match ty {
+        .Var { typar, .. } => TType.Var { typar, nullness: .Ambivalent }
+        .App { tcref, tinst, .. } => TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness: .Ambivalent }
+        .Fun { domain, range, .. } => TType.Fun {
+            domain: Box.new(domain.get().clone())
+            range: Box.new(range.get().clone())
+            nullness: .Ambivalent
+        }
+        other => other.clone()
+    }
+}
+
+fn try_decode_tuple_ty(is_struct: bool, tcref: EntityRef, tinst: Vec<TType>) -> Option<TType> {
+    if tinst.len() == 8u64 {
+        // System.Tuple`8 / System.ValueTuple`8 can encode an 8th tuple slot as a nested tuple.
+        let marker = tinst[7u64].clone()
+        let tuple8: Option<TType> = match marker {
+            .App { tcref: inner_ref, tinst: inner_tinst, .. } if inner_tinst.len() == 1u64 => {
+                let nm = match inner_ref {
+                    .NonLocal { nlr } => if nlr.path.len() == 0u64 { "".clone() } else { nlr.path[nlr.path.len() - 1u64].clone() }
+                    .Local { .. } => ""
+                }
+                if nm == "Tuple`1" || nm == "ValueTuple`1" {
+                    let tys = Vec.with_capacity<TType>(8u64)
+                    let i = 0u64
+                    while i < 7u64 { tys.push(tinst[i].clone()); i += 1u64 }
+                    tys.push(inner_tinst[0u64].clone())
+                    Option.Some(TType.Tuple { is_struct: if nm == "ValueTuple`1" { true } else { false }, tys })
+                } else {
+                    Option.None
+                }
+            }
+            .Tuple { is_struct: inner_struct, tys: inner_tys } => {
+                let tys = Vec.with_capacity<TType>(7u64 + inner_tys.len())
+                let i = 0u64
+                while i < 7u64 { tys.push(tinst[i].clone()); i += 1u64 }
+                for t in inner_tys { tys.push(t.clone()) }
+                Option.Some(TType.Tuple { is_struct, tys })
+            }
+            _ => Option.None
+        }
+        return tuple8
+    }
+    if tinst.len() >= 2u64 && tinst.len() <= 7u64 {
+        return Option.Some(TType.Tuple { is_struct, tys: tinst.clone() })
+    }
+    Option.None
+}
+
+pub fn improve_type(w: ImportWorld, tcref: EntityRef, tinst: Vec<TType>, nullness: NullnessInfo) -> TType {
+    match tcref {
+        .NonLocal { nlr } => {
+            let path = nlr.path
+            match system_alias_name(path) {
+                .Some(alias) => {
+                    let anull = if tinst.len() == 0u64 && nullness is .WithoutNull {
+                        known_without_null(w)
+                    } else {
+                        nullness
+                    }
+                    return TType.App {
+                        tcref: core_ref(w, alias)
+                        tinst: tinst.clone()
+                        nullness: anull
+                    }
+                }
+                .None => ()
+            }
+            if path_equals(path, ["System", "Collections", "Generic", "IEnumerable`1"]) {
+                let anull = if tinst.len() == 0u64 && nullness is .WithoutNull {
+                    known_without_null(w)
+                } else {
+                    nullness
+                }
+                return TType.App { tcref: collections_core_ref(w, "seq`1"), tinst: tinst.clone(), nullness: anull }
+            }
+            if path_equals(path, ["Microsoft", "FSharp", "Core", "FSharpFunc`2"]) && tinst.len() == 2u64 {
+                return TType.Fun {
+                    domain: Box.new(tinst[0u64].clone())
+                    range: Box.new(tinst[1u64].clone())
+                    nullness
+                }
+            }
+            let is_value_tuple = path.len() == 2u64 && path[0u64] == "System" &&
+                path[1u64].starts_with("ValueTuple`");
+            let is_ref_tuple = path.len() == 2u64 && path[0u64] == "System" &&
+                path[1u64].starts_with("Tuple`");
+            if is_value_tuple || is_ref_tuple {
+                match try_decode_tuple_ty(is_value_tuple, tcref.clone(), tinst.clone()) {
+                    .Some(tup) => return tup
+                    .None => ()
+                }
+            }
+            TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness }
+        }
+        .Local { .. } => TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness }
+    }
+}
+
+fn import_il_type_core(w: ImportWorld, tinst: Vec<TType>, ty: il.ILType) -> TType fails { ImportError } {
+    match ty {
+        .Void => TType.App {
+            tcref: core_ref(w, "unit")
+            tinst: Vec.new<TType>()
+            nullness: known_without_null(w)
+        }
+        .Array { shape, elem } => {
+            let rank = if shape.bounds.len() == 0u64 { 1u64 } else { shape.bounds.len() }
+            let elem_ty = import_il_type_core(w, tinst.clone(), elem)?
+            TType.App {
+                tcref: core_ref(w, array_core_name(rank))
+                tinst: single_type(elem_ty)
+                nullness: .Ambivalent
+            }
+        }
+        .Boxed { spec } | .Value { spec } => {
+            let tref = import_il_type_ref(w, spec.type_ref)?
+            let inst = Vec.with_capacity<TType>(spec.generic_args.len())
+            for a in spec.generic_args {
+                inst.push(import_il_type_core(w, tinst.clone(), a)?)
+            }
+            improve_type(w, tref, inst, .Ambivalent)
+        }
+        .Byref { ty } => {
+            let inner = import_il_type_core(w, tinst, ty)?
+            TType.App {
+                tcref: core_ref(w, "byref`1")
+                tinst: single_type(inner)
+                nullness: known_without_null(w)
+            }
+        }
+        .Ptr { ty } => {
+            match ty {
+                .Void => TType.App {
+                    tcref: core_ref(w, "voidptr")
+                    tinst: Vec.new<TType>()
+                    nullness: known_without_null(w)
+                }
+                _ => {
+                    let inner = import_il_type_core(w, tinst, ty)?
+                    TType.App {
+                        tcref: core_ref(w, "nativeptr`1")
+                        tinst: single_type(inner)
+                        nullness: known_without_null(w)
+                    }
+                }
+            }
+        }
+        .FunctionPointer { .. } => non_generic_core(w, "nativeint")
+        .Modified { ty, .. } => import_il_type_core(w, tinst, ty)?
+        .TypeVar { index } => {
+            let i = index.to_u64()
+            if i >= tinst.len() {
+                fail ImportError { message: "not enough type parameters in scope while importing IL type" }
+            }
+            add_nullness_ambivalent(tinst[i].clone())
+        }
+    }
+}
+
+fn single_type(t: TType) -> Vec<TType> {
+    let v = Vec.with_capacity<TType>(1u64)
+    v.push(t.clone())
+    v
+}
+
+pub fn import_il_type(w: ImportWorld, tinst: Vec<TType>, ty: il.ILType) -> TType fails { ImportError } {
+    import_il_type_core(w, tinst, ty)?
+}
+
+pub fn import_il_type_rescoped(
+    w: ImportWorld,
+    scope: il.ILScopeRef,
+    tinst: Vec<TType>,
+    ty: il.ILType,
+) -> TType fails { ImportError } {
+    let scoped = rescope_il_type(scope, ty)
+    import_il_type_core(w, tinst, scoped)?
+}
+
+// ---------------------------------------------------------------------------
+// Nullability metadata import (ImportILTypeWithNullness)
+// ---------------------------------------------------------------------------
+
+pub struct NullableFlags {
+    pub data: Vec<u8>
+    pub idx: u64
+}
+
+pub fn NullableFlags.empty() -> NullableFlags {
+    NullableFlags { data: Vec.new<u8>(), idx: 0u64 }
+}
+
+pub fn NullableFlags.with_data(data: Vec<u8>) -> NullableFlags {
+    NullableFlags { data: data.clone(), idx: 0u64 }
+}
+
+fn nullable_flag_mapping(b: u8) -> NullnessInfo {
+    match b {
+        0u8 => .Ambivalent
+        1u8 => .WithoutNull
+        2u8 => .WithNull
+        _ => .Ambivalent
+    }
+}
+
+pub fn NullableFlags.get_nullness(nf: NullableFlags) -> NullnessInfo fails { ImportError } {
+    if nf.data.len() == 0u64 { return .Ambivalent }
+    if nf.data.len() == 1u64 { return nullable_flag_mapping(nf.data[0u64]) }
+    if nf.idx < nf.data.len() { return nullable_flag_mapping(nf.data[nf.idx]) }
+    fail ImportError { message: "length of Nullable metadata and needs of its processing do not match" }
+}
+
+pub fn NullableFlags.advance(nf: NullableFlags) -> NullableFlags {
+    NullableFlags { data: nf.data.clone(), idx: nf.idx + 1u64 }
+}
+
+fn is_system_nullable_spec(spec: il.ILTypeSpec) -> bool {
+    let r = spec.type_ref
+    if r.name == "System.Nullable`1" && r.enclosing.len() == 0u64 { return true }
+    if r.name == "Nullable`1" && r.enclosing.len() == 1u64 && r.enclosing[0u64] == "System" {
+        return true
+    }
+    false
+}
+
+pub fn evaluate_first_order_nullness_and_advance(
+    ilt: il.ILType,
+    flags: NullableFlags,
+) -> (NullnessInfo, NullableFlags) fails { ImportError } {
+    match ilt.clone() {
+        .Value { spec } => {
+            if spec.generic_args.len() == 0u64 || is_system_nullable_spec(spec.clone()) {
+                (.WithoutNull, flags.clone())
+            } else {
+                (.WithoutNull, flags.advance())
+            }
+        }
+        _ => {
+            let n = flags.clone().get_nullness()?
+            (n, flags.advance())
+        }
+    }
+}
+
+pub fn import_il_type_with_nullness(
+    w: ImportWorld,
+    tinst: Vec<TType>,
+    nf: NullableFlags,
+    ty: il.ILType,
+) -> (TType, NullableFlags) fails { ImportError } {
+    match ty.clone() {
+        .Void => {
+            let unit_ty = TType.App {
+                tcref: core_ref(w, "unit")
+                tinst: Vec.new<TType>()
+                nullness: known_without_null(w)
+            }
+            (unit_ty, nf.clone())
+        }
+        .Array { shape, elem } => {
+            let rank = if shape.bounds.len() == 0u64 { 1u64 } else { shape.bounds.len() }
+            let (array_nullness, nf1) = evaluate_first_order_nullness_and_advance(ty.clone(), nf)?
+            let pair = import_il_type_with_nullness(w, tinst.clone(), nf1, elem.clone())?
+            let (elem_ty, nf2) = pair
+            let array_ty = TType.App {
+                tcref: core_ref(w, array_core_name(rank))
+                tinst: single_type(elem_ty)
+                nullness: array_nullness
+            }
+            (array_ty, nf2)
+        }
+        .Boxed { spec } | .Value { spec } => {
+            let tref = import_il_type_ref(w, spec.type_ref.clone())?
+            let (type_ref_nullness, nf1) = evaluate_first_order_nullness_and_advance(ty.clone(), nf)?
+            let inst = Vec.with_capacity<TType>(spec.generic_args.len())
+            let cur_nf = nf1
+            for arg in spec.generic_args {
+                let pair = import_il_type_with_nullness(w, tinst.clone(), cur_nf, arg.clone())?
+                let (arg_ty, next_nf) = pair
+                inst.push(arg_ty)
+                cur_nf = next_nf
+            }
+            let result_ty = improve_type(w, tref, inst, type_ref_nullness)
+            (result_ty, cur_nf)
+        }
+        .Byref { ty: inner } => {
+            let pair = import_il_type_with_nullness(w, tinst, nf, inner.clone())?
+            let (inner_ty, nf2) = pair
+            let byref_ty = TType.App {
+                tcref: core_ref(w, "byref`1")
+                tinst: single_type(inner_ty)
+                nullness: known_without_null(w)
+            }
+            (byref_ty, nf2)
+        }
+        .Ptr { ty: inner } => {
+            match inner.clone() {
+                .Void => {
+                    let ptr_ty = TType.App {
+                        tcref: core_ref(w, "voidptr")
+                        tinst: Vec.new<TType>()
+                        nullness: known_without_null(w)
+                    }
+                    (ptr_ty, nf.clone())
+                }
+                _ => {
+                    let pair = import_il_type_with_nullness(w, tinst, nf, inner.clone())?
+                    let (inner_ty, nf2) = pair
+                    let ptr_ty = TType.App {
+                        tcref: core_ref(w, "nativeptr`1")
+                        tinst: single_type(inner_ty)
+                        nullness: known_without_null(w)
+                    }
+                    (ptr_ty, nf2)
+                }
+            }
+        }
+        .FunctionPointer { .. } => (non_generic_core(w, "nativeint"), nf.clone())
+        .Modified { ty: inner, .. } => import_il_type_with_nullness(w, tinst, nf, inner.clone())?
+        .TypeVar { index } => {
+            let i = index.to_u64()
+            if i >= tinst.len() {
+                fail ImportError { message: "not enough type parameters in scope while importing IL type" }
+            }
+            let (var_nullness, nf2) = evaluate_first_order_nullness_and_advance(ty.clone(), nf)?
+            let t = add_nullness_to_ty(w, tinst[i].clone(), var_nullness)
+            (t, nf2)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Generic parameter import
+// ---------------------------------------------------------------------------
+
+pub fn import_il_generic_parameters_with_attrs(
+    mut w: ImportWorld,
+    scope: il.ILScopeRef,
+    tinst: Vec<TType>,
+    class_attrs: Vec<il.ILAttribute>,
+    gps: Vec<il.ILGenericParameterDef>,
+) -> Vec<u32> fails { ImportError } {
+    if gps.len() == 0u64 { return Vec.new<u32>() }
+    let ids = Vec.with_capacity<u32>(gps.len())
+    // Create all rigid typars first so constraints can refer to any of them.
+    for gp in gps {
+        let id = w.model.typars.len().to_u32()
+        let td = default_typar()
+        td.id = PIdent { text: gp.name.clone(), range: PRange.dummy() }
+        td.stamp = w.model.new_stamp()
+        // Rigid, compiler-generated-capable, dynamic (TyparFlags: isCompGen + dynamicReq yes)
+        td.flags = 4u32 | 0x400u32
+        w.model.typars.push(Option.Some(td))
+        ids.push(id)
+    }
+    let import_inst = Vec.with_capacity<TType>(tinst.len() + ids.len())
+    for t in tinst { import_inst.push(t.clone()) }
+    let typar_nullness = known_without_null(w)
+    for id in ids {
+        import_inst.push(TType.Var { typar: id, nullness: typar_nullness })
+    }
+    let i = 0u64
+    while i < gps.len() {
+        let gp = gps[i]
+        let constraints = Vec.new<TyparConstraint>()
+        if w.lang_feature_nullness && w.check_nullness {
+            let flags = try {
+                get_nullable_flags_or_context(gp.custom_attrs.clone(), class_attrs.clone())?
+            } catch {
+                std.Malformed { .. } => fail ImportError { message: "invalid nullable attribute payload" }
+            }
+            if flags.len() == 1u64 && flags[0u64] == 1u8 {
+                constraints.push(.NotSupportsNull)
+            }
+        }
+        if il_attrs_have_is_unmanaged(gp.custom_attrs.clone()) {
+            constraints.push(.IsUnmanaged)
+        }
+        if gp.has_default_constructor_constraint {
+            constraints.push(.RequiresDefaultConstructor)
+        }
+        if gp.has_not_nullable_value_type_constraint {
+            constraints.push(.IsNonNullableStruct)
+        }
+        if gp.has_reference_type_constraint {
+            constraints.push(.IsReferenceType)
+        }
+        if gp.has_allows_ref_struct {
+            constraints.push(.AllowsRefStruct)
+        }
+        for ilty in gp.constraints {
+            let scoped = rescope_il_type(scope.clone(), ilty.clone())
+            let t = import_il_type_core(w, import_inst.clone(), scoped)?
+            constraints.push(.CoercesTo { ty: t })
+        }
+        let id = ids[i]
+        let td = w.model.typar(id)
+        td.constraints = constraints
+        td.is_contravariant = match gp.variance {
+            .ContraVariant => true
+            _ => false
+        }
+        w.model.set_typar(id, td)
+        i += 1u64
+    }
+    ids
+}
+
+pub fn import_il_generic_parameters(
+    mut w: ImportWorld,
+    scope: il.ILScopeRef,
+    tinst: Vec<TType>,
+    gps: Vec<il.ILGenericParameterDef>,
+) -> Vec<u32> fails { ImportError } {
+    import_il_generic_parameters_with_attrs(mut w, scope, tinst, Vec.new<il.ILAttribute>(), gps)?
+}
+
+// ---------------------------------------------------------------------------
+// Import IL assembly structure (namespaces, types, nested types, generics)
+// ---------------------------------------------------------------------------
+
+pub struct ILTypeEntry {
+    pub ns: Vec<str>
+    pub short_name: str
+    pub tdef: il.ILTypeDef
+}
+
+struct ChildGroup {
+    name: str
+    entries: Vec<ILTypeEntry>
+}
+
+fn find_child_group(groups: Vec<ChildGroup>, name: str) -> i64 {
+    let i = 0u64
+    while i < groups.len() {
+        if groups[i].name == name { return i.to_i64() }
+        i += 1u64
+    }
+    -1i64
+}
+
+fn import_il_type_def(
+    mut w: ImportWorld,
+    scope: il.ILScopeRef,
+    parent_cpath: CompilationPath,
+    short_name: str,
+    tdef: il.ILTypeDef,
+) -> u32 fails { ImportError } {
+    // Nested types live in this entity's module namespace.
+    let nested_entries = Vec.with_capacity<ILTypeEntry>(tdef.nested_types.len())
+    for nt in tdef.nested_types {
+        nested_entries.push(ILTypeEntry {
+            ns: Vec.new<str>()
+            short_name: nt.name.clone()
+            tdef: nt.clone()
+        })
+    }
+    let nested_cpath = comp_path_nested(parent_cpath.clone(), short_name.clone(), .ModuleOrType)
+    let nested_mod = import_il_level(mut w, scope.clone(), nested_cpath, nested_entries, true)?
+
+    let gps = tdef.generic_params.clone()
+    let class_attrs = tdef.custom_attrs.clone()
+    let tp_ids = import_il_generic_parameters_with_attrs(mut w, scope, Vec.new<TType>(), class_attrs, gps)?
+    let stamp = w.model.new_stamp()
+    let tref = il.ILTypeRef { scope: .Local, enclosing: Vec.new<str>(), name: short_name.clone() }
+    let il_type = il.ILType.Boxed { spec: il.ILTypeSpec { type_ref: tref, generic_args: Vec.new<il.ILType>() } }
+    let e = new_entity_data(
+        short_name,
+        Option.Some(parent_cpath.clone()),
+        2u64 | 4096u64,
+        tp_ids,
+        nested_mod,
+        .IlObjectRepr { il_type },
+        Option.Some(tdef.clone()),
+        stamp
+    )
+    add_entity_raw(mut w, move e)
+}
+
+fn import_il_level(
+    mut w: ImportWorld,
+    scope: il.ILScopeRef,
+    parent_cpath: CompilationPath,
+    entries: Vec<ILTypeEntry>,
+    nested_level: bool,
+) -> ModuleOrNamespaceType fails { ImportError } {
+    let own = Vec.new<ILTypeEntry>()
+    let groups = Vec.new<ChildGroup>()
+    for e in entries {
+        if e.ns.len() == 0u64 {
+            own.push(ILTypeEntry { ns: Vec.new<str>(), short_name: e.short_name.clone(), tdef: e.tdef.clone() })
+        } else {
+            let head = e.ns[0u64].clone()
+            let gidx = find_child_group(groups, head)
+            let rest = Vec.new<str>()
+            let k = 1u64
+            while k < e.ns.len() {
+                rest.push(e.ns[k].clone())
+                k += 1u64
+            }
+            let item = ILTypeEntry { ns: rest, short_name: e.short_name.clone(), tdef: e.tdef.clone() }
+            if gidx < 0i64 {
+                let gs = Vec.with_capacity<ILTypeEntry>(1u64)
+                gs.push(item)
+                groups.push(ChildGroup { name: head, entries: gs })
+            } else {
+                groups[gidx.to_u64()].entries.push(item)
+            }
+        }
+    }
+    let entities = Vec.new<u32>()
+    // Types at this level come before child namespaces.
+    for e in own {
+        let id = import_il_type_def(mut w, scope.clone(), parent_cpath.clone(), e.short_name, e.tdef)?
+        entities.push(id)
+    }
+    for g in groups {
+        let child_cpath = comp_path_nested(parent_cpath.clone(), g.name.clone(), .Namespace)
+        let entries2 = g.entries.clone()
+        let modty = import_il_level(mut w, scope.clone(), child_cpath, entries2, nested_level)?
+        let ns_id = add_module_entity(mut w, g.name, parent_cpath.clone(), modty)
+        entities.push(ns_id)
+    }
+    ModuleOrNamespaceType {
+        kind: if nested_level { .ModuleOrType } else { .Namespace }
+        vals: Vec.new<u32>()
+        entities
+    }
+}
+
+fn collect_forwarders(
+    prefix: Vec<str>,
+    nested: Vec<il.ILNestedExportedType>,
+    target_asm: str,
+    mut out: Vec<ForwarderEntry>,
+) {
+    for net in nested {
+        let path = Vec.with_capacity<str>(prefix.len() + 1u64)
+        for s in prefix { path.push(s.clone()) }
+        path.push(net.name.clone())
+        let target_path = path.clone()
+        out.push(ForwarderEntry {
+            path: path.clone()
+            target: EntityRef.NonLocal { nlr: NonLocalName { assembly: target_asm.clone(), path: target_path } }
+        })
+        let nested2 = net.nested.clone()
+        collect_forwarders(path, nested2, target_asm.clone(), mut out)
+    }
+}
+
+fn collect_exported_forwarders(
+    w: ImportWorld,
+    current_assembly: str,
+    exported: Vec<il.ILExportedTypeOrForwarder>,
+    mut out: Vec<ForwarderEntry>,
+) {
+    for et in exported {
+        if (et.attributes & 0x00200000u32) == 0u32 { continue }
+        let target_asm = match et.scope_ref {
+            .Assembly { assembly_ref } => assembly_ref.name.clone()
+            .PrimaryAssembly => match w.primary_assembly {
+                .Some(i) => w.assemblies[i.to_u64()].name.clone()
+                .None => current_assembly.clone()
+            }
+            .Local => current_assembly.clone()
+            .Module { .. } => current_assembly.clone()
+        }
+        let (ns, nm) = split_il_type_name(et.name.clone())
+        let path = Vec.with_capacity<str>(ns.len() + 1u64)
+        for s in ns { path.push(s.clone()) }
+        path.push(nm)
+        let target_path = path.clone()
+        out.push(ForwarderEntry {
+            path: path.clone()
+            target: EntityRef.NonLocal { nlr: NonLocalName { assembly: target_asm.clone(), path: target_path } }
+        })
+        let nested = et.nested.clone()
+        collect_forwarders(path, nested, target_asm, mut out)
+    }
+}
+
+pub fn import_il_module(mut w: ImportWorld, move module: il.ILModuleDef) -> u32 fails { ImportError } {
+    let manifest = match module.manifest {
+        .Some(m) => m.clone()
+        .None => fail ImportError { message: "cannot import an IL module without an assembly manifest" }
+    }
+    let aref = assembly_ref_from_manifest(manifest)
+    let asm_name = aref.name.clone()
+    let scope = il.ILScopeRef.Assembly { assembly_ref: aref }
+    match find_assembly_index(w, asm_name) {
+        .Some(_) => fail ImportError { message: "assembly already imported: $asm_name" }
+        .None => ()
+    }
+    let has_system_object = false
+    for td in module.type_defs {
+        if td.name == "System.Object" {
+            has_system_object = true
+        }
+    }
+    let asm_idx = w.assemblies.len().to_u32()
+    w.assemblies.push(ImportedAssembly {
+        name: asm_name.clone()
+        scope: scope.clone()
+        root: 0u32
+        is_fsharp: false
+        forwarders: Vec.new<ForwarderEntry>()
+    })
+    if w.primary_assembly.is_none() && has_system_object {
+        w.primary_assembly = Option.Some(asm_idx)
+    }
+    let entries = Vec.with_capacity<ILTypeEntry>(module.type_defs.len())
+    let type_defs = module.type_defs.clone()
+    for td in type_defs {
+        let (ns, short_name) = split_il_type_name(td.name.clone())
+        entries.push(ILTypeEntry { ns, short_name, tdef: td.clone() })
+    }
+    let root_cpath = CompilationPath { scope: scope.clone(), access: Vec.new<(str, ModuleOrNamespaceKind)>() }
+    let root_mod = import_il_level(mut w, scope.clone(), root_cpath.clone(), entries, false)?
+    let root_id = add_module_entity(mut w, asm_name.clone(), root_cpath, root_mod)
+    w.assemblies[asm_idx.to_u64()].root = root_id
+
+    let fwd = Vec.new<ForwarderEntry>()
+    let exported = manifest.exported_types.clone()
+    collect_exported_forwarders(w, asm_name, exported, mut fwd) // can't pass w and mut? read borrow while no mutation of w except local? check
+    w.assemblies[asm_idx.to_u64()].forwarders = fwd
+    asm_idx
+}
+
+pub fn import_il_assembly_from_bytes(
+    mut w: ImportWorld,
+    move bytes: Vec<u8>,
+    file_name: str,
+) -> u32 fails { ImportError } {
+    let res = try {
+        il.read_il_module_from_bytes(move bytes, file_name)?
+    } catch {
+        std.Malformed { .. } => fail ImportError { message: "invalid IL assembly bytes" }
+    }
+    import_il_module(mut w, res.module)?
+}

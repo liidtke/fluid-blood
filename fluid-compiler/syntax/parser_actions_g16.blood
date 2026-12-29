@@ -1,0 +1,1037 @@
+namespace syntax
+
+// ---------------------------------------------------------------------------
+// Private helpers for group g16 (productions 1125..1279)
+// ---------------------------------------------------------------------------
+
+priv fn g16_pop(mut xs: Vec<ParseValue>) -> ParseValue {
+    match xs.try_remove(0u64) {
+        .Some(v) => v
+        .None => {
+            assert false
+            ParseValue.Unit
+        }
+    }
+}
+
+priv fn g16_discard_cont(move c: LexContinuation) {
+    match move c {
+        LexContinuation.Token { .. } => ()
+        LexContinuation.IfDefSkip { .. } => ()
+        LexContinuation.String { .. } => ()
+        LexContinuation.Comment { .. } => ()
+        LexContinuation.SingleLineComment { .. } => ()
+        LexContinuation.StringInComment { .. } => ()
+        LexContinuation.EndLine { .. } => ()
+    }
+}
+
+priv fn g16_decode_string_token(move v: ParseValue) -> (str, SynStringKind) {
+    let parts = as_tuple_vec(v)
+    let s = as_str(g16_pop(mut parts))
+    let kind = as_string_kind(g16_pop(mut parts))
+    let cont = as_cont(g16_pop(mut parts))
+    g16_discard_cont(cont)
+    (s, kind)
+}
+
+priv fn g16_decode_interp_part_token(move v: ParseValue) -> str {
+    let parts = as_tuple_vec(v)
+    let s = as_str(g16_pop(mut parts))
+    let cont = as_cont(g16_pop(mut parts))
+    g16_discard_cont(cont)
+    s
+}
+
+priv fn g16_as_opt_ident(move v: ParseValue) -> Option<Ident> {
+    match as_opt(v) {
+        POpt.None => .None
+        POpt.Some(x) => .Some(as_ident(x))
+    }
+}
+
+priv fn g16_decode_fill(move v: ParseValue) -> (SynExpr, Option<Ident>) {
+    let parts = as_tuple_vec(v)
+    let e = as_expr(g16_pop(mut parts))
+    let qual = g16_as_opt_ident(g16_pop(mut parts))
+    (e, qual)
+}
+
+priv fn g16_as_measure_list(move v: ParseValue) -> Vec<SynMeasure> {
+    let src = as_any_list_vec(v)
+    let out = Vec.with_capacity<SynMeasure>(src.len())
+    for x in move src {
+        out.push(as_syn_measure(x))
+    }
+    out
+}
+
+priv fn g16_decode_op_name(move v: ParseValue) -> (Ident, IdentTrivia) {
+    let si = as_syn_ident(v)
+    match move si {
+        SynIdent.SynIdent { ident, trivia } => {
+            match move trivia {
+                .Some(t) => (ident, t)
+                .None => { assert false }
+            }
+        }
+    }
+}
+
+priv fn g16_mk_long_ident_single(move id: Ident, move trivia_opt: Option<IdentTrivia>) -> SynLongIdent {
+    let ids = Vec.with_capacity<Ident>(1u64)
+    ids.push(id)
+    let trivia = Vec.with_capacity<Option<IdentTrivia>>(1u64)
+    trivia.push(move trivia_opt)
+    SynLongIdent.SynLongIdent {
+        id: ids
+        dot_ranges: Vec.new<util.Range>()
+        trivia
+    }
+}
+
+priv fn g16_mk_long_ident_with_dot(move id: Ident, m_dot: util.Range) -> SynLongIdent {
+    let ids = Vec.with_capacity<Ident>(1u64)
+    ids.push(id)
+    let dots = Vec.with_capacity<util.Range>(1u64)
+    dots.push(m_dot)
+    let trivia = Vec.with_capacity<Option<IdentTrivia>>(1u64)
+    trivia.push(.None)
+    SynLongIdent.SynLongIdent {
+        id: ids
+        dot_ranges: dots
+        trivia
+    }
+}
+
+priv fn g16_append_long_ident_path(move lid: SynLongIdent, move new_id: Ident, m_dot: util.Range) -> SynLongIdent {
+    match move lid {
+        SynLongIdent.SynLongIdent { id: old_ids, dot_ranges: old_dots, trivia: old_trivia } => {
+            let ids = Vec.with_capacity<Ident>(old_ids.len() + 1u64)
+            for x in move old_ids {
+                ids.push(x)
+            }
+            ids.push(new_id)
+            let dots = Vec.with_capacity<util.Range>(old_dots.len() + 1u64)
+            for d in move old_dots {
+                dots.push(d)
+            }
+            dots.push(m_dot)
+            let trivia = Vec.with_capacity<Option<IdentTrivia>>(old_trivia.len() + 1u64)
+            for t in move old_trivia {
+                trivia.push(t)
+            }
+            trivia.push(.None)
+            SynLongIdent.SynLongIdent {
+                id: ids
+                dot_ranges: dots
+                trivia
+            }
+        }
+    }
+}
+
+priv fn g16_add_dot_range(move lid: SynLongIdent, m_dot: util.Range) -> SynLongIdent {
+    match move lid {
+        SynLongIdent.SynLongIdent { id, dot_ranges: old_dots, trivia } => {
+            let dots = Vec.with_capacity<util.Range>(old_dots.len() + 1u64)
+            for d in move old_dots {
+                dots.push(d)
+            }
+            dots.push(m_dot)
+            SynLongIdent.SynLongIdent {
+                id
+                dot_ranges: dots
+                trivia
+            }
+        }
+    }
+}
+
+priv fn g16_pv_measure_type_arg(move m: SynMeasure, m_less: util.Range, m_greater: util.Range) -> ParseValue {
+    // `SynMeasureConstantTrivia` is encoded structurally as `(less_range, greater_range)`
+    // (matches g08_decode_measure_type_arg).
+    pv_tuple2(
+        pv_syn_measure(m),
+        pv_tuple2(pv_range(m_less), pv_range(m_greater)),
+    )
+}
+
+pub fn reduce_g16(prod: u32, mut ctx: ReduceCtx, mut env: ParseEnv) -> ParseValue fails { ParseAbort } {
+    match prod {
+        1125u32 => {
+            let parts = ctx.arg_tuple(2)
+            let m_less = as_range(g16_pop(mut parts))
+            let m_greater = as_opt_range(g16_pop(mut parts))
+            let _parsed_ok = as_bool(g16_pop(mut parts))
+            let args = as_type_list(g16_pop(mut parts))
+            let commas = as_range_list(g16_pop(mut parts))
+            let m_all = as_range(g16_pop(mut parts))
+            pv_tuple5(
+                pv_range(m_less),
+                pv_opt_range(m_greater),
+                pv_type_list(args),
+                pv_range_list(commas),
+                pv_range(m_all),
+            )
+        }
+        1126u32 => {
+            let t2 = ctx.arg_type(2)
+            let t4 = ctx.arg_type(4)
+            let parts = ctx.arg_tuple(5)
+            let rev_args = as_type_list(g16_pop(mut parts))
+            let rev_commas = as_range_list(g16_pop(mut parts))
+            if rev_args.len() > 0u64 {
+                std.Vec.reverse(mut rev_args)
+            }
+            let args = Vec.with_capacity<SynType>(2u64 + rev_args.len())
+            args.push(t2)
+            args.push(t4)
+            for t in move rev_args {
+                args.push(t)
+            }
+            if rev_commas.len() > 0u64 {
+                std.Vec.reverse(mut rev_commas)
+            }
+            let commas = Vec.with_capacity<util.Range>(1u64 + rev_commas.len())
+            commas.push(ctx.rhs_range(3))
+            for r in move rev_commas {
+                commas.push(r)
+            }
+            pv_tuple6(
+                pv_range(ctx.rhs_range(1)),
+                pv_opt_range(.Some(ctx.rhs_range(6))),
+                pv_bool(true),
+                pv_type_list(args),
+                pv_range_list(commas),
+                pv_range(ctx.lhs_range()),
+            )
+        }
+        1127u32 => {
+            let ok = ctx.arg_bool(6)
+            if !ok {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(1),
+                    util.fscomp.pars_unexpected_end_of_file_type_args(),
+                )
+            } else {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(1),
+                    util.fscomp.pars_missing_greater_than(),
+                )
+            }
+            let t2 = ctx.arg_type(2)
+            let t4 = ctx.arg_type(4)
+            let parts = ctx.arg_tuple(5)
+            let rev_args = as_type_list(g16_pop(mut parts))
+            let rev_commas = as_range_list(g16_pop(mut parts))
+            if rev_args.len() > 0u64 {
+                std.Vec.reverse(mut rev_args)
+            }
+            let args = Vec.with_capacity<SynType>(2u64 + rev_args.len())
+            args.push(t2)
+            args.push(t4)
+            for t in move rev_args {
+                args.push(t)
+            }
+            if rev_commas.len() > 0u64 {
+                std.Vec.reverse(mut rev_commas)
+            }
+            let commas = Vec.with_capacity<util.Range>(1u64 + rev_commas.len())
+            commas.push(ctx.rhs_range(3))
+            for r in move rev_commas {
+                commas.push(r)
+            }
+            let next_token = ctx.rhs_range(6)
+            let zero_width = util.Range.start_range(next_token)
+            let m_all = util.union_ranges(ctx.rhs_range(1), zero_width)
+            pv_tuple6(
+                pv_range(ctx.rhs_range(1)),
+                pv_opt_range(.None),
+                pv_bool(false),
+                pv_type_list(args),
+                pv_range_list(commas),
+                pv_range(m_all),
+            )
+        }
+        1128u32 => {
+            let ok = ctx.arg_bool(4)
+            if !ok {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(4),
+                    util.fscomp.pars_missing_type_args(),
+                )
+            }
+            let t2 = ctx.arg_type(2)
+            let next_token = ctx.rhs_range(4)
+            let zero_width = util.Range.start_range(next_token)
+            let m_all = util.union_ranges(ctx.rhs_range(1), zero_width)
+            let args = Vec.with_capacity<SynType>(1u64)
+            args.push(t2)
+            let commas = Vec.with_capacity<util.Range>(1u64)
+            commas.push(ctx.rhs_range(3))
+            pv_tuple6(
+                pv_range(ctx.rhs_range(1)),
+                pv_opt_range(.None),
+                pv_bool(false),
+                pv_type_list(args),
+                pv_range_list(commas),
+                pv_range(m_all),
+            )
+        }
+        1129u32 => {
+            let t2 = ctx.arg_type(2)
+            let args = Vec.with_capacity<SynType>(1u64)
+            args.push(t2)
+            pv_tuple6(
+                pv_range(ctx.rhs_range(1)),
+                pv_opt_range(.Some(ctx.rhs_range(3))),
+                pv_bool(true),
+                pv_type_list(args),
+                pv_range_list(Vec.new<util.Range>()),
+                pv_range(ctx.lhs_range()),
+            )
+        }
+        1130u32 => {
+            let ok = ctx.arg_bool(3)
+            let next_token = ctx.rhs_range(3)
+            if !ok {
+                report_parse_error_at(mut env, next_token, util.fscomp.pars_missing_type_args())
+            }
+            let t2 = ctx.arg_type(2)
+            let zero_width = util.Range.start_range(next_token)
+            let m_all = util.union_ranges(ctx.rhs_range(1), zero_width)
+            let args = Vec.with_capacity<SynType>(1u64)
+            args.push(t2)
+            pv_tuple6(
+                pv_range(ctx.rhs_range(1)),
+                pv_opt_range(.None),
+                pv_bool(false),
+                pv_type_list(args),
+                pv_range_list(Vec.new<util.Range>()),
+                pv_range(m_all),
+            )
+        }
+        1131u32 => {
+            pv_tuple6(
+                pv_range(ctx.rhs_range(1)),
+                pv_opt_range(.Some(ctx.rhs_range(2))),
+                pv_bool(true),
+                pv_type_list(Vec.new<SynType>()),
+                pv_range_list(Vec.new<util.Range>()),
+                pv_range(ctx.lhs_range()),
+            )
+        }
+        1132u32 => {
+            let ok = ctx.arg_bool(2)
+            if !ok {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(1),
+                    util.fscomp.pars_expected_type_after_token(),
+                )
+            } else {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(2),
+                    util.fscomp.pars_missing_type_args(),
+                )
+            }
+            let next_token = ctx.rhs_range(2)
+            let zero_width = util.Range.start_range(next_token)
+            let m_all = util.union_ranges(ctx.rhs_range(1), zero_width)
+            pv_tuple6(
+                pv_range(ctx.rhs_range(1)),
+                pv_opt_range(.None),
+                pv_bool(false),
+                pv_type_list(Vec.new<SynType>()),
+                pv_range_list(Vec.new<util.Range>()),
+                pv_range(m_all),
+            )
+        }
+        1133u32 => { ctx.arg(1) }
+        1134u32 => {
+            let t1 = ctx.arg_type(1)
+            let t3 = ctx.arg_type(3)
+            let m = util.union_ranges(SynType.range(t1), SynType.range(t3))
+            pv_type(SynType.StaticConstantNamed {
+                ident: t1
+                value: t3
+                range: m
+            })
+        }
+        1135u32 => {
+            report_parse_error_at(
+                mut env,
+                ctx.rhs_range(2),
+                util.fscomp.pars_missing_type_args(),
+            )
+            let t1 = ctx.arg_type(1)
+            let m2 = ctx.rhs_range(2)
+            let dummy = SynType.StaticConstant {
+                constant: SynConst.Int32(0)
+                range: m2
+            }
+            pv_type(SynType.StaticConstantNamed {
+                ident: t1
+                value: dummy
+                range: ctx.rhs2_range(1, 2)
+            })
+        }
+        1136u32 => { ctx.arg(1) }
+        1137u32 => {
+            report_parse_error_at(
+                mut env,
+                ctx.rhs_range(1),
+                util.fscomp.pars_missing_type_args(),
+            )
+            ctx.arg(1)
+        }
+        1138u32 => {
+            // Reference reads `rhs parseState 1` although this rule is empty; use the
+            // reduction (lookahead) range as a safe stand-in.
+            let m = ctx.lhs_range()
+            let dummy_stat_val = SynType.StaticConstant {
+                constant: SynConst.Int32(0)
+                range: m
+            }
+            let dummy_name = SynType.LongIdent {
+                long_dot_id: g16_mk_long_ident_single(ident("", m), .None)
+            }
+            pv_type(SynType.StaticConstantNamed {
+                ident: dummy_name
+                value: dummy_stat_val
+                range: m
+            })
+        }
+        1139u32 => {
+            let m_less = ctx.rhs_range(1)
+            let m_greater = ctx.rhs_range(3)
+            let measure = as_syn_measure(ctx.arg(2))
+            g16_pv_measure_type_arg(measure, m_less, m_greater)
+        }
+        1140u32 => {
+            let m_less = ctx.rhs_range(1)
+            let m_greater = ctx.rhs_range(3)
+            let measure = SynMeasure.Anon { range: ctx.rhs_range(2) }
+            g16_pv_measure_type_arg(measure, m_less, m_greater)
+        }
+        1141u32 => {
+            let lid = ctx.arg_long_ident(1)
+            let ids = SynLongIdent.long_ident(lid)
+            let range = SynLongIdent.range(lid)
+            pv_syn_measure(SynMeasure.Named { long_id: ids, range })
+        }
+        1142u32 => {
+            let tp = ctx.arg_typar(1)
+            pv_syn_measure(SynMeasure.Var { typar: tp, range: ctx.lhs_range() })
+        }
+        1143u32 => {
+            let measure = as_syn_measure(ctx.arg(2))
+            pv_syn_measure(SynMeasure.Paren {
+                measure
+                range: ctx.rhs2_range(1, 3)
+            })
+        }
+        1144u32 => { ctx.arg(1) }
+        1145u32 => {
+            let op = ctx.arg_str(2)
+            if op != "^" && op != "^-" {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(2),
+                    util.fscomp.pars_unexpected_operator_for_unit_of_measure(),
+                )
+            }
+            let base = as_syn_measure(ctx.arg(1))
+            let power = as_syn_rational_const(ctx.arg(3))
+            let m_lhs = ctx.lhs_range()
+            let m_op = ctx.rhs_range(2)
+            if op == "^-" {
+                let after_minus = util.Range.end_range(m_op)
+                let before_minus = util.shift_start(0i32, -1i32, after_minus)
+                let m_negate = util.union_ranges(before_minus, ctx.rhs_range(3))
+                let m_caret = util.union_ranges(
+                    util.Range.start_range(m_op),
+                    util.Range.start_range(m_negate),
+                )
+                pv_syn_measure(SynMeasure.Power {
+                    measure: base
+                    caret_range: m_caret
+                    power: SynRationalConst.Negate {
+                        rational_const: power
+                        range: m_negate
+                    }
+                    range: m_lhs
+                })
+            } else {
+                pv_syn_measure(SynMeasure.Power {
+                    measure: base
+                    caret_range: m_op
+                    power
+                    range: m_lhs
+                })
+            }
+        }
+        1146u32 => {
+            let (v, _bad) = ctx.arg_i32_bad(1)
+            if v != 1i32 {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(1),
+                    util.fscomp.pars_unexpected_integer_literal_for_unit_of_measure(),
+                )
+            }
+            pv_syn_measure(SynMeasure.One { range: ctx.rhs_range(1) })
+        }
+        1147u32 => {
+            let items = Vec.with_capacity<ParseValue>(1u64)
+            items.push(ctx.arg(1))
+            pv_any_list(items)
+        }
+        1148u32 => {
+            let head = ctx.arg(1)
+            let tail = ctx.arg(2)
+            pv_cons(head, tail)
+        }
+        1149u32 => {
+            let measures = g16_as_measure_list(ctx.arg(1))
+            pv_syn_measure(SynMeasure.Seq {
+                measures
+                range: ctx.lhs_range()
+            })
+        }
+        1150u32 => {
+            let m1 = as_syn_measure(ctx.arg(1))
+            let m3 = as_syn_measure(ctx.arg(3))
+            pv_syn_measure(SynMeasure.Product {
+                measure1: m1
+                m_asterisk: ctx.rhs_range(2)
+                measure2: m3
+                range: ctx.lhs_range()
+            })
+        }
+        1151u32 => {
+            let op = ctx.arg_str(2)
+            if op != "*" && op != "/" {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(2),
+                    util.fscomp.pars_unexpected_operator_for_unit_of_measure(),
+                )
+            }
+            let m1 = as_syn_measure(ctx.arg(1))
+            let m3 = as_syn_measure(ctx.arg(3))
+            let m_lhs = ctx.lhs_range()
+            let m_op = ctx.rhs_range(2)
+            if op == "*" {
+                pv_syn_measure(SynMeasure.Product {
+                    measure1: m1
+                    m_asterisk: m_op
+                    measure2: m3
+                    range: m_lhs
+                })
+            } else {
+                pv_syn_measure(SynMeasure.Divide {
+                    measure1: .Some(m1)
+                    m_slash: m_op
+                    measure2: m3
+                    range: m_lhs
+                })
+            }
+        }
+        1152u32 => {
+            let op = ctx.arg_str(1)
+            if op != "/" {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(1),
+                    util.fscomp.pars_unexpected_operator_for_unit_of_measure(),
+                )
+            }
+            let m2 = as_syn_measure(ctx.arg(2))
+            pv_syn_measure(SynMeasure.Divide {
+                measure1: .None
+                m_slash: ctx.rhs_range(1)
+                measure2: m2
+                range: ctx.lhs_range()
+            })
+        }
+        1153u32 => {
+            let idt = ctx.arg_ident(2)
+            let tp_id = mk_syn_id(ctx.lhs_range(), idt.id_text.clone())
+            pv_typar(SynTypar.SynTypar {
+                ident: tp_id
+                static_req: TyparStaticReq.None
+                is_comp_gen: false
+            })
+        }
+        1154u32 => {
+            let op = ctx.arg_str(1)
+            if op != "^" {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(1),
+                    util.fscomp.tc_unexpected_symbol_in_type_expression(op),
+                )
+            }
+            let idt = ctx.arg_ident(2)
+            let tp_id = mk_syn_id(ctx.lhs_range(), idt.id_text.clone())
+            pv_typar(SynTypar.SynTypar {
+                ident: tp_id
+                static_req: TyparStaticReq.HeadType
+                is_comp_gen: false
+            })
+        }
+        1155u32 => {
+            let s = ctx.arg_str(1)
+            pv_ident(ident(s, ctx.rhs_range(1)))
+        }
+        1156u32 => {
+            let m = ctx.rhs_range(1)
+            let gid = ident(MANGLED_GLOBAL_NAME, m)
+            let lid = g16_mk_long_ident_single(
+                gid,
+                .Some(IdentTrivia.OriginalNotation { text: "global".clone() }),
+            )
+            pv_long_ident(lid)
+        }
+        1157u32 => {
+            let idt = ctx.arg_ident(1)
+            pv_long_ident(g16_mk_long_ident_single(idt, .None))
+        }
+        1158u32 => {
+            let base = ctx.arg_long_ident(1)
+            let id3 = ctx.arg_ident(3)
+            let m_dot = ctx.rhs_range(2)
+            pv_long_ident(g16_append_long_ident_path(base, id3, m_dot))
+        }
+        1159u32 => {
+            let ok = ctx.arg_bool(3)
+            if !ok {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(2),
+                    util.fscomp.pars_expected_name_after_token(),
+                )
+            }
+            let base = ctx.arg_long_ident(1)
+            pv_long_ident(g16_add_dot_range(base, ctx.rhs_range(2)))
+        }
+        1160u32 => {
+            let op = ctx.arg_str(2)
+            let idt = ident(compile_op_name(op), ctx.rhs_range(2))
+            let trivia = IdentTrivia.OriginalNotationWithParen {
+                left_paren_range: ctx.rhs_range(1)
+                text: op.clone()
+                right_paren_range: ctx.rhs_range(3)
+            }
+            pv_syn_ident(SynIdent.SynIdent { ident: idt, trivia: .Some(trivia) })
+        }
+        1161u32 => {
+            report_parse_error_at(
+                mut env,
+                ctx.lhs_range(),
+                util.fscomp.pars_error_parsing_as_operator_name(),
+            )
+            let idt = ident(compile_op_name("****"), ctx.rhs_range(2))
+            let trivia = IdentTrivia.HasParenthesis {
+                left_paren_range: ctx.rhs_range(1)
+                right_paren_range: ctx.rhs_range(3)
+            }
+            pv_syn_ident(SynIdent.SynIdent { ident: idt, trivia: .Some(trivia) })
+        }
+        1162u32 => {
+            let m = ctx.rhs_range(1)
+            let fi = util.Range.file_index(m)
+            let p_start = util.Range.start(m)
+            let p_end = util.Range.end(m)
+            let lpr = util.mk_file_index_range(fi, p_start, p_start)
+            let rpr = util.mk_file_index_range(fi, p_end, p_end)
+            let idt = ident(compile_op_name("*"), m)
+            let trivia = IdentTrivia.OriginalNotationWithParen {
+                left_paren_range: lpr
+                text: "*".clone()
+                right_paren_range: rpr
+            }
+            pv_syn_ident(SynIdent.SynIdent { ident: idt, trivia: .Some(trivia) })
+        }
+        1163u32 => {
+            let rev_names = as_str_list(ctx.arg(2))
+            std.Vec.reverse(mut rev_names)
+            let text = "|"
+            let first = true
+            for name in move rev_names {
+                if !first {
+                    text.push("|")
+                }
+                text.push(name)
+                first = false
+            }
+            text.push("|")
+            let idt = ident(text, ctx.rhs2_range(2, 3))
+            let trivia = IdentTrivia.HasParenthesis {
+                left_paren_range: ctx.rhs_range(1)
+                right_paren_range: ctx.rhs_range(4)
+            }
+            pv_syn_ident(SynIdent.SynIdent { ident: idt, trivia: .Some(trivia) })
+        }
+        1164u32 => {
+            let rev_names = as_str_list(ctx.arg(2))
+            std.Vec.reverse(mut rev_names)
+            let text = "|"
+            let first = true
+            for name in move rev_names {
+                if !first {
+                    text.push("|")
+                }
+                text.push(name)
+                first = false
+            }
+            text.push("|_|")
+            let idt = ident(text, ctx.rhs2_range(2, 5))
+            let trivia = IdentTrivia.HasParenthesis {
+                left_paren_range: ctx.rhs_range(1)
+                right_paren_range: ctx.rhs_range(6)
+            }
+            pv_syn_ident(SynIdent.SynIdent { ident: idt, trivia: .Some(trivia) })
+        }
+        1165u32 => {
+            let op = ctx.arg_str(1)
+            if !is_valid_prefix_operator_definition_name(op) {
+                report_parse_error_at(
+                    mut env,
+                    ctx.lhs_range(),
+                    util.fscomp.pars_invalid_prefix_operator_definition(),
+                )
+            }
+            pv_str(op)
+        }
+        1166u32 => { ctx.arg(1) }
+        1167u32 => { ctx.arg(1) }
+        1168u32 => { ctx.arg(1) }
+        1169u32 => { ctx.arg(1) }
+        1170u32 => { ctx.arg(1) }
+        1171u32 => { ctx.arg(1) }
+        1172u32 => { ctx.arg(1) }
+        1173u32 => { pv_str("$") }
+        1174u32 => { ctx.arg(1) }
+        1175u32 => { pv_str("-") }
+        1176u32 => { pv_str("*") }
+        1177u32 => { pv_str("=") }
+        1178u32 => { pv_str("<") }
+        1179u32 => { pv_str(">") }
+        1180u32 => { pv_str("?") }
+        1181u32 => { pv_str("&&") }
+        1182u32 => { pv_str("||") }
+        1183u32 => { pv_str(":=") }
+        1184u32 => {
+            let op = ctx.arg_str(1)
+            if op != ".[]" && op != ".()" && op != ".()<-" {
+                deprecated_error_r(
+                    mut env,
+                    ctx.lhs_range(),
+                    util.fscomp.el_deprecated_operator(),
+                )
+            }
+            pv_str(op)
+        }
+        1185u32 => { ctx.arg(1) }
+        1186u32 => { pv_str("..") }
+        1187u32 => { pv_str(".. ..") }
+        1188u32 => {
+            let (q1, raw1) = ctx.arg_str_bool(1)
+            let (q2, raw2) = ctx.arg_str_bool(2)
+            if q1 != q2 || raw1 != raw2 {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(1),
+                    util.fscomp.pars_mismatched_quotation_name(q1),
+                )
+            }
+            pv_str(q1)
+        }
+        1189u32 => {
+            let name = ctx.arg_str(1)
+            if !is_leading_identifier_character_upper_case(name) {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(1),
+                    util.fscomp.pars_active_pattern_case_must_begin_with_upper_case(),
+                )
+            }
+            if name.contains("|") {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(1),
+                    util.fscomp.pars_active_pattern_case_contains_pipe(),
+                )
+            }
+            pv_str(name)
+        }
+        1190u32 => {
+            let name = ctx.arg(2)
+            pv_cons(name, pv_nil())
+        }
+        1191u32 => {
+            let name = ctx.arg(3)
+            let rest = ctx.arg(1)
+            pv_cons(name, rest)
+        }
+        1192u32 => {
+            let idt = ctx.arg_ident(1)
+            pv_syn_ident(SynIdent.SynIdent { ident: idt, trivia: .None })
+        }
+        1193u32 => {
+            let (idt, trivia) = g16_decode_op_name(ctx.arg(1))
+            pv_syn_ident(SynIdent.SynIdent { ident: idt, trivia: .Some(trivia) })
+        }
+        1194u32 => {
+            let idt = ctx.arg_ident(1)
+            pv_long_ident(g16_mk_long_ident_single(idt, .None))
+        }
+        1195u32 => {
+            let (idt, trivia) = g16_decode_op_name(ctx.arg(1))
+            pv_long_ident(g16_mk_long_ident_single(idt, .Some(trivia)))
+        }
+        1196u32 => {
+            let idt = ctx.arg_ident(1)
+            let m_dot = ctx.rhs_range(2)
+            report_parse_error_at(
+                mut env,
+                util.Range.end_range(m_dot),
+                util.fscomp.pars_identifier_expected(),
+            )
+            pv_long_ident(g16_mk_long_ident_with_dot(idt, m_dot))
+        }
+        1197u32 => {
+            let idt = ctx.arg_ident(1)
+            let m_dot = ctx.rhs_range(2)
+            let tail = ctx.arg_long_ident(3)
+            let si = SynIdent.SynIdent { ident: idt, trivia: .None }
+            pv_long_ident(prepend_ident_in_long_ident_with_trivia(move si, m_dot, move tail))
+        }
+        1198u32 => {
+            let ok = ctx.arg_bool(3)
+            if !ok {
+                report_parse_error_at(
+                    mut env,
+                    ctx.rhs_range(3),
+                    util.fscomp.pars_identifier_expected(),
+                )
+            }
+            let idt = ctx.arg_ident(1)
+            pv_long_ident(g16_mk_long_ident_with_dot(idt, ctx.rhs_range(2)))
+        }
+        1199u32 => { ctx.arg(1) }
+        1200u32 => {
+            let idt = ctx.arg_ident(1)
+            if idt.id_text == "" {
+                let r = idt.id_range
+                pv_expr(SynExpr.FromParseError {
+                    expr: SynExpr.Ident { ident: idt }
+                    range: r
+                })
+            } else {
+                pv_expr(SynExpr.Ident { ident: idt })
+            }
+        }
+        1201u32 => {
+            let m = ctx.lhs_range()
+            let (idt, trivia) = g16_decode_op_name(ctx.arg(1))
+            let lid = g16_mk_long_ident_single(idt, .Some(trivia))
+            pv_expr(SynExpr.LongIdent {
+                is_optional: false
+                long_dot_id: lid
+                alt_name_ref_cell: .None
+                range: m
+            })
+        }
+        1202u32 => { pv_unit() }
+        1203u32 => { pv_unit() }
+        1204u32 => { pv_unit() }
+        1205u32 => { pv_unit() }
+        1206u32 => { pv_unit() }
+        1207u32 => { pv_unit() }
+        1208u32 => { pv_unit() }
+        1209u32 => { pv_none() }
+        1210u32 => { pv_some(pv_range(ctx.rhs_range(1))) }
+        1211u32 => { pv_some(pv_range(ctx.rhs_range(2))) }
+        1212u32 => { pv_some(pv_range(ctx.rhs_range(1))) }
+        1213u32 => { pv_unit() }
+        1214u32 => { pv_unit() }
+        1215u32 => { pv_unit() }
+        1216u32 => { pv_unit() }
+        1217u32 => { pv_unit() }
+        1218u32 => { pv_unit() }
+        1219u32 => { pv_unit() }
+        1220u32 => { pv_unit() }
+        1221u32 => { pv_unit() }
+        1222u32 => {
+            deprecated_error_r(
+                mut env,
+                ctx.lhs_range(),
+                util.fscomp.pars_no_equal_should_follow_namespace(),
+            )
+            pv_unit()
+        }
+        1223u32 => { pv_unit() }
+        1224u32 => { pv_unit() }
+        1225u32 => { pv_unit() }
+        1226u32 => { pv_unit() }
+        1227u32 => { pv_unit() }
+        1228u32 => { pv_bool(true) }
+        1229u32 => { pv_bool(false) }
+        1230u32 => { pv_opt_range(.Some(ctx.rhs_range(1))) }
+        1231u32 => { pv_opt_range(.None) }
+        1232u32 => { pv_opt_range(.Some(ctx.rhs_range(1))) }
+        1233u32 => { pv_opt_range(.None) }
+        1234u32 => { pv_unit() }
+        1235u32 => { pv_unit() }
+        1236u32 => { pv_range(ctx.rhs_range(1)) }
+        1237u32 => {
+            let (m_pv, b_pv) = as_pair(ctx.arg(1))
+            let m = as_range(m_pv)
+            let _flag = as_bool(b_pv)
+            pv_range(m)
+        }
+        1238u32 => {
+            let (s, kind) = g16_decode_string_token(ctx.arg(1))
+            pv_tuple2(pv_str(s), pv_string_kind(kind))
+        }
+        1239u32 => { ctx.arg(1) }
+        1240u32 => {
+            let e = ctx.arg(1)
+            pv_tuple2(e, pv_none())
+        }
+        1241u32 => {
+            let e = ctx.arg(1)
+            let idt = ctx.arg_ident(3)
+            pv_tuple2(e, pv_some(pv_ident(idt)))
+        }
+        1242u32 => {
+            let s = g16_decode_interp_part_token(ctx.arg(1))
+            let parts = Vec.with_capacity<SynInterpolatedStringPart>(1u64)
+            parts.push(SynInterpolatedStringPart.String {
+                value: s
+                range: ctx.rhs_range(1)
+            })
+            pv_interp_string_part_list(parts)
+        }
+        1243u32 => {
+            let lit = g16_decode_interp_part_token(ctx.arg(1))
+            let fill = g16_decode_fill(ctx.arg(2))
+            let first = mk_interpolated_string_fill_parts(lit, ctx.rhs_range(1), fill)
+            let tail = as_interp_string_part_list(ctx.arg(3))
+            let out = Vec.with_capacity<SynInterpolatedStringPart>(first.len() + tail.len())
+            for p in move first {
+                out.push(p)
+            }
+            for p in move tail {
+                out.push(p)
+            }
+            pv_interp_string_part_list(out)
+        }
+        1244u32 => {
+            let s = g16_decode_interp_part_token(ctx.arg(1))
+            let rbrace = ctx.input_end_position(1)
+            let lbrace = ctx.input_start_position(2)
+            report_parse_error_at(
+                mut env,
+                mk_syn_range(rbrace, lbrace),
+                util.fscomp.pars_empty_fill_in_interpolated_string(),
+            )
+            let head = SynInterpolatedStringPart.String {
+                value: s
+                range: ctx.rhs_range(1)
+            }
+            let tail = as_interp_string_part_list(ctx.arg(2))
+            let out = Vec.with_capacity<SynInterpolatedStringPart>(1u64 + tail.len())
+            out.push(head)
+            for p in move tail {
+                out.push(p)
+            }
+            pv_interp_string_part_list(out)
+        }
+        1245u32 => {
+            let (s, kind) = g16_decode_string_token(ctx.arg(1))
+            let fill = g16_decode_fill(ctx.arg(2))
+            let first = mk_interpolated_string_fill_parts(s, ctx.rhs_range(1), fill)
+            let tail = as_interp_string_part_list(ctx.arg(3))
+            let out = Vec.with_capacity<SynInterpolatedStringPart>(first.len() + tail.len())
+            for p in move first {
+                out.push(p)
+            }
+            for p in move tail {
+                out.push(p)
+            }
+            pv_tuple2(pv_interp_string_part_list(out), pv_string_kind(kind))
+        }
+        1246u32 => {
+            let (s, kind) = g16_decode_string_token(ctx.arg(1))
+            let parts = Vec.with_capacity<SynInterpolatedStringPart>(1u64)
+            parts.push(SynInterpolatedStringPart.String {
+                value: s
+                range: ctx.rhs_range(1)
+            })
+            pv_tuple2(pv_interp_string_part_list(parts), pv_string_kind(kind))
+        }
+        1247u32 => {
+            let (s, kind) = g16_decode_string_token(ctx.arg(1))
+            let rbrace = ctx.input_end_position(1)
+            let lbrace = ctx.input_start_position(2)
+            report_parse_error_at(
+                mut env,
+                mk_syn_range(rbrace, lbrace),
+                util.fscomp.pars_empty_fill_in_interpolated_string(),
+            )
+            let head = SynInterpolatedStringPart.String {
+                value: s
+                range: ctx.rhs_range(1)
+            }
+            let tail = as_interp_string_part_list(ctx.arg(2))
+            let out = Vec.with_capacity<SynInterpolatedStringPart>(1u64 + tail.len())
+            out.push(head)
+            for p in move tail {
+                out.push(p)
+            }
+            pv_tuple2(pv_interp_string_part_list(out), pv_string_kind(kind))
+        }
+        1248u32 => { pv_unit() }
+        1249u32 => { pv_unit() }
+        1250u32 => { pv_unit() }
+        1251u32 => { pv_unit() }
+        1252u32 => { pv_unit() }
+        1253u32 => { pv_unit() }
+        1254u32 => { pv_unit() }
+        1255u32 => { pv_unit() }
+        1256u32 => { pv_unit() }
+        1257u32 => { pv_unit() }
+        1258u32 => { pv_unit() }
+        1259u32 => { pv_unit() }
+        1260u32 => { pv_unit() }
+        1261u32 => { pv_unit() }
+        1262u32 => { pv_unit() }
+        1263u32 => { pv_unit() }
+        1264u32 => { pv_unit() }
+        1265u32 => { pv_unit() }
+        1266u32 => { pv_unit() }
+        1267u32 => { pv_unit() }
+        1268u32 => { pv_unit() }
+        1269u32 => { pv_bool(false) }
+        1270u32 => { pv_bool(false) }
+        1271u32 => { pv_bool(false) }
+        1272u32 => { pv_bool(false) }
+        1273u32 => { ctx.arg(1) }
+        1274u32 => { pv_bool(false) }
+        1275u32 => { pv_bool(false) }
+        1276u32 => { pv_bool(false) }
+        1277u32 => { pv_bool(false) }
+        1278u32 => { pv_bool(false) }
+        1279u32 => { ctx.arg(1) }
+        _ => { assert false }
+    }
+}

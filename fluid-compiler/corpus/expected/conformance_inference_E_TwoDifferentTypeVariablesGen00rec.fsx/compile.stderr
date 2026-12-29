@@ -1,0 +1,44 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(61,52): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'a has been constrained to be type ''b'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(61,18): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'b has been constrained to be type ''a'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(61,18): error FS0043: The type ''b' does not match the type ''b0'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(62,52): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'b has been constrained to be type 'int'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(62,18): error FS0043: The type ''b' does not match the type 'int'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(63,45): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'b has been constrained to be type 'int'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(63,17): error FS0043: The type ''b' does not match the type 'int'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(64,56): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'a has been constrained to be type ''b'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(64,18): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'b has been constrained to be type ''a'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(64,18): error FS0043: The type ''b' does not match the type ''b0'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(65,54): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'b has been constrained to be type ''a'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(65,56): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'a has been constrained to be type 'int'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(65,18): error FS0043: The type ''a' does not match the type 'int'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(66,45): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'b has been constrained to be type 'int'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(66,17): error FS0043: The type ''b' does not match the type 'int'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(67,55): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'a has been constrained to be type ''b'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(67,18): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'b has been constrained to be type ''a'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(67,18): error FS0043: The type ''b' does not match the type ''b0'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(68,45): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'b has been constrained to be type 'int'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(68,17): error FS0043: The type ''b' does not match the type 'int'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(69,55): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'b has been constrained to be type 'int'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariablesGen00rec.fsx(69,18): error FS0043: The type ''b' does not match the type 'int'

@@ -1,0 +1,75 @@
+namespace project
+
+fn layout_eval(src: str) -> ProjectEval fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proj/www")?
+        std.sys.write_text("/proj/www/a.txt", "A")?
+        std.sys.write_text("/proj/www/b.txt", "B")?
+        std.sys.write_text("/proj/App.fsproj", src)?
+        eval_project("/proj/App.fsproj", EvalOptions.default())
+    }
+}
+
+test "layout computes exe bin and obj paths, docs, apphost and copies" {
+    let src = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><GenerateDocumentationFile>true</GenerateDocumentationFile></PropertyGroup><ItemGroup><Compile Include=\"Program.fs\" /><Content Include=\"www/a.txt\" CopyToOutputDirectory=\"PreserveNewest\" /><None Include=\"www/b.txt\"><Link>data/b.txt</Link><CopyToOutputDirectory>Always</CopyToOutputDirectory></None><EmbeddedResource Include=\"res.txt\" /></ItemGroup></Project>"
+    let ev = layout_eval(src)?
+    assert ev.ok()
+    let layout = compute_layout(ev)
+    assert layout.output_dir == "/proj/bin/Release/net10.0/"
+    assert layout.intermediate_dir == "/proj/obj/Release/net10.0/"
+    assert layout.ref_dir == "/proj/obj/Release/net10.0/ref/"
+    assert layout.assembly_path == "/proj/bin/Release/net10.0/App.dll"
+    assert layout.xml_doc_path == .Some("/proj/bin/Release/net10.0/App.xml")
+    assert layout.deps_json_path == "/proj/bin/Release/net10.0/App.deps.json"
+    assert layout.runtime_config_path == .Some("/proj/bin/Release/net10.0/App.runtimeconfig.json")
+    assert layout.apphost_path == .Some("/proj/bin/Release/net10.0/App")
+    assert layout.ref_assembly_path == .Some("/proj/obj/Release/net10.0/ref/App.dll")
+    assert layout.copies.len() == 2u64
+    assert layout.copies[0u64].source_path == "/proj/www/a.txt"
+    assert layout.copies[0u64].target_rel == "www/a.txt"
+    assert layout.copies[0u64].mode == "PreserveNewest"
+    assert layout.copies[1u64].source_path == "/proj/www/b.txt"
+    assert layout.copies[1u64].target_rel == "data/b.txt"
+    assert layout.copies[1u64].mode == "Always"
+}
+
+test "layout library differs from exe and copies files into output" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proj/www")?
+        std.sys.write_text("/proj/www/a.txt", "A")?
+        std.sys.write_text("/proj/App.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><ProduceReferenceAssembly>false</ProduceReferenceAssembly></PropertyGroup><ItemGroup><Content Include=\"www/a.txt\" CopyToOutputDirectory=\"Always\" /></ItemGroup></Project>")?
+        let ev = eval_project("/proj/App.fsproj", EvalOptions.default())
+        assert ev.ok()
+        let layout = compute_layout(ev)
+        assert layout.runtime_config_path.is_none()
+        assert layout.apphost_path.is_none()
+        assert layout.xml_doc_path.is_none()
+        assert layout.ref_assembly_path.is_none()
+        materialize_copies(layout.clone())?
+        let written = std.sys.Fs.read_text("/proj/bin/Release/net10.0/www/a.txt")?
+        assert written == "A"
+    }
+}
+
+test "materialize_solution_copies copies own content and referenced project outputs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/app/www")?
+        std.sys.Fs.make_dir_all("/w/lib")?
+        std.sys.write_text("/w/app/www/site.css", "css")?
+        std.sys.write_text("/w/lib/Lib.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><AssemblyName>Lib</AssemblyName><GenerateDocumentationFile>true</GenerateDocumentationFile></PropertyGroup><ItemGroup><Content Include=\"data.txt\" CopyToOutputDirectory=\"PreserveNewest\" /></ItemGroup></Project>")?
+        std.sys.write_text("/w/lib/data.txt", "data")?
+        std.sys.Fs.make_dir_all("/w/lib/bin/Release/net10.0")?
+        std.sys.write_text("/w/lib/bin/Release/net10.0/Lib.dll", "dll")?
+        std.sys.write_text("/w/lib/bin/Release/net10.0/Lib.xml", "xml")?
+        std.sys.write_text("/w/app/App.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><ProjectReference Include=\"../lib/Lib.fsproj\" /><Content Include=\"www/site.css\" CopyToOutputDirectory=\"Always\" /></ItemGroup></Project>")?
+        let se = load_project_eval("/w/app/App.fsproj", EvalOptions.default())
+        assert se.all_errors().len() == 0u64
+        let sl = compute_solution_layout(se)
+        materialize_solution_copies(sl)?
+        assert std.sys.Fs.read_text("/w/app/bin/Release/net10.0/www/site.css")? == "css"
+        assert std.sys.Fs.read_text("/w/app/bin/Release/net10.0/Lib.dll")? == "dll"
+        assert std.sys.Fs.read_text("/w/app/bin/Release/net10.0/Lib.xml")? == "xml"
+        assert std.sys.Fs.read_text("/w/app/bin/Release/net10.0/data.txt")? == "data"
+        assert std.sys.Fs.read_text("/w/lib/bin/Release/net10.0/data.txt")? == "data"
+    }
+}

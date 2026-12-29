@@ -1,0 +1,600 @@
+/// Conversion from filtered lexer tokens (`syntax.filter_tokens`) to parser tokens
+/// (the token union of the generated `pars.fs` parser, represented as tag + payload value).
+namespace syntax
+
+fn token_cont(move c: Option<LexContinuation>) -> LexContinuation {
+    match c {
+        .Some(x) => x
+        .None => LexContinuation.Token { ifdef: Vec.new<IfDefStackEntry>(), nesting: Vec.new<StringNestEntry>() }
+    }
+}
+
+fn payload_bool(p: TokenPayload, dflt: bool) -> bool {
+    match p {
+        .Bool(b) => b
+        _ => dflt
+    }
+}
+
+fn payload_text(p: TokenPayload, fallback: str) -> str {
+    match p {
+        .Text(s) => s.clone()
+        _ => fallback.clone()
+    }
+}
+
+fn syn_string_kind_of_style(style: StringStyle) -> SynStringKind {
+    match style {
+        .Verbatim => SynStringKind.Verbatim
+        .TripleQuote => SynStringKind.TripleQuote
+        _ => SynStringKind.Regular
+    }
+}
+
+fn syn_byte_kind_of_style(style: StringStyle) -> SynByteStringKind {
+    match style {
+        .Verbatim => SynByteStringKind.Verbatim
+        _ => SynByteStringKind.Regular
+    }
+}
+
+fn parse_i64_or(s: str, dflt: i64) -> i64 {
+    try {
+        std.num.parse_i64(s)?
+    } catch {
+        std.Malformed { .. } => dflt
+        std.Overflow {} => dflt
+    }
+}
+
+fn decode_range_payload(p: TokenPayload, fallback: util.Range) -> util.Range {
+    match p {
+        .KeywordString { name, .. } => {
+            let parts = name.split(":")
+            if parts.len() == 6 && parts[0] == "__range" {
+                let fi = parse_i64_or(parts[1], fallback.file_index().to_i64())
+                let sl = parse_i64_or(parts[2], fallback.start_line().to_i64())
+                let sc = parse_i64_or(parts[3], fallback.start_column().to_i64())
+                let el = parse_i64_or(parts[4], fallback.end_line().to_i64())
+                let ec = parse_i64_or(parts[5], fallback.end_column().to_i64())
+                util.Range.make(fi.to_u32(), sl.to_i32(), sc.to_i32(), el.to_i32(), ec.to_i32())
+            } else {
+                fallback
+            }
+        }
+        _ => fallback
+    }
+}
+
+fn mk_pt(tag: u32, move value: ParseValue, range: util.Range, text: str) -> ParseToken {
+    ParseToken { tag, value: move value, range, text: text.clone(), diags: Vec.new<LexDiagnostic>() }
+}
+
+fn plain_token_tag(kind: TokenKind) -> Option<u32> {
+    match kind {
+        .Abstract => .Some(syntax.pars_tables.TAG_ABSTRACT)
+        .And => .Some(syntax.pars_tables.TAG_AND)
+        .As => .Some(syntax.pars_tables.TAG_AS)
+        .Assert => .Some(syntax.pars_tables.TAG_ASSERT)
+        .Base => .Some(syntax.pars_tables.TAG_BASE)
+        .Begin => .Some(syntax.pars_tables.TAG_BEGIN)
+        .Class => .Some(syntax.pars_tables.TAG_CLASS)
+        .Const => .Some(syntax.pars_tables.TAG_CONST)
+        .Constraint => .Some(syntax.pars_tables.TAG_CONSTRAINT)
+        .Default => .Some(syntax.pars_tables.TAG_DEFAULT)
+        .Delegate => .Some(syntax.pars_tables.TAG_DELEGATE)
+        .Do => .Some(syntax.pars_tables.TAG_DO)
+        .Done => .Some(syntax.pars_tables.TAG_DONE)
+        .Downcast => .Some(syntax.pars_tables.TAG_DOWNCAST)
+        .DownTo => .Some(syntax.pars_tables.TAG_DOWNTO)
+        .Elif => .Some(syntax.pars_tables.TAG_ELIF)
+        .Else => .Some(syntax.pars_tables.TAG_ELSE)
+        .End => .Some(syntax.pars_tables.TAG_END)
+        .Exception => .Some(syntax.pars_tables.TAG_EXCEPTION)
+        .Extern => .Some(syntax.pars_tables.TAG_EXTERN)
+        .False => .Some(syntax.pars_tables.TAG_FALSE)
+        .Finally => .Some(syntax.pars_tables.TAG_FINALLY)
+        .Fixed => .Some(syntax.pars_tables.TAG_FIXED)
+        .For => .Some(syntax.pars_tables.TAG_FOR)
+        .Fun => .Some(syntax.pars_tables.TAG_FUN)
+        .Function => .Some(syntax.pars_tables.TAG_FUNCTION)
+        .Global => .Some(syntax.pars_tables.TAG_GLOBAL)
+        .If => .Some(syntax.pars_tables.TAG_IF)
+        .In => .Some(syntax.pars_tables.TAG_IN)
+        .Inherit => .Some(syntax.pars_tables.TAG_INHERIT)
+        .Inline => .Some(syntax.pars_tables.TAG_INLINE)
+        .Interface => .Some(syntax.pars_tables.TAG_INTERFACE)
+        .Internal => .Some(syntax.pars_tables.TAG_INTERNAL)
+        .Lazy => .Some(syntax.pars_tables.TAG_LAZY)
+        .Match => .Some(syntax.pars_tables.TAG_MATCH)
+        .Member => .Some(syntax.pars_tables.TAG_MEMBER)
+        .Module => .Some(syntax.pars_tables.TAG_MODULE)
+        .Mutable => .Some(syntax.pars_tables.TAG_MUTABLE)
+        .Namespace => .Some(syntax.pars_tables.TAG_NAMESPACE)
+        .New => .Some(syntax.pars_tables.TAG_NEW)
+        .Null => .Some(syntax.pars_tables.TAG_NULL)
+        .Of => .Some(syntax.pars_tables.TAG_OF)
+        .Open => .Some(syntax.pars_tables.TAG_OPEN)
+        .Or => .Some(syntax.pars_tables.TAG_OR)
+        .Override => .Some(syntax.pars_tables.TAG_OVERRIDE)
+        .Private => .Some(syntax.pars_tables.TAG_PRIVATE)
+        .Public => .Some(syntax.pars_tables.TAG_PUBLIC)
+        .Rec => .Some(syntax.pars_tables.TAG_REC)
+        .Sig => .Some(syntax.pars_tables.TAG_SIG)
+        .Static => .Some(syntax.pars_tables.TAG_STATIC)
+        .Struct => .Some(syntax.pars_tables.TAG_STRUCT)
+        .Then => .Some(syntax.pars_tables.TAG_THEN)
+        .To => .Some(syntax.pars_tables.TAG_TO)
+        .True => .Some(syntax.pars_tables.TAG_TRUE)
+        .Try => .Some(syntax.pars_tables.TAG_TRY)
+        .Type => .Some(syntax.pars_tables.TAG_TYPE)
+        .Upcast => .Some(syntax.pars_tables.TAG_UPCAST)
+        .Val => .Some(syntax.pars_tables.TAG_VAL)
+        .Void => .Some(syntax.pars_tables.TAG_VOID)
+        .When => .Some(syntax.pars_tables.TAG_WHEN)
+        .While => .Some(syntax.pars_tables.TAG_WHILE)
+        .With => .Some(syntax.pars_tables.TAG_WITH)
+        .Underscore => .Some(syntax.pars_tables.TAG_UNDERSCORE)
+        .DoBang => .Some(syntax.pars_tables.TAG_DO_BANG)
+        .MatchBang => .Some(syntax.pars_tables.TAG_MATCH_BANG)
+        .WhileBang => .Some(syntax.pars_tables.TAG_WHILE_BANG)
+        .Hash => .Some(syntax.pars_tables.TAG_HASH)
+        .Amp => .Some(syntax.pars_tables.TAG_AMP)
+        .AmpAmp => .Some(syntax.pars_tables.TAG_AMP_AMP)
+        .BarBar => .Some(syntax.pars_tables.TAG_BAR_BAR)
+        .Quote => .Some(syntax.pars_tables.TAG_QUOTE)
+        .LParen => .Some(syntax.pars_tables.TAG_LPAREN)
+        .RParen => .Some(syntax.pars_tables.TAG_RPAREN)
+        .Star => .Some(syntax.pars_tables.TAG_STAR)
+        .Comma => .Some(syntax.pars_tables.TAG_COMMA)
+        .RArrow => .Some(syntax.pars_tables.TAG_RARROW)
+        .QMark => .Some(syntax.pars_tables.TAG_QMARK)
+        .QMarkQMark => .Some(syntax.pars_tables.TAG_QMARK_QMARK)
+        .DotDot => .Some(syntax.pars_tables.TAG_DOT_DOT)
+        .DotDotHat => .Some(syntax.pars_tables.TAG_DOT_DOT_HAT)
+        .DotDotDot => .Some(syntax.pars_tables.TAG_DOT_DOT_DOT)
+        .Dot => .Some(syntax.pars_tables.TAG_DOT)
+        .Colon => .Some(syntax.pars_tables.TAG_COLON)
+        .ColonColon => .Some(syntax.pars_tables.TAG_COLON_COLON)
+        .ColonGreater => .Some(syntax.pars_tables.TAG_COLON_GREATER)
+        .ColonQMarkGreater => .Some(syntax.pars_tables.TAG_COLON_QMARK_GREATER)
+        .ColonQMark => .Some(syntax.pars_tables.TAG_COLON_QMARK)
+        .ColonEquals => .Some(syntax.pars_tables.TAG_COLON_EQUALS)
+        .Semicolon => .Some(syntax.pars_tables.TAG_SEMICOLON)
+        .SemicolonSemicolon => .Some(syntax.pars_tables.TAG_SEMICOLON_SEMICOLON)
+        .LArrow => .Some(syntax.pars_tables.TAG_LARROW)
+        .Equals => .Some(syntax.pars_tables.TAG_EQUALS)
+        .LBrack => .Some(syntax.pars_tables.TAG_LBRACK)
+        .LBrackBar => .Some(syntax.pars_tables.TAG_LBRACK_BAR)
+        .LBraceBar => .Some(syntax.pars_tables.TAG_LBRACE_BAR)
+        .LBrackLess => .Some(syntax.pars_tables.TAG_LBRACK_LESS)
+        .RBrack => .Some(syntax.pars_tables.TAG_RBRACK)
+        .BarRBrack => .Some(syntax.pars_tables.TAG_BAR_RBRACK)
+        .BarRBrace => .Some(syntax.pars_tables.TAG_BAR_RBRACE)
+        .GreaterBarRBrack => .Some(syntax.pars_tables.TAG_GREATER_BAR_RBRACK)
+        .GreaterBarRBrace => .Some(syntax.pars_tables.TAG_GREATER_BAR_RBRACE)
+        .GreaterRBrack => .Some(syntax.pars_tables.TAG_GREATER_RBRACK)
+        .Bar => .Some(syntax.pars_tables.TAG_BAR)
+        .Dollar => .Some(syntax.pars_tables.TAG_DOLLAR)
+        .Minus => .Some(syntax.pars_tables.TAG_MINUS)
+        .Reserved => .Some(syntax.pars_tables.TAG_RESERVED)
+        .LParenStarRParen => .Some(syntax.pars_tables.TAG_LPAREN_STAR_RPAREN)
+        .Instance => .Some(syntax.pars_tables.TAG_INSTANCE)
+        .JoinIn => .Some(syntax.pars_tables.TAG_JOIN_IN)
+        .Constructor => .Some(syntax.pars_tables.TAG_CONSTRUCTOR)
+        .HighPrecedenceTypeApp => .Some(syntax.pars_tables.TAG_HIGH_PRECEDENCE_TYAPP)
+        .HighPrecedenceParenthesisApp => .Some(syntax.pars_tables.TAG_HIGH_PRECEDENCE_PAREN_APP)
+        .HighPrecedenceBracketApp => .Some(syntax.pars_tables.TAG_HIGH_PRECEDENCE_BRACK_APP)
+        .OffsideEnd => .Some(syntax.pars_tables.TAG_OEND)
+        .OffsideBlockSep => .Some(syntax.pars_tables.TAG_OBLOCKSEP)
+        .OffsideBlockBegin => .Some(syntax.pars_tables.TAG_OBLOCKBEGIN)
+        .OffsideReset => .Some(syntax.pars_tables.TAG_ORESET)
+        .OffsideFun => .Some(syntax.pars_tables.TAG_OFUN)
+        .OffsideFunction => .Some(syntax.pars_tables.TAG_OFUNCTION)
+        .OffsideWith => .Some(syntax.pars_tables.TAG_OWITH)
+        .OffsideElse => .Some(syntax.pars_tables.TAG_OELSE)
+        .OffsideThen => .Some(syntax.pars_tables.TAG_OTHEN)
+        .OffsideDoBang => .Some(syntax.pars_tables.TAG_ODO_BANG)
+        .OffsideDo => .Some(syntax.pars_tables.TAG_ODO)
+        .OffsideLazy => .Some(syntax.pars_tables.TAG_OLAZY)
+        .OffsideAssert => .Some(syntax.pars_tables.TAG_OASSERT)
+        .OffsideInterfaceMember => .Some(syntax.pars_tables.TAG_OINTERFACE_MEMBER)
+        _ => .None
+    }
+}
+
+/// Convert one filtered lexer token into a parser token, or `None` for tokens that
+/// are consumed before the grammar (trivia/directive tokens).
+pub fn parse_token_of_token(move tok: Token) -> Option<ParseToken> {
+    let Token { range, kind, text, payload, cont } = tok
+    match kind {
+        .CommentTrivia | .WhitespaceTrivia | .HashLine | .InactiveCode | .LineCommentTrivia | .StringText
+        | .HashIf | .HashElse | .HashEndIf | .HashElif | .WarnDirective => .None
+        .Unknown => {
+            if text == "__token_TYPE_COMING_SOON" { return .Some(mk_pt(syntax.pars_tables.TAG_TYPE_COMING_SOON, pv_unit(), range, text)) }
+            if text == "__token_TYPE_IS_HERE" { return .Some(mk_pt(syntax.pars_tables.TAG_TYPE_IS_HERE, pv_unit(), range, text)) }
+            if text == "__token_MODULE_COMING_SOON" { return .Some(mk_pt(syntax.pars_tables.TAG_MODULE_COMING_SOON, pv_unit(), range, text)) }
+            if text == "__token_MODULE_IS_HERE" { return .Some(mk_pt(syntax.pars_tables.TAG_MODULE_IS_HERE, pv_unit(), range, text)) }
+            if text == "__token_RPAREN_COMING_SOON" { return .Some(mk_pt(syntax.pars_tables.TAG_RPAREN_COMING_SOON, pv_unit(), range, text)) }
+            if text == "__token_RPAREN_IS_HERE" { return .Some(mk_pt(syntax.pars_tables.TAG_RPAREN_IS_HERE, pv_unit(), range, text)) }
+            if text == "__token_RBRACE_COMING_SOON" { return .Some(mk_pt(syntax.pars_tables.TAG_RBRACE_COMING_SOON, pv_unit(), range, text)) }
+            if text == "__token_RBRACE_IS_HERE" { return .Some(mk_pt(syntax.pars_tables.TAG_RBRACE_IS_HERE, pv_unit(), range, text)) }
+            if text == "__token_OBLOCKEND_COMING_SOON" { return .Some(mk_pt(syntax.pars_tables.TAG_OBLOCKEND_COMING_SOON, pv_unit(), range, text)) }
+            if text == "__token_OBLOCKEND_IS_HERE" { return .Some(mk_pt(syntax.pars_tables.TAG_OBLOCKEND_IS_HERE, pv_unit(), range, text)) }
+            if text == "__token_BAR_JUST_BEFORE_NULL" { return .Some(mk_pt(syntax.pars_tables.TAG_BAR_JUST_BEFORE_NULL, pv_unit(), range, text)) }
+            .None
+        }
+        .LexFailure => {
+            let msg = payload_text(payload, "lex failure")
+            let msg2 = msg.clone()
+            .Some(mk_pt(syntax.pars_tables.TAG_LEX_FAILURE, pv_str(msg), range, msg2))
+        }
+        .Eof => {
+            let c = token_cont(move cont)
+            .Some(mk_pt(syntax.pars_tables.TAG_EOF, pv_cont(c), range, text))
+        }
+        .HashIdent => {
+            let s = payload_text(payload, text.clone())
+            .Some(mk_pt(syntax.pars_tables.TAG_HASH_IDENT, pv_str(s), range, text))
+        }
+        .Identifier => {
+            let s = payload_text(payload, text.clone())
+            .Some(mk_pt(syntax.pars_tables.TAG_IDENT, pv_str(s), range, text))
+        }
+        .KeywordString => {
+            match move payload {
+                .KeywordString { name, value } => .Some(mk_pt(syntax.pars_tables.TAG_KEYWORD_STRING, pv_str_pair(name, value), range, text))
+                _ => .Some(mk_pt(syntax.pars_tables.TAG_KEYWORD_STRING, pv_str_pair(text.clone(), text), range, text))
+            }
+        }
+        .Let => .Some(mk_pt(syntax.pars_tables.TAG_LET, pv_bool(payload_bool(payload, false)), range, text))
+        .Yield => .Some(mk_pt(syntax.pars_tables.TAG_YIELD, pv_bool(payload_bool(payload, false)), range, text))
+        .YieldBang => .Some(mk_pt(syntax.pars_tables.TAG_YIELD_BANG, pv_bool(payload_bool(payload, false)), range, text))
+        .AndBang => .Some(mk_pt(syntax.pars_tables.TAG_AND_BANG, pv_bool(payload_bool(payload, false)), range, text))
+        .OAndBang => .Some(mk_pt(syntax.pars_tables.TAG_OAND_BANG, pv_bool(payload_bool(payload, false)), range, text))
+        .OffsideLet => .Some(mk_pt(syntax.pars_tables.TAG_OLET, pv_bool(payload_bool(payload, false)), range, text))
+        .OffsideBinder => {
+            let s = payload_text(payload, text.clone())
+            .Some(mk_pt(syntax.pars_tables.TAG_OBINDER, pv_str(s), range, text))
+        }
+        .OffsideDeclEnd => {
+            let (pr, b) = match payload {
+                .RangeBool { range: pr, flag } => (pr, flag)
+                .Bool(b) => (range, b)
+                _ => (range, false)
+            }
+            .Some(mk_pt(syntax.pars_tables.TAG_ODECLEND, pv_tuple2(pv_range(pr), pv_bool(b)), range, text))
+        }
+        .OffsideBlockEnd => {
+            let r = decode_range_payload(payload, range)
+            .Some(mk_pt(syntax.pars_tables.TAG_OBLOCKEND, pv_range(r), range, text))
+        }
+        .OffsideRightBlockEnd => {
+            let r = decode_range_payload(payload, range)
+            .Some(mk_pt(syntax.pars_tables.TAG_ORIGHT_BLOCK_END, pv_range(r), range, text))
+        }
+        .Less => .Some(mk_pt(syntax.pars_tables.TAG_LESS, pv_bool(payload_bool(payload, false)), range, text))
+        .Greater => .Some(mk_pt(syntax.pars_tables.TAG_GREATER, pv_bool(payload_bool(payload, false)), range, text))
+        .LQuote => {
+            let raw = payload_bool(payload, false)
+            let q = if raw { "<@@ @@>" } else { "<@ @>" }
+            .Some(mk_pt(syntax.pars_tables.TAG_LQUOTE, pv_str_bool(q, raw), range, text))
+        }
+        .RQuote => {
+            let raw = payload_bool(payload, false)
+            let q = if raw { "<@@ @@>" } else { "<@ @>" }
+            .Some(mk_pt(syntax.pars_tables.TAG_RQUOTE, pv_str_bool(q, raw), range, text))
+        }
+        .RQuoteDot => {
+            let raw = payload_bool(payload, false)
+            let q = if raw { "<@@ @@>" } else { "<@ @>" }
+            .Some(mk_pt(syntax.pars_tables.TAG_RQUOTE_DOT, pv_str_bool(q, raw), range, text))
+        }
+        .RQuoteBarRBrace => {
+            let raw = payload_bool(payload, false)
+            let q = if raw { "<@@ @@>" } else { "<@ @>" }
+            .Some(mk_pt(syntax.pars_tables.TAG_RQUOTE_BAR_RBRACE, pv_str_bool(q, raw), range, text))
+        }
+        .LBrace => {
+            let c = token_cont(move cont)
+            .Some(mk_pt(syntax.pars_tables.TAG_LBRACE, pv_cont(c), range, text))
+        }
+        .RBrace => {
+            let c = token_cont(move cont)
+            .Some(mk_pt(syntax.pars_tables.TAG_RBRACE, pv_cont(c), range, text))
+        }
+        .String => {
+            match move payload {
+                .StringPart { value, style, .. } => {
+                    let s = util.Utf16.to_utf8_lossy(value)
+                    let c = token_cont(move cont)
+                    let v = pv_tuple3(pv_str(s), pv_string_kind(syn_string_kind_of_style(style)), pv_cont(c))
+                    .Some(mk_pt(syntax.pars_tables.TAG_STRING, v, range, text))
+                }
+                _ => .Some(mk_pt(syntax.pars_tables.TAG_STRING, pv_tuple3(pv_str(""), pv_string_kind(SynStringKind.Regular), pv_cont(token_cont(move cont))), range, text))
+            }
+        }
+        .InterpStringBeginEnd => {
+            match move payload {
+                .StringPart { value, style, .. } => {
+                    let s = util.Utf16.to_utf8_lossy(value)
+                    let c = token_cont(move cont)
+                    let v = pv_tuple3(pv_str(s), pv_string_kind(syn_string_kind_of_style(style)), pv_cont(c))
+                    .Some(mk_pt(syntax.pars_tables.TAG_INTERP_STRING_BEGIN_END, v, range, text))
+                }
+                _ => .None
+            }
+        }
+        .InterpStringBeginPart => {
+            match move payload {
+                .StringPart { value, style, .. } => {
+                    let s = util.Utf16.to_utf8_lossy(value)
+                    let c = token_cont(move cont)
+                    let v = pv_tuple3(pv_str(s), pv_string_kind(syn_string_kind_of_style(style)), pv_cont(c))
+                    .Some(mk_pt(syntax.pars_tables.TAG_INTERP_STRING_BEGIN_PART, v, range, text))
+                }
+                _ => .None
+            }
+        }
+        .InterpStringPart => {
+            match move payload {
+                .StringPart { value, .. } => {
+                    let s = util.Utf16.to_utf8_lossy(value)
+                    let c = token_cont(move cont)
+                    let v = pv_tuple2(pv_str(s), pv_cont(c))
+                    .Some(mk_pt(syntax.pars_tables.TAG_INTERP_STRING_PART, v, range, text))
+                }
+                _ => .None
+            }
+        }
+        .InterpStringEnd => {
+            match move payload {
+                .StringPart { value, .. } => {
+                    let s = util.Utf16.to_utf8_lossy(value)
+                    let c = token_cont(move cont)
+                    let v = pv_tuple2(pv_str(s), pv_cont(c))
+                    .Some(mk_pt(syntax.pars_tables.TAG_INTERP_STRING_END, v, range, text))
+                }
+                _ => .None
+            }
+        }
+        .ByteArray => {
+            match move payload {
+                .ByteArrayPart { bytes, style } => {
+                    let c = token_cont(move cont)
+                    let v = pv_tuple3(pv_bytes(bytes), pv_byte_string_kind(syn_byte_kind_of_style(style)), pv_cont(c))
+                    .Some(mk_pt(syntax.pars_tables.TAG_BYTEARRAY, v, range, text))
+                }
+                _ => .None
+            }
+        }
+        .Int8 => {
+            match move payload {
+                .Int8 { value, bad_max } => .Some(mk_pt(syntax.pars_tables.TAG_INT8, pv_i8_bad(value, bad_max), range, text))
+                _ => .None
+            }
+        }
+        .Int16 => {
+            match move payload {
+                .Int16 { value, bad_max } => .Some(mk_pt(syntax.pars_tables.TAG_INT16, pv_i16_bad(value, bad_max), range, text))
+                _ => .None
+            }
+        }
+        .Int32 => {
+            match move payload {
+                .Int32 { value, bad_max } => .Some(mk_pt(syntax.pars_tables.TAG_INT32, pv_i32_bad(value, bad_max), range, text))
+                _ => .None
+            }
+        }
+        .Int32DotDot => {
+            match move payload {
+                .Int32 { value, bad_max } => .Some(mk_pt(syntax.pars_tables.TAG_INT32_DOT_DOT, pv_i32_bad(value, bad_max), range, text))
+                _ => .None
+            }
+        }
+        .Int64 => {
+            match move payload {
+                .Int64 { value, bad_max } => .Some(mk_pt(syntax.pars_tables.TAG_INT64, pv_i64_bad(value, bad_max), range, text))
+                _ => .None
+            }
+        }
+        .NativeInt => {
+            match move payload {
+                .NativeInt { value, bad_max } => .Some(mk_pt(syntax.pars_tables.TAG_NATIVEINT, pv_i64_bad(value, bad_max), range, text))
+                _ => .None
+            }
+        }
+        .UInt8 => {
+            match move payload {
+                .UInt8(v) => .Some(mk_pt(syntax.pars_tables.TAG_UINT8, pv_u8(v), range, text))
+                _ => .None
+            }
+        }
+        .UInt16 => {
+            match move payload {
+                .UInt16(v) => .Some(mk_pt(syntax.pars_tables.TAG_UINT16, pv_u16(v), range, text))
+                _ => .None
+            }
+        }
+        .UInt32 => {
+            match move payload {
+                .UInt32(v) => .Some(mk_pt(syntax.pars_tables.TAG_UINT32, pv_u32(v), range, text))
+                _ => .None
+            }
+        }
+        .UInt64 => {
+            match move payload {
+                .UInt64(v) => .Some(mk_pt(syntax.pars_tables.TAG_UINT64, pv_u64(v), range, text))
+                _ => .None
+            }
+        }
+        .UNativeInt => {
+            match move payload {
+                .UNativeInt(v) => .Some(mk_pt(syntax.pars_tables.TAG_UNATIVEINT, pv_u64(v), range, text))
+                _ => .None
+            }
+        }
+        .Ieee32 => {
+            match move payload {
+                .Ieee32(bits) => .Some(mk_pt(syntax.pars_tables.TAG_IEEE32, pv_f32(util.f32_from_bits(bits)), range, text))
+                _ => .None
+            }
+        }
+        .Ieee64 => {
+            match move payload {
+                .Ieee64(bits) => .Some(mk_pt(syntax.pars_tables.TAG_IEEE64, pv_f64(util.f64_from_bits(bits)), range, text))
+                _ => .None
+            }
+        }
+        .Decimal => {
+            match move payload {
+                .Decimal(d) => .Some(mk_pt(syntax.pars_tables.TAG_DECIMAL, pv_decimal(d), range, text))
+                _ => .None
+            }
+        }
+        .BigNumber => {
+            match move payload {
+                .BigNum { digits, suffix } => .Some(mk_pt(syntax.pars_tables.TAG_BIGNUM, pv_str_pair(digits, suffix), range, text))
+                _ => .None
+            }
+        }
+        .Char => {
+            match move payload {
+                .Char(cp) => .Some(mk_pt(syntax.pars_tables.TAG_CHAR, pv_char(cp.to_u16()), range, text))
+                _ => .None
+            }
+        }
+        .PercentOp => {
+            let s = payload_text(payload, text.clone())
+            .Some(mk_pt(syntax.pars_tables.TAG_PERCENT_OP, pv_str(s), range, text))
+        }
+        .Binder => {
+            let s = payload_text(payload, text.clone())
+            .Some(mk_pt(syntax.pars_tables.TAG_BINDER, pv_str(s), range, text))
+        }
+        .FunkyOperatorName => {
+            let s = payload_text(payload, text.clone())
+            .Some(mk_pt(syntax.pars_tables.TAG_FUNKY_OPERATOR_NAME, pv_str(s), range, text))
+        }
+        .AdjacentPrefixOperator => {
+            let s = payload_text(payload, text.clone())
+            .Some(mk_pt(syntax.pars_tables.TAG_ADJACENT_PREFIX_OP, pv_str(s), range, text))
+        }
+        .PlusMinusOperator => {
+            let s = payload_text(payload, text.clone())
+            .Some(mk_pt(syntax.pars_tables.TAG_PLUS_MINUS_OP, pv_str(s), range, text))
+        }
+        .InfixAmpersandOperator => {
+            let s = payload_text(payload, text.clone())
+            .Some(mk_pt(syntax.pars_tables.TAG_INFIX_AMP_OP, pv_str(s), range, text))
+        }
+        .InfixStarDivideModuloOperator => {
+            let s = payload_text(payload, text.clone())
+            .Some(mk_pt(syntax.pars_tables.TAG_INFIX_STAR_DIV_MOD_OP, pv_str(s), range, text))
+        }
+        .PrefixOperator => {
+            let s = payload_text(payload, text.clone())
+            .Some(mk_pt(syntax.pars_tables.TAG_PREFIX_OP, pv_str(s), range, text))
+        }
+        .InfixBarOperator => {
+            let s = payload_text(payload, text.clone())
+            .Some(mk_pt(syntax.pars_tables.TAG_INFIX_BAR_OP, pv_str(s), range, text))
+        }
+        .InfixAtHatOperator => {
+            let s = payload_text(payload, text.clone())
+            .Some(mk_pt(syntax.pars_tables.TAG_INFIX_AT_HAT_OP, pv_str(s), range, text))
+        }
+        .InfixCompareOperator => {
+            let s = payload_text(payload, text.clone())
+            .Some(mk_pt(syntax.pars_tables.TAG_INFIX_COMPARE_OP, pv_str(s), range, text))
+        }
+        .InfixStarStarOperator => {
+            let s = payload_text(payload, text.clone())
+            .Some(mk_pt(syntax.pars_tables.TAG_INFIX_STAR_STAR_OP, pv_str(s), range, text))
+        }
+        .InfixMod => {
+            let s = payload_text(payload, "mod")
+            .Some(mk_pt(syntax.pars_tables.TAG_INFIX_STAR_DIV_MOD_OP, pv_str(s), range, text))
+        }
+        _ => {
+            match plain_token_tag(kind) {
+                .Some(tag) => .Some(mk_pt(tag, pv_unit(), range, text))
+                .None => .None
+            }
+        }
+    }
+}
+
+/// Convert a filtered token stream to parser tokens.
+pub fn parse_tokens_of_filtered(move tokens: Vec<Token>) -> Vec<ParseToken> {
+    let out = Vec.with_capacity<ParseToken>(tokens.len())
+    for tok in move tokens {
+        match parse_token_of_token(move tok) {
+            .Some(pt) => out.push(pt)
+            .None => {}
+        }
+    }
+    out
+}
+
+/// Convenience API: tokenize, filter, and convert to parser tokens + diagnostics.
+pub fn tokenize_for_parse_tokens(source: str, opts: LexOptions, fopts: FilterOptions) -> (Vec<ParseToken>, Vec<LexDiagnostic>) {
+    let (pts, diags, _store) = tokenize_for_parse_tokens_with_store(source, opts, fopts)
+    (pts, diags)
+}
+
+/// Tokenize/filter/convert while attaching each lexer/filter diagnostic to the
+/// filtered parsed token during whose production it was emitted.
+pub fn tokenize_for_parse_event_tokens_with_store(source: str, opts: LexOptions, fopts: FilterOptions) -> (Vec<ParseToken>, LexerStore) {
+    let lexopts = LexOptions {
+        defines: opts.defines.clone()
+        lang_version: opts.lang_version.clone()
+        file_name: opts.file_name.clone()
+        skip_trivia: true
+        file_index: opts.file_index
+    }
+    let (raw_tokens, raw_groups, store) = tokenize_with_store_and_token_diags(source, lexopts)
+    let filtered = filter_tokens_with_token_diags(raw_tokens, move raw_groups, fopts)
+    let FilteredTokenGroups { tokens, token_diags } = move filtered
+    let pts = Vec.with_capacity<ParseToken>(tokens.len())
+    let pending = Vec.new<LexDiagnostic>()
+    let i = 0u64
+    for tok in move tokens {
+        let group = std.Vec.take(mut token_diags, i) ?? Vec.new<LexDiagnostic>()
+        for d in move group { pending.push(d) }
+        match parse_token_of_token(move tok) {
+            .Some(pt) => {
+                let ds = std.mem.replace(mut pending, Vec.new<LexDiagnostic>())
+                pt.diags = ds
+                pts.push(pt)
+            }
+            .None => {}
+        }
+        i += 1u64
+    }
+    if pending.len() > 0u64 && pts.len() > 0u64 {
+        let ds = std.mem.replace(mut pending, Vec.new<LexDiagnostic>())
+        let last = pts.len() - 1u64
+        for d in move ds { pts[last].diags.push(d) }
+    }
+    (pts, store)
+}
+
+pub fn tokenize_for_parse_tokens_with_store(source: str, opts: LexOptions, fopts: FilterOptions) -> (Vec<ParseToken>, Vec<LexDiagnostic>, LexerStore) {
+    let lexopts = LexOptions {
+        defines: opts.defines.clone()
+        lang_version: opts.lang_version.clone()
+        file_name: opts.file_name.clone()
+        skip_trivia: true
+        file_index: opts.file_index
+    }
+    let (raw, store) = tokenize_with_store(source, lexopts)
+    let LexResult { tokens: raw_tokens, diagnostics: raw_diags } = raw
+    let filtered = filter_tokens(raw_tokens, fopts)
+    let LexResult { tokens: filt_tokens, diagnostics: filt_diags } = filtered
+    let diags = Vec.new<LexDiagnostic>()
+    for d in move raw_diags { diags.push(d) }
+    for d in move filt_diags { diags.push(d) }
+    let pts = parse_tokens_of_filtered(move filt_tokens)
+    (pts, diags, store)
+}

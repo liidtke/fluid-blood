@@ -1,0 +1,1279 @@
+/// Syntax-tree helper operations (port of SyntaxTree/SyntaxTreeOps.fs); grows as the AST/parser
+/// slices land.
+namespace syntax
+
+/// Generates `_arg1`, `_arg2`, ... names used for synthesized lambda parameters.
+pub struct SynArgNameGenerator {
+    count: u64
+}
+
+pub fn SynArgNameGenerator.new() -> SynArgNameGenerator {
+    SynArgNameGenerator { count: 0 }
+}
+
+pub fn SynArgNameGenerator.next(mut g: SynArgNameGenerator) -> str {
+    g.count += 1
+    "_arg${g.count}"
+}
+
+pub fn SynArgNameGenerator.reset(mut g: SynArgNameGenerator) {
+    g.count = 0
+}
+
+pub fn SynArgNameGenerator.count(g: SynArgNameGenerator) -> u64 {
+    g.count
+}
+
+pub fn text_of_path(path: Vec<str>) -> str {
+    std.text.join(path, ".")
+}
+
+pub fn ident(s: str, r: util.Range) -> Ident {
+    Ident { id_text: s.clone(), id_range: r }
+}
+
+pub fn text_of_id(id: Ident) -> str {
+    id.id_text.clone()
+}
+
+pub fn path_of_lid(lid: Vec<Ident>) -> Vec<str> {
+    let out = Vec.with_capacity<str>(lid.len())
+    for id in lid { out.push(id.id_text.clone()) }
+    out
+}
+
+pub fn text_of_lid(lid: Vec<Ident>) -> str {
+    std.text.join(path_of_lid(lid), ".")
+}
+
+pub fn range_of_lid(lid: Vec<Ident>) -> util.Range {
+    if lid.len() == 0 {
+        assert false
+        return util.Range.zero()
+    }
+    if lid.len() == 1 { return lid[0].id_range }
+    util.union_ranges(lid[0].id_range, lid[lid.len() - 1].id_range)
+}
+
+pub fn mk_syn_id(m: util.Range, s: str) -> Ident {
+    Ident { id_text: s.clone(), id_range: m }
+}
+
+pub fn path_to_syn_lid(m: util.Range, p: Vec<str>) -> Vec<Ident> {
+    let out = Vec.with_capacity<Ident>(p.len())
+    for s in p { out.push(mk_syn_id(m, s)) }
+    out
+}
+
+pub fn mk_syn_id_get(m: util.Range, n: str) -> SynExpr {
+    SynExpr.Ident { ident: mk_syn_id(m, n) }
+}
+
+pub fn union_range_with_xml_doc(doc: PreXmlDoc, range: util.Range) -> util.Range {
+    if doc.is_empty() { range } else { util.union_ranges(doc.range(), range) }
+}
+
+pub const OP_NAME_PAREN_GET: str = "op_ArrayLookup"
+pub const OP_NAME_QMARK: str = "op_Dynamic"
+
+pub fn mk_syn_unit(m: util.Range) -> SynExpr {
+    SynExpr.Const { constant: SynConst.Unit, range: m }
+}
+
+pub fn mk_syn_unit_pat(m: util.Range) -> SynPat {
+    SynPat.Const { constant: SynConst.Unit, range: m }
+}
+
+pub fn mk_syn_operator(opm: util.Range, oper: str) -> SynExpr {
+    let trivia = if oper.starts_with("~")
+        && (opm.end_column() - opm.start_column()) == (oper.len() - 1).to_i32()
+    {
+        IdentTrivia.OriginalNotation { text: oper[1..].clone() }
+    } else {
+        IdentTrivia.OriginalNotation { text: oper.clone() }
+    }
+    let ids = Vec.with_capacity<Ident>(1)
+    ids.push(ident(compile_op_name(oper), opm))
+    let trivia_list = Vec.with_capacity<Option<IdentTrivia>>(1)
+    trivia_list.push(.Some(trivia))
+    SynExpr.LongIdent {
+        is_optional: false
+        long_dot_id: SynLongIdent.SynLongIdent { id: ids, dot_ranges: Vec.new<util.Range>(), trivia: trivia_list }
+        alt_name_ref_cell: .None
+        range: opm
+    }
+}
+
+pub fn mk_syn_infix(opm: util.Range, move l: SynExpr, oper: str, move r: SynExpr) -> SynExpr {
+    let l_range = SynExpr.range(l)
+    let r_range = SynExpr.range(r)
+    let first_two = util.union_ranges(l_range, opm)
+    let whole = util.union_ranges(l_range, r_range)
+    let app1 = SynExpr.App {
+        flag: .NonAtomic
+        is_infix: true
+        func_expr: mk_syn_operator(opm, oper)
+        arg_expr: l
+        range: first_two
+    }
+    SynExpr.App { flag: .NonAtomic, is_infix: false, func_expr: app1, arg_expr: r, range: whole }
+}
+
+pub fn mk_syn_bifix(m: util.Range, oper: str, move x1: SynExpr, move x2: SynExpr) -> SynExpr {
+    let app1 = SynExpr.App {
+        flag: .NonAtomic
+        is_infix: true
+        func_expr: mk_syn_operator(m, oper)
+        arg_expr: x1
+        range: m
+    }
+    SynExpr.App { flag: .NonAtomic, is_infix: false, func_expr: app1, arg_expr: x2, range: m }
+}
+
+pub fn mk_syn_trifix(m: util.Range, oper: str, move x1: SynExpr, move x2: SynExpr, move x3: SynExpr) -> SynExpr {
+    let app1 = SynExpr.App {
+        flag: .NonAtomic
+        is_infix: true
+        func_expr: mk_syn_operator(m, oper)
+        arg_expr: x1
+        range: m
+    }
+    let app2 = SynExpr.App { flag: .NonAtomic, is_infix: false, func_expr: app1, arg_expr: x2, range: m }
+    SynExpr.App { flag: .NonAtomic, is_infix: false, func_expr: app2, arg_expr: x3, range: m }
+}
+
+pub fn mk_syn_prefix_prim(opm: util.Range, m: util.Range, oper: str, move x: SynExpr) -> SynExpr {
+    SynExpr.App {
+        flag: .NonAtomic
+        is_infix: false
+        func_expr: mk_syn_operator(opm, oper)
+        arg_expr: x
+        range: m
+    }
+}
+
+pub fn mk_syn_prefix(opm: util.Range, m: util.Range, oper: str, move x: SynExpr) -> SynExpr {
+    if oper == "~&" {
+        SynExpr.AddressOf { is_byref: true, expr: x, op_range: opm, range: m }
+    } else if oper == "~&&" {
+        SynExpr.AddressOf { is_byref: false, expr: x, op_range: opm, range: m }
+    } else {
+        mk_syn_prefix_prim(opm, m, oper, move x)
+    }
+}
+
+pub fn mk_syn_case_name(m: util.Range, n: str) -> Vec<Ident> {
+    let out = Vec.with_capacity<Ident>(1)
+    out.push(mk_syn_id(m, compile_op_name(n)))
+    out
+}
+
+pub fn mk_syn_app1(move f: SynExpr, move x1: SynExpr, m: util.Range) -> SynExpr {
+    SynExpr.App { flag: .NonAtomic, is_infix: false, func_expr: f, arg_expr: x1, range: m }
+}
+
+pub fn mk_syn_app2(move f: SynExpr, move x1: SynExpr, move x2: SynExpr, m: util.Range) -> SynExpr {
+    mk_syn_app1(mk_syn_app1(move f, move x1, m), move x2, m)
+}
+
+pub fn mk_syn_app3(move f: SynExpr, move x1: SynExpr, move x2: SynExpr, move x3: SynExpr, m: util.Range) -> SynExpr {
+    mk_syn_app1(mk_syn_app2(move f, move x1, move x2, m), move x3, m)
+}
+
+pub fn mk_syn_app4(move f: SynExpr, move x1: SynExpr, move x2: SynExpr, move x3: SynExpr, move x4: SynExpr, m: util.Range) -> SynExpr {
+    mk_syn_app1(mk_syn_app3(move f, move x1, move x2, move x3, m), move x4, m)
+}
+
+pub fn mk_syn_app5(move f: SynExpr, move x1: SynExpr, move x2: SynExpr, move x3: SynExpr, move x4: SynExpr, move x5: SynExpr, m: util.Range) -> SynExpr {
+    mk_syn_app1(mk_syn_app4(move f, move x1, move x2, move x3, move x4, m), move x5, m)
+}
+
+pub fn mk_syn_dot_paren_set(m: util.Range, move a: SynExpr, move b: SynExpr, move c: SynExpr) -> SynExpr {
+    mk_syn_trifix(m, PAREN_SET, move a, move b, move c)
+}
+
+pub fn mk_syn_dot_brack_get(m: util.Range, m_dot: util.Range, move a: SynExpr, move b: SynExpr) -> SynExpr {
+    SynExpr.DotIndexedGet { object_expr: a, index_args: b, dot_range: m_dot, range: m }
+}
+
+pub fn mk_syn_qmark_set(m: util.Range, move a: SynExpr, move b: SynExpr, move c: SynExpr) -> SynExpr {
+    mk_syn_trifix(m, QMARK_SET, move a, move b, move c)
+}
+
+pub fn mk_syn_pat_var(vis: Option<SynAccess>, id: Ident) -> SynPat {
+    SynPat.Named { ident: SynIdent.SynIdent { ident: id.clone(), trivia: .None }, is_this_val: false, accessibility: vis, range: id.id_range }
+}
+
+pub fn mk_syn_this_pat_var(id: Ident) -> SynPat {
+    SynPat.Named { ident: SynIdent.SynIdent { ident: id.clone(), trivia: .None }, is_this_val: true, accessibility: .None, range: id.id_range }
+}
+
+pub fn mk_syn_pat_maybe_var(move lidwd: SynLongIdent, vis: Option<SynAccess>, m: util.Range) -> SynPat {
+    SynPat.LongIdent {
+        long_dot_id: lidwd
+        extra_id: .None
+        typar_decls: .None
+        arg_pats: SynArgPats.Pats { pats: Vec.new<SynPat>() }
+        accessibility: vis
+        range: m
+    }
+}
+
+pub fn mk_syn_simple_pat_var(is_opt: bool, id: Ident) -> SynSimplePat {
+    SynSimplePat.Id {
+        ident: id.clone()
+        alt_name_ref_cell: .None
+        is_compiler_generated: false
+        is_this_val: false
+        is_optional: is_opt
+        range: id.id_range
+    }
+}
+
+pub fn mk_syn_comp_gen_simple_pat_var(id: Ident) -> SynSimplePat {
+    SynSimplePat.Id {
+        ident: id.clone()
+        alt_name_ref_cell: .None
+        is_compiler_generated: true
+        is_this_val: false
+        is_optional: false
+        range: id.id_range
+    }
+}
+
+pub fn mk_attribute_list(move attrs: Vec<SynAttribute>, range: util.Range) -> Vec<SynAttributeList> {
+    let out = Vec.with_capacity<SynAttributeList>(1)
+    out.push(SynAttributeList { attributes: attrs, range })
+    out
+}
+
+pub fn concat_attributes_lists(attrs_lists: Vec<SynAttributeList>) -> Vec<SynAttribute> {
+    let out = Vec.new<SynAttribute>()
+    for l in attrs_lists {
+        for a in l.attributes { out.push(a.clone()) }
+    }
+    out
+}
+
+
+pub fn arb_expr(debug_str: str, range: util.Range) -> SynExpr {
+    SynExpr.ArbitraryAfterError { debug_str: debug_str.clone(), range: util.Range.make_synthetic(range) }
+}
+
+pub fn mk_syn_delay(m: util.Range, move e: SynExpr) -> SynExpr {
+    let pats = Vec.with_capacity<SynSimplePat>(1)
+    pats.push(mk_syn_comp_gen_simple_pat_var(mk_syn_id(m, "unitVar")))
+    let spats = SynSimplePats.SimplePats { pats: pats, comma_ranges: Vec.new<util.Range>(), range: m }
+    SynExpr.Lambda {
+        from_method: false
+        in_lambda_seq: false
+        args: spats
+        body: e
+        parsed_data: .None
+        range: m
+        trivia: SynExprLambdaTrivia.zero()
+    }
+}
+
+pub fn strip_paren_types(ty: SynType) -> SynType {
+    match ty {
+        SynType.Paren { inner_type: inner, .. } => strip_paren_types(inner)
+        _ => ty.clone()
+    }
+}
+
+/// Collect ordered sub-expressions of nested `SynExpr.Sequential` without recursion.
+pub fn flatten_sequentials(expr: SynExpr) -> Vec<SynExpr> {
+    let out = Vec.new<SynExpr>()
+    let cur = expr.clone()
+    loop {
+        match cur {
+            SynExpr.Sequential { expr1: e1, expr2: e2, .. } => match e2 {
+                SynExpr.Sequential { .. } => {
+                    out.push(e1.clone())
+                    // consume e2 (clone currently because cur owned; rebuild loop)
+                    cur = e2.clone()
+                }
+                _ => {
+                    out.push(e1.clone())
+                    out.push(e2.clone())
+                    break
+                }
+            }
+            _ => break
+        }
+    }
+    out
+}
+
+
+
+pub fn find_syn_attribute(attr_name: str, syn_attrs: Vec<SynAttributeList>) -> bool {
+    let with_suffix = if attr_name.ends_with("Attribute") {
+        attr_name[0..attr_name.len() - 9].clone()
+    } else {
+        let s = attr_name.clone()
+        s.push("Attribute")
+        s
+    }
+    for list in syn_attrs {
+        for attr in list.attributes {
+            match attr.type_name {
+                SynLongIdent.SynLongIdent { id: idents, .. } => {
+                    if idents.len() > 0 {
+                        let lname = idents[idents.len() - 1].id_text
+                        if lname == attr_name || lname == with_suffix { return true }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+
+// ---------------------------------------------------------------------------
+// Remaining SyntaxTreeOps (ported from SyntaxTree/SyntaxTreeOps.fs)
+// ---------------------------------------------------------------------------
+
+pub fn mk_syn_lid_get(m: util.Range, path: Vec<str>, n: str) -> SynExpr {
+    let lid = Vec.with_capacity<Ident>(path.len() + 1u64)
+    for s in path { lid.push(mk_syn_id(m, s)) }
+    lid.push(mk_syn_id(m, n))
+    let dots = Vec.with_capacity<util.Range>(lid.len() - 1u64)
+    for _i in 0u64..(lid.len() - 1u64) { dots.push(m) }
+    let trivia = Vec.with_capacity<Option<IdentTrivia>>(lid.len())
+    for _i in 0u64..lid.len() { trivia.push(.None) }
+    SynExpr.LongIdent {
+        is_optional: false
+        long_dot_id: SynLongIdent.SynLongIdent { id: lid, dot_ranges: dots, trivia }
+        alt_name_ref_cell: .None
+        range: m
+    }
+}
+
+pub fn mk_syn_id_get_with_alt(m: util.Range, move id: Ident, move alt_info: Option<SynSimplePatAlternativeIdInfo>) -> SynExpr {
+    match alt_info {
+        .None => SynExpr.Ident { ident: id }
+        .Some(_) => {
+            let id_list = Vec.with_capacity<Ident>(1u64)
+            id_list.push(id)
+            let trivia = Vec.with_capacity<Option<IdentTrivia>>(1u64)
+            trivia.push(.None)
+            SynExpr.LongIdent {
+                is_optional: false
+                long_dot_id: SynLongIdent.SynLongIdent { id: id_list, dot_ranges: Vec.new<util.Range>(), trivia }
+                alt_name_ref_cell: alt_info
+                range: m
+            }
+        }
+    }
+}
+
+fn prepend_ident_in_lid_arrays(move arg: Ident, move id: Vec<Ident>, move dots: Vec<util.Range>, move trivia: Vec<Option<IdentTrivia>>) -> SynLongIdent {
+    let out_ids = Vec.with_capacity<Ident>(id.len() + 1u64)
+    out_ids.push(arg)
+    for x in move id { out_ids.push(x) }
+    SynLongIdent.SynLongIdent { id: out_ids, dot_ranges: dots, trivia }
+}
+
+pub fn push_unary_arg(mut env: ParseEnv, move expr: SynExpr, move arg: Ident) -> SynExpr {
+    let arg_range = arg.id_range
+    match move expr {
+        SynExpr.App { flag, is_infix: infix, func_expr: f, arg_expr: x1, range: m1 } => {
+            match flag {
+                .Atomic => {
+                    match move f {
+                        SynExpr.Ident { ident } => {
+                            let ir = ident.id_range
+                            let id_list = Vec.with_capacity<Ident>(2u64)
+                            id_list.push(arg)
+                            id_list.push(ident)
+                            let dots = Vec.with_capacity<util.Range>(1u64)
+                            dots.push(ir)
+                            let trivia = Vec.with_capacity<Option<IdentTrivia>>(1u64)
+                            trivia.push(.None)
+                            let lid = SynLongIdent.SynLongIdent { id: id_list, dot_ranges: dots, trivia }
+                            SynExpr.App {
+                                flag: .Atomic
+                                is_infix: infix
+                                func_expr: SynExpr.LongIdent { is_optional: false, long_dot_id: lid, alt_name_ref_cell: .None, range: ir }
+                                arg_expr: x1
+                                range: m1
+                            }
+                        }
+                        SynExpr.LongIdent { is_optional, long_dot_id: lid_obj, alt_name_ref_cell, range: lrange } => {
+                            match move lid_obj {
+                                SynLongIdent.SynLongIdent { id, dot_ranges, trivia } => {
+                                    let lid = prepend_ident_in_lid_arrays(move arg, move id, move dot_ranges, move trivia)
+                                    SynExpr.App {
+                                        flag: .Atomic
+                                        is_infix: infix
+                                        func_expr: SynExpr.LongIdent { is_optional, long_dot_id: lid, alt_name_ref_cell, range: lrange }
+                                        arg_expr: x1
+                                        range: m1
+                                    }
+                                }
+                            }
+                        }
+                        inner_expr => SynExpr.App {
+                            flag: .Atomic
+                            is_infix: infix
+                            func_expr: push_unary_arg(mut env, inner_expr, move arg)
+                            arg_expr: x1
+                            range: m1
+                        }
+                    }
+                }
+                _ => {
+                    report_error_r(mut env, m1, util.fscomp.tc_dot_lambda_at_not_supported_expression())
+                    SynExpr.App { flag, is_infix: infix, func_expr: f, arg_expr: x1, range: m1 }
+                }
+            }
+        }
+        SynExpr.Ident { ident } => {
+            let ir = ident.id_range
+            let id_list = Vec.with_capacity<Ident>(2u64)
+            id_list.push(arg)
+            id_list.push(ident)
+            let dots = Vec.with_capacity<util.Range>(1u64)
+            dots.push(ir)
+            let trivia = Vec.with_capacity<Option<IdentTrivia>>(1u64)
+            trivia.push(.None)
+            let lid = SynLongIdent.SynLongIdent { id: id_list, dot_ranges: dots, trivia }
+            SynExpr.LongIdent { is_optional: false, long_dot_id: lid, alt_name_ref_cell: .None, range: ir }
+        }
+        SynExpr.LongIdent { is_optional, long_dot_id: lid_obj, alt_name_ref_cell, range } => {
+            match move lid_obj {
+                SynLongIdent.SynLongIdent { id, dot_ranges, trivia } => {
+                    let lid = prepend_ident_in_lid_arrays(move arg, move id, move dot_ranges, move trivia)
+                    SynExpr.LongIdent { is_optional, long_dot_id: lid, alt_name_ref_cell, range }
+                }
+            }
+        }
+        SynExpr.DotGet { expr: inner, range_of_dot, long_dot_id, range } => {
+            SynExpr.DotGet {
+                expr: push_unary_arg(mut env, inner, move arg)
+                range_of_dot
+                long_dot_id
+                range
+            }
+        }
+        SynExpr.DotIndexedGet { object_expr, index_args, dot_range, range } => {
+            SynExpr.DotIndexedGet {
+                object_expr: push_unary_arg(mut env, object_expr, move arg)
+                index_args
+                dot_range
+                range
+            }
+        }
+        SynExpr.TypeApp { expr: inner_expr, less_range, type_args, comma_ranges, greater_range, type_args_range, range } => {
+            SynExpr.TypeApp {
+                expr: push_unary_arg(mut env, inner_expr, move arg)
+                less_range
+                type_args
+                comma_ranges
+                greater_range
+                type_args_range
+                range
+            }
+        }
+        SynExpr.ArbitraryAfterError { debug_str, range: m } => {
+            if util.pos_eq(util.Range.start(m), util.Range.end(m)) {
+                SynExpr.DiscardAfterMissingQualificationAfterDot {
+                    expr: SynExpr.Ident { ident: arg }
+                    dot_range: util.Range.start_range(m)
+                    range: util.union_ranges(arg_range, m)
+                }
+            } else {
+                SynExpr.ArbitraryAfterError { debug_str, range: m }
+            }
+        }
+        SynExpr.DiscardAfterMissingQualificationAfterDot { expr: inner, dot_range, range } => {
+            SynExpr.DiscardAfterMissingQualificationAfterDot {
+                expr: push_unary_arg(mut env, inner, move arg)
+                dot_range
+                range: util.union_ranges(arg_range, range)
+            }
+        }
+        factor => {
+            let r = SynExpr.range(factor)
+            report_error_r(mut env, r, util.fscomp.tc_dot_lambda_at_not_supported_expression())
+            factor
+        }
+    }
+}
+
+fn syn_bin_op_ident(e: SynExpr) -> Option<str> {
+    match e {
+        SynExpr.App {
+            flag: .NonAtomic
+            is_infix: false
+            func_expr: SynExpr.App {
+                flag: .NonAtomic
+                is_infix: true
+                func_expr: SynExpr.LongIdent { long_dot_id: SynLongIdent.SynLongIdent { id, .. }, .. }
+                ..
+            }
+            ..
+        } => {
+            if id.len() == 1u64 { .Some(id[0u64].id_text.clone()) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+fn syn_expr_is_binop_named(e: SynExpr, name: str) -> bool {
+    match syn_bin_op_ident(e) {
+        .Some(n) => n == name
+        .None => false
+    }
+}
+
+pub fn is_control_flow_expression(e: SynExpr) -> bool {
+    if syn_expr_is_binop_named(e, "op_BooleanOr")
+        || syn_expr_is_binop_named(e, "op_BooleanAnd")
+        || syn_expr_is_binop_named(e, "op_PipeRight")
+        || syn_expr_is_binop_named(e, "op_PipeRight2")
+        || syn_expr_is_binop_named(e, "op_PipeRight3")
+    {
+        return true
+    }
+    match e {
+        SynExpr.MatchLambda { .. }
+        | SynExpr.Lambda { .. }
+        | SynExpr.LetOrUse(_)
+        | SynExpr.Sequential { .. }
+        | SynExpr.IfThenElse { .. }
+        | SynExpr.Match { .. }
+        | SynExpr.TryWith { .. }
+        | SynExpr.TryFinally { .. }
+        | SynExpr.For { .. }
+        | SynExpr.ForEach { .. }
+        | SynExpr.While { .. }
+        | SynExpr.WhileBang { .. } => true
+        SynExpr.App { func_expr: SynExpr.Ident { .. }, arg_expr: SynExpr.ComputationExpr { .. }, .. } => true
+        SynExpr.Typed { expr: inner, .. } => is_control_flow_expression(inner)
+        _ => false
+    }
+}
+
+pub fn is_debug_point_binding(syn_pat: SynPat, syn_expr: SynExpr) -> bool {
+    if is_control_flow_expression(syn_expr) { return false }
+    match syn_pat {
+        SynPat.LongIdent { arg_pats: SynArgPats.Pats { pats: args }, typar_decls, .. } => {
+            !(args.len() > 0u64 || typar_decls.is_some())
+        }
+        _ => true
+    }
+}
+
+pub fn syn_anon_field(move ty: SynType, move xml_doc: PreXmlDoc) -> SynField {
+    let field_range = union_range_with_xml_doc(xml_doc, SynType.range(ty))
+    let _ = field_range
+    SynField.SynField {
+        attributes: Vec.new<SynAttributeList>()
+        is_static: false
+        id_opt: .None
+        field_type: ty
+        is_mutable: false
+        xml_doc
+        accessibility: .None
+        range: field_range
+        trivia: SynFieldTrivia.zero()
+    }
+}
+
+pub fn syn_named_field(move id: Ident, move ty: SynType, move xml_doc: PreXmlDoc, m: util.Range) -> SynField {
+    SynField.SynField {
+        attributes: Vec.new<SynAttributeList>()
+        is_static: false
+        id_opt: .Some(id)
+        field_type: ty
+        is_mutable: false
+        xml_doc
+        accessibility: .None
+        range: m
+        trivia: SynFieldTrivia.zero()
+    }
+}
+
+/// Descriptor for a deferred pattern-match wrapper built by `simple_pat_of_pat`
+/// (replaces the reference's `Some(fun e -> match item with pat -> e)` closure).
+pub struct PatMatchEntry {
+    pub pat: SynPat
+    pub item: SynExpr
+    pub pat_range: util.Range
+}
+
+/// Deferred match wrappers, stored in outer-to-inner application order.
+pub struct PatLater {
+    pub matches: Vec<PatMatchEntry>
+}
+
+pub fn pat_later_empty() -> PatLater {
+    PatLater { matches: Vec.new<PatMatchEntry>() }
+}
+
+pub fn apply_pat_later(move later: PatLater, move e: SynExpr) -> SynExpr {
+    let result = e
+    let done = false
+    while !done {
+        match later.matches.try_pop() {
+            .Some(entry) => {
+                let er = SynExpr.range(result)
+                let clause = SynMatchClause.SynMatchClause {
+                    pat: entry.pat
+                    when_expr: .None
+                    result_expr: result
+                    range: entry.pat_range
+                    debug_point: .No
+                    trivia: SynMatchClauseTrivia.zero()
+                }
+                let clauses = Vec.with_capacity<SynMatchClause>(1u64)
+                clauses.push(clause)
+                let artificial = util.Range.make_synthetic(util.union_ranges(entry.pat_range, er))
+                let trivia = SynExprMatchTrivia { match_keyword: artificial, with_keyword: artificial }
+                result = SynExpr.Match {
+                    match_debug_point: DebugPointAtBinding.NoneAtInvisible
+                    expr: entry.item
+                    clauses
+                    range: artificial
+                    trivia
+                }
+            }
+            .None => break
+        }
+    }
+    result
+}
+
+pub enum SimplePatClass {
+    LongIdentSingle { id: Ident }
+    NamedIdent { id: Ident }
+    Other
+}
+
+fn classify_simple_pat(p: SynPat) -> SimplePatClass {
+    match p {
+        SynPat.LongIdent { long_dot_id, typar_decls, arg_pats, accessibility, .. } => {
+            let id_opt: Option<Ident> = match long_dot_id {
+                SynLongIdent.SynLongIdent { id, .. } => if id.len() == 1u64 { .Some(id[0u64].clone()) } else { .None }
+            }
+            let args_empty = match arg_pats {
+                SynArgPats.Pats { pats } => pats.len() == 0u64
+                _ => false
+            }
+            match id_opt {
+                .Some(id0) if typar_decls.is_none() && args_empty && accessibility.is_none() => {
+                    SimplePatClass.LongIdentSingle { id: id0 }
+                }
+                _ => SimplePatClass.Other
+            }
+        }
+        SynPat.Named { ident, .. } => {
+            match ident {
+                SynIdent.SynIdent { ident: nm, .. } => SimplePatClass.NamedIdent { id: nm.clone() }
+            }
+        }
+        SynPat.As { rhs_pat, .. } => {
+            match rhs_pat {
+                SynPat.Named { ident, .. } => match ident {
+                    SynIdent.SynIdent { ident: nm, .. } => SimplePatClass.NamedIdent { id: nm.clone() }
+                }
+                _ => SimplePatClass.Other
+            }
+        }
+        _ => SimplePatClass.Other
+    }
+}
+
+pub fn simple_pat_of_pat(mut gen: SynArgNameGenerator, move p: SynPat) -> (SynSimplePat, PatLater) {
+    match move p {
+        SynPat.Typed { pat: p_inner, target_type: ty, range: m } => {
+            let (p2, later) = simple_pat_of_pat(mut gen, p_inner)
+            (SynSimplePat.Typed { pat: p2, target_type: ty, range: m }, later)
+        }
+        SynPat.Attrib { pat: p_inner, attributes: attribs, range: m } => {
+            let (p2, later) = simple_pat_of_pat(mut gen, p_inner)
+            (SynSimplePat.Attrib { pat: p2, attributes: attribs, range: m }, later)
+        }
+        SynPat.Named { ident: si, is_this_val, range: m, .. } => {
+            match move si {
+                SynIdent.SynIdent { ident: v, .. } => {
+                    let sp = SynSimplePat.Id {
+                        ident: v
+                        alt_name_ref_cell: .None
+                        is_compiler_generated: false
+                        is_this_val
+                        is_optional: false
+                        range: m
+                    }
+                    (sp, pat_later_empty())
+                }
+            }
+        }
+        SynPat.OptionalVal { ident: v, range: m } => {
+            let sp = SynSimplePat.Id {
+                ident: v
+                alt_name_ref_cell: .None
+                is_compiler_generated: false
+                is_this_val: false
+                is_optional: true
+                range: m
+            }
+            (sp, pat_later_empty())
+        }
+        SynPat.Paren { pat: p_inner, .. } => simple_pat_of_pat(mut gen, p_inner)
+        SynPat.FromParseError { pat: p_inner, .. } => simple_pat_of_pat(mut gen, p_inner)
+        other => {
+            let m = SynPat.range(other)
+            let cls = classify_simple_pat(other)
+            let (comp_gen, alt, id0, item) = match cls {
+                SimplePatClass.LongIdentSingle { id } => {
+                    let alt_id = mk_syn_id(m, gen.next())
+                    let alt = Option.Some(SynSimplePatAlternativeIdInfo.Undecided(alt_id))
+                    let item = mk_syn_id_get_with_alt(m, id.clone(), alt.clone())
+                    (false, alt, id, item)
+                }
+                SimplePatClass.NamedIdent { id } => {
+                    let item = mk_syn_id_get(m, id.id_text)
+                    let no_alt: Option<SynSimplePatAlternativeIdInfo> = .None
+                    (false, no_alt, id, item)
+                }
+                SimplePatClass.Other => {
+                    let nm = gen.next()
+                    let id0 = mk_syn_id(m, nm.clone())
+                    let item = mk_syn_id_get(m, nm)
+                    let no_alt: Option<SynSimplePatAlternativeIdInfo> = .None
+                    (true, no_alt, id0, item)
+                }
+            }
+            let sp = SynSimplePat.Id {
+                ident: id0.clone()
+                alt_name_ref_cell: alt
+                is_compiler_generated: comp_gen
+                is_this_val: false
+                is_optional: false
+                range: id0.id_range
+            }
+            let is_wild = match other {
+                SynPat.Wild { .. } => true
+                _ => false
+            }
+            let later = if is_wild {
+                pat_later_empty()
+            } else {
+                let entries = Vec.with_capacity<PatMatchEntry>(1u64)
+                entries.push(PatMatchEntry { pat: other, item, pat_range: m })
+                PatLater { matches: entries }
+            }
+            (sp, later)
+        }
+    }
+}
+
+fn simple_pats_from_tuple(mut gen: SynArgNameGenerator, move ps: Vec<SynPat>, move commas: Vec<util.Range>, m: util.Range) -> (SynSimplePats, PatLater) {
+    let sps = Vec.with_capacity<SynSimplePat>(ps.len())
+    let entries = Vec.new<PatMatchEntry>()
+    for item in move ps {
+        let (sp, later) = simple_pat_of_pat(mut gen, item)
+        sps.push(sp)
+        for e in move later.matches { entries.push(e) }
+    }
+    let out = SynSimplePats.SimplePats { pats: sps, comma_ranges: commas, range: m }
+    (out, PatLater { matches: entries })
+}
+
+fn simple_pats_single(mut gen: SynArgNameGenerator, move p: SynPat, m: util.Range) -> (SynSimplePats, PatLater) {
+    let p_range = SynPat.range(p)
+    let _ = m
+    let (sp, later) = simple_pat_of_pat(mut gen, p)
+    let sps = Vec.with_capacity<SynSimplePat>(1u64)
+    sps.push(sp)
+    let out = SynSimplePats.SimplePats { pats: sps, comma_ranges: Vec.new<util.Range>(), range: p_range }
+    (out, later)
+}
+
+pub fn simple_pats_of_pat(mut gen: SynArgNameGenerator, move p: SynPat) -> (SynSimplePats, PatLater) {
+    match move p {
+        SynPat.FromParseError { pat: p_inner, range: _r } => simple_pats_of_pat(mut gen, p_inner)
+        SynPat.Tuple { is_struct, element_pats: ps, comma_ranges: commas, range: m } => {
+            if !is_struct {
+                simple_pats_from_tuple(mut gen, ps, commas, m)
+            } else {
+                let original = SynPat.Tuple { is_struct, element_pats: ps, comma_ranges: commas, range: m }
+                simple_pats_single(mut gen, original, m)
+            }
+        }
+        SynPat.Paren { pat: inner, range: m } => {
+            match move inner {
+                SynPat.Tuple { is_struct, element_pats: ps, comma_ranges: commas, range: im } => {
+                    if !is_struct {
+                        simple_pats_from_tuple(mut gen, ps, commas, m)
+                    } else {
+                        let inner_rebuilt = SynPat.Tuple { is_struct, element_pats: ps, comma_ranges: commas, range: im }
+                        let original = SynPat.Paren { pat: inner_rebuilt, range: m }
+                        simple_pats_single(mut gen, original, m)
+                    }
+                }
+                SynPat.Const { constant, range: im } => {
+                    let is_unit = match constant {
+                        SynConst.Unit => true
+                        _ => false
+                    }
+                    if is_unit {
+                        let out = SynSimplePats.SimplePats { pats: Vec.new<SynSimplePat>(), comma_ranges: Vec.new<util.Range>(), range: m }
+                        (out, pat_later_empty())
+                    } else {
+                        let inner_rebuilt = SynPat.Const { constant, range: im }
+                        let original = SynPat.Paren { pat: inner_rebuilt, range: m }
+                        simple_pats_single(mut gen, original, m)
+                    }
+                }
+                other => {
+                    let original = SynPat.Paren { pat: other, range: m }
+                    simple_pats_single(mut gen, original, m)
+                }
+            }
+        }
+        SynPat.Const { constant, range: m } => {
+            let is_unit = match constant {
+                SynConst.Unit => true
+                _ => false
+            }
+            if is_unit {
+                let out = SynSimplePats.SimplePats { pats: Vec.new<SynSimplePat>(), comma_ranges: Vec.new<util.Range>(), range: m }
+                (out, pat_later_empty())
+            } else {
+                let original = SynPat.Const { constant, range: m }
+                simple_pats_single(mut gen, original, m)
+            }
+        }
+        other => {
+            let m = SynPat.range(other)
+            simple_pats_single(mut gen, other, m)
+        }
+    }
+}
+
+pub fn push_pattern_to_expr(mut gen: SynArgNameGenerator, is_member: bool, move pat: SynPat, move rhs: SynExpr) -> (SynSimplePats, SynExpr) {
+    let rhs_range = SynExpr.range(rhs)
+    let (now_pats, later) = simple_pats_of_pat(mut gen, pat)
+    let body = apply_pat_later(later, rhs)
+    let lambda = SynExpr.Lambda {
+        from_method: is_member
+        in_lambda_seq: false
+        args: now_pats.clone()
+        body
+        parsed_data: .None
+        range: rhs_range
+        trivia: SynExprLambdaTrivia.zero()
+    }
+    (now_pats, lambda)
+}
+
+pub fn push_curried_patterns_to_expr(
+    mut gen: SynArgNameGenerator,
+    wholem: util.Range,
+    is_member: bool,
+    move pats: Vec<SynPat>,
+    arrow: Option<util.Range>,
+    move rhs: SynExpr,
+) -> SynExpr {
+    let rev_spats = Vec.with_capacity<SynSimplePats>(pats.len())
+    let orig_pats_rev = Vec.with_capacity<SynPat>(pats.len())
+    let body = rhs
+    let loop_done = false
+    while !loop_done {
+        match pats.try_pop() {
+            .Some(pat) => {
+                orig_pats_rev.push(pat.clone())
+                let (spats, later) = simple_pats_of_pat(mut gen, pat)
+                body = apply_pat_later(later, body)
+                rev_spats.push(spats)
+            }
+            .None => break
+        }
+    }
+    if rev_spats.len() == 0u64 {
+        return body
+    }
+    std.Vec.reverse(mut orig_pats_rev)
+    let orig_pats = orig_pats_rev
+    std.Vec.reverse(mut rev_spats)
+    // rev_spats is now [s1, ..., sn]. Build inner lambdas from sn down to s2.
+    let expr = body.clone()
+    while rev_spats.len() > 1u64 {
+        let sp = match rev_spats.try_pop() { .Some(x) => x, .None => break }
+        expr = SynExpr.Lambda {
+            from_method: is_member
+            in_lambda_seq: true
+            args: sp
+            body: expr
+            parsed_data: .None
+            range: wholem
+            trivia: SynExprLambdaTrivia { arrow_range: arrow.clone() }
+        }
+    }
+    let first_sp = match rev_spats.try_pop() { .Some(x) => x, .None => { assert false } }
+    let parsed_rhs = body.clone()
+    SynExpr.Lambda {
+        from_method: is_member
+        in_lambda_seq: false
+        args: first_sp
+        body: expr
+        parsed_data: .Some((orig_pats, Box.new(parsed_rhs)))
+        range: wholem
+        trivia: SynExprLambdaTrivia { arrow_range: arrow }
+    }
+}
+
+pub fn mk_syn_fun_match_lambdas(
+    mut gen: SynArgNameGenerator,
+    is_member: bool,
+    wholem: util.Range,
+    move pats: Vec<SynPat>,
+    arrow: Option<util.Range>,
+    move e: SynExpr,
+) -> SynExpr {
+    push_curried_patterns_to_expr(mut gen, wholem, is_member, move pats, arrow, move e)
+}
+
+pub fn union_range_with_list_by<T>(m: util.Range, xs: Vec<T>, f: T -> util.Range) -> util.Range {
+    let r = m
+    for x in xs {
+        r = util.union_ranges(r, f(x))
+    }
+    r
+}
+
+pub fn mk_syn_dot_missing(m_dot: util.Range, m: util.Range, move expr: SynExpr) -> SynExpr {
+    SynExpr.DiscardAfterMissingQualificationAfterDot { expr, dot_range: m_dot, range: util.union_ranges(m_dot, m) }
+}
+
+fn mk_singleton_lid(move ident: Ident) -> SynLongIdent {
+    let ids = Vec.with_capacity<Ident>(1u64)
+    ids.push(move ident)
+    let trivia = Vec.with_capacity<Option<IdentTrivia>>(1u64)
+    trivia.push(.None)
+    SynLongIdent.SynLongIdent { id: ids, dot_ranges: Vec.new<util.Range>(), trivia }
+}
+
+pub fn mk_syn_assign(move l: SynExpr, move r: SynExpr) -> SynExpr {
+    let m = util.union_ranges(SynExpr.range(l), SynExpr.range(r))
+    match move l {
+        SynExpr.LongIdent { is_optional, long_dot_id: v, alt_name_ref_cell, range: lr } => {
+            if !is_optional && alt_name_ref_cell.is_none() {
+                SynExpr.LongIdentSet { long_dot_id: v, expr: r, range: m }
+            } else {
+                let lhs = SynExpr.LongIdent { is_optional, long_dot_id: v, alt_name_ref_cell, range: lr }
+                SynExpr.Set { target_expr: lhs, rhs_expr: r, range: m }
+            }
+        }
+        SynExpr.Ident { ident } => {
+            let v = mk_singleton_lid(ident)
+            SynExpr.LongIdentSet { long_dot_id: v, expr: r, range: m }
+        }
+        SynExpr.DiscardAfterMissingQualificationAfterDot { expr: inner, dot_range, range: dr } => {
+            match move inner {
+                SynExpr.Ident { ident } => {
+                    let ids = Vec.with_capacity<Ident>(1u64)
+                    ids.push(ident)
+                    let ds = Vec.with_capacity<util.Range>(1u64)
+                    ds.push(dot_range)
+                    let tr = Vec.with_capacity<Option<IdentTrivia>>(1u64)
+                    tr.push(.None)
+                    SynExpr.LongIdentSet {
+                        long_dot_id: SynLongIdent.SynLongIdent { id: ids, dot_ranges: ds, trivia: tr }
+                        expr: r
+                        range: m
+                    }
+                }
+                SynExpr.LongIdent { is_optional, long_dot_id: v, alt_name_ref_cell, range: lr } => {
+                    if !is_optional && alt_name_ref_cell.is_none() {
+                        match move v {
+                            SynLongIdent.SynLongIdent { id, dot_ranges, trivia } => {
+                                let ds = Vec.with_capacity<util.Range>(dot_ranges.len() + 1u64)
+                                for x in move dot_ranges { ds.push(x) }
+                                ds.push(dot_range)
+                                SynExpr.LongIdentSet {
+                                    long_dot_id: SynLongIdent.SynLongIdent { id, dot_ranges: ds, trivia }
+                                    expr: r
+                                    range: m
+                                }
+                            }
+                        }
+                    } else {
+                        let inner_rebuilt = SynExpr.LongIdent { is_optional, long_dot_id: v, alt_name_ref_cell, range: lr }
+                        let lhs = SynExpr.DiscardAfterMissingQualificationAfterDot { expr: inner_rebuilt, dot_range, range: dr }
+                        SynExpr.Set { target_expr: lhs, rhs_expr: r, range: m }
+                    }
+                }
+                other => {
+                    let lhs = SynExpr.DiscardAfterMissingQualificationAfterDot { expr: other, dot_range, range: dr }
+                    SynExpr.Set { target_expr: lhs, rhs_expr: r, range: m }
+                }
+            }
+        }
+        SynExpr.DotGet { expr: e, long_dot_id: v, .. } => {
+            SynExpr.DotSet { target_expr: e, long_dot_id: v, rhs_expr: r, range: m }
+        }
+        SynExpr.DotIndexedGet { object_expr: e1, index_args: e2, dot_range: m_dot, range: m_left } => {
+            SynExpr.DotIndexedSet {
+                object_expr: e1
+                index_args: e2
+                value_expr: r
+                left_of_set_range: m_left
+                dot_range: m_dot
+                range: m
+            }
+        }
+        SynExpr.LibraryOnlyUnionCaseFieldGet { expr: x, long_id, field_num, .. } => {
+            SynExpr.LibraryOnlyUnionCaseFieldSet { expr: x, long_id, field_num, rhs_expr: r, range: m }
+        }
+        SynExpr.App { flag: oflag, is_infix: oinfix, func_expr: f, arg_expr: b, range: orang } => {
+            match move f {
+                SynExpr.App { flag: iflag, is_infix: iinfix, func_expr: fun1, arg_expr: a, range: irange } => {
+                    let single_name = single_ident_of_expr(fun1)
+                    let is_qmark = match single_name { .Some(nm) => nm.id_text == OP_NAME_QMARK, .None => false }
+                    let is_paren = match single_name { .Some(nm) => nm.id_text == OP_NAME_PAREN_GET, .None => false }
+                    if is_qmark {
+                        mk_syn_qmark_set(m, a.clone(), b.clone(), r.clone())
+                    } else if is_paren {
+                        mk_syn_dot_paren_set(m, a.clone(), b.clone(), r.clone())
+                    } else {
+                        let inner_app = SynExpr.App { flag: iflag, is_infix: iinfix, func_expr: fun1, arg_expr: a, range: irange }
+                        let outer = SynExpr.App { flag: oflag, is_infix: oinfix, func_expr: inner_app, arg_expr: b, range: orang }
+                        SynExpr.Set { target_expr: outer, rhs_expr: r, range: m }
+                    }
+                }
+                SynExpr.LongIdent { is_optional, long_dot_id: v, alt_name_ref_cell, range: lr } => {
+                    if !is_optional && alt_name_ref_cell.is_none() {
+                        SynExpr.NamedIndexedPropertySet { long_dot_id: v, expr1: b, expr2: r, range: m }
+                    } else {
+                        let fun_rebuilt = SynExpr.LongIdent { is_optional, long_dot_id: v, alt_name_ref_cell, range: lr }
+                        let outer = SynExpr.App { flag: oflag, is_infix: oinfix, func_expr: fun_rebuilt, arg_expr: b, range: orang }
+                        SynExpr.Set { target_expr: outer, rhs_expr: r, range: m }
+                    }
+                }
+                SynExpr.DotGet { expr: e, long_dot_id: v, .. } => {
+                    SynExpr.DotNamedIndexedPropertySet { target_expr: e, long_dot_id: v, arg_expr: b, rhs_expr: r, range: m }
+                }
+                other_func => {
+                    let outer = SynExpr.App { flag: oflag, is_infix: oinfix, func_expr: other_func, arg_expr: b, range: orang }
+                    SynExpr.Set { target_expr: outer, rhs_expr: r, range: m }
+                }
+            }
+        }
+        other => SynExpr.Set { target_expr: other, rhs_expr: r, range: m }
+    }
+}
+
+fn single_ident_of_expr(e: SynExpr) -> Option<Ident> {
+    match e {
+        SynExpr.Ident { ident } => .Some(ident.clone()),
+        SynExpr.LongIdent {
+            is_optional: false
+            long_dot_id: SynLongIdent.SynLongIdent { id, .. }
+            alt_name_ref_cell: .None
+            ..
+        } => if id.len() == 1u64 { .Some(id[0u64].clone()) } else { .None },
+        _ => .None
+    }
+}
+
+pub fn mk_syn_dot(m_dot: util.Range, m: util.Range, move l: SynExpr, move ident: SynIdent) -> SynExpr {
+    let SynIdent.SynIdent { ident: r, trivia: r_trivia } = ident
+    match move l {
+        SynExpr.LongIdent { is_optional, long_dot_id: lid_obj, alt_name_ref_cell, range: lr } => {
+            if alt_name_ref_cell.is_none() {
+                match move lid_obj {
+                    SynLongIdent.SynLongIdent { id, dot_ranges: dots, trivia } => {
+                        let ids = Vec.with_capacity<Ident>(id.len() + 1u64)
+                        for x in move id { ids.push(x) }
+                        ids.push(r)
+                        let dr = Vec.with_capacity<util.Range>(dots.len() + 1u64)
+                        for x in move dots { dr.push(x) }
+                        dr.push(m_dot)
+                        let tr = Vec.with_capacity<Option<IdentTrivia>>(trivia.len() + 1u64)
+                        for x in move trivia { tr.push(x) }
+                        tr.push(r_trivia)
+                        SynExpr.LongIdent {
+                            is_optional
+                            long_dot_id: SynLongIdent.SynLongIdent { id: ids, dot_ranges: dr, trivia: tr }
+                            alt_name_ref_cell: .None
+                            range: m
+                        }
+                    }
+                }
+            } else {
+                let ids = Vec.with_capacity<Ident>(1u64)
+                ids.push(r)
+                let tr = Vec.with_capacity<Option<IdentTrivia>>(1u64)
+                tr.push(r_trivia)
+                SynExpr.DotGet {
+                    expr: SynExpr.LongIdent { is_optional, long_dot_id: lid_obj, alt_name_ref_cell, range: lr }
+                    range_of_dot: m_dot
+                    long_dot_id: SynLongIdent.SynLongIdent { id: ids, dot_ranges: Vec.new<util.Range>(), trivia: tr }
+                    range: m
+                }
+            }
+        }
+        SynExpr.Ident { ident: id } => {
+            let ids = Vec.with_capacity<Ident>(2u64)
+            ids.push(id)
+            ids.push(r)
+            let dr = Vec.with_capacity<util.Range>(1u64)
+            dr.push(m_dot)
+            let tr = Vec.with_capacity<Option<IdentTrivia>>(2u64)
+            tr.push(.None)
+            tr.push(r_trivia)
+            SynExpr.LongIdent {
+                is_optional: false
+                long_dot_id: SynLongIdent.SynLongIdent { id: ids, dot_ranges: dr, trivia: tr }
+                alt_name_ref_cell: .None
+                range: m
+            }
+        }
+        SynExpr.DotGet { expr: e, range_of_dot: dm, long_dot_id: lid_obj, range: orig_range } => {
+            match move lid_obj {
+                SynLongIdent.SynLongIdent { id, dot_ranges: dots, trivia } => {
+                    let ids = Vec.with_capacity<Ident>(id.len() + 1u64)
+                    for x in move id { ids.push(x) }
+                    ids.push(r)
+                    let dr = Vec.with_capacity<util.Range>(dots.len() + 1u64)
+                    for x in move dots { dr.push(x) }
+                    dr.push(m_dot)
+                    let tr = Vec.with_capacity<Option<IdentTrivia>>(trivia.len() + 1u64)
+                    for x in move trivia { tr.push(x) }
+                    tr.push(r_trivia)
+                    SynExpr.DotGet {
+                        expr: e
+                        range_of_dot: dm
+                        long_dot_id: SynLongIdent.SynLongIdent { id: ids, dot_ranges: dr, trivia: tr }
+                        range: m
+                    }
+                }
+            }
+        }
+        expr => {
+            let ids = Vec.with_capacity<Ident>(1u64)
+            ids.push(r)
+            let tr = Vec.with_capacity<Option<IdentTrivia>>(1u64)
+            tr.push(r_trivia)
+            SynExpr.DotGet {
+                expr
+                range_of_dot: m_dot
+                long_dot_id: SynLongIdent.SynLongIdent { id: ids, dot_ranges: Vec.new<util.Range>(), trivia: tr }
+                range: m
+            }
+        }
+    }
+}
+
+pub fn prepend_ident_in_long_ident_with_trivia(move ident: SynIdent, m_dot: util.Range, move lid: SynLongIdent) -> SynLongIdent {
+    let SynIdent.SynIdent { ident: id, trivia } = ident
+    match move lid {
+        SynLongIdent.SynLongIdent { id: ids, dot_ranges: dots, trivia: trivia_list } => {
+            let out_ids = Vec.with_capacity<Ident>(ids.len() + 1u64)
+            out_ids.push(id)
+            for x in move ids { out_ids.push(x) }
+            let out_dots = Vec.with_capacity<util.Range>(dots.len() + 1u64)
+            out_dots.push(m_dot)
+            for x in move dots { out_dots.push(x) }
+            let out_trivia = Vec.with_capacity<Option<IdentTrivia>>(trivia_list.len() + 1u64)
+            out_trivia.push(trivia)
+            for x in move trivia_list { out_trivia.push(x) }
+            SynLongIdent.SynLongIdent { id: out_ids, dot_ranges: out_dots, trivia: out_trivia }
+        }
+    }
+}
+
+pub fn mk_dynamic_arg_expr(move expr: SynExpr) -> SynExpr {
+    match move expr {
+        SynExpr.Ident { ident } => {
+            let con = SynConst.String { text: ident.id_text.clone(), syn_string_kind: SynStringKind.Regular, range: ident.id_range }
+            let cr = SynConst.range(con, ident.id_range)
+            SynExpr.Const { constant: con, range: cr }
+        }
+        SynExpr.Paren { expr: e, .. } => e
+        e => e
+    }
+}
+
+pub fn normalize_tuple_pat(move pats: Vec<SynPat>, move commas: Vec<util.Range>) -> (Vec<SynPat>, Vec<util.Range>) {
+    if pats.len() == 0u64 { return (pats, commas) }
+    let is_tuple = match pats[0u64] {
+        SynPat.Tuple { is_struct: false, .. } => true
+        _ => false
+    }
+    if !is_tuple { return (pats, commas) }
+    let inner_pats = match pats[0u64] {
+        SynPat.Tuple { element_pats, .. } => element_pats.clone(),
+        _ => Vec.new<SynPat>()
+    }
+    let inner_commas = match pats[0u64] {
+        SynPat.Tuple { comma_ranges, .. } => comma_ranges.clone(),
+        _ => Vec.new<util.Range>()
+    }
+    // Reference recurses on (List.rev innerPats) (List.rev innerCommas); implement the
+    // effect of normalizing that reversed list and appending the outer tail.
+    let inner_pats_rev = Vec.with_capacity<SynPat>(inner_pats.len())
+    let i = inner_pats.len()
+    while i > 0u64 {
+        let j = i - 1u64
+        inner_pats_rev.push(inner_pats[j].clone())
+        i = j
+    }
+    let inner_commas_rev = Vec.with_capacity<util.Range>(inner_commas.len())
+    let j2 = inner_commas.len()
+    let k = j2
+    while k > 0u64 {
+        let j = k - 1u64
+        inner_commas_rev.push(inner_commas[j].clone())
+        k = j
+    }
+    let (norm_pats, norm_commas) = normalize_tuple_pat(move inner_pats_rev, move inner_commas_rev)
+    let out_pats = Vec.with_capacity<SynPat>(norm_pats.len() + pats.len() - 1u64)
+    for p in norm_pats { out_pats.push(p.clone()) }
+    for idx in 1u64..pats.len() { out_pats.push(pats[idx].clone()) }
+    let out_commas = Vec.with_capacity<util.Range>(norm_commas.len() + commas.len())
+    for c in norm_commas { out_commas.push(c) }
+    for c in commas { out_commas.push(c) }
+    (out_pats, out_commas)
+}
+
+pub fn add_empty_match_clause(m_bar1: util.Range, m_bar2: util.Range, move clauses: Vec<SynMatchClause>) -> Vec<SynMatchClause> {
+    if clauses.len() == 0u64 { return clauses }
+    let out = Vec.with_capacity<SynMatchClause>(clauses.len())
+    let first = clauses[0u64]
+    match first {
+        SynMatchClause.SynMatchClause { pat, when_expr, result_expr, range, debug_point, trivia } => {
+            let pat_owned = pat.clone()
+            let pat2 = add_or_wild_pattern(m_bar1, m_bar2, move pat_owned)
+            out.push(SynMatchClause.SynMatchClause { pat: pat2, when_expr: when_expr.clone(), result_expr: result_expr.clone(), range, debug_point, trivia: trivia.clone() })
+        }
+    }
+    for idx in 1u64..clauses.len() { out.push(clauses[idx].clone()) }
+    out
+}
+
+fn add_or_wild_pattern(m_bar1: util.Range, m_bar2: util.Range, move pat: SynPat) -> SynPat {
+    match move pat {
+        SynPat.As { lhs_pat, rhs_pat, range } => {
+            SynPat.As {
+                lhs_pat: add_or_wild_pattern(m_bar1, m_bar2, move lhs_pat)
+                rhs_pat
+                range
+            }
+        }
+        p => {
+            let m_pat1 = util.Range.end_range(m_bar1)
+            let pat_range = SynPat.range(p)
+            let pat1 = SynPat.Wild { range: m_pat1 }
+            let r = util.union_ranges(m_pat1, pat_range)
+            SynPat.Or { lhs_pat: pat1, rhs_pat: p, range: r, trivia: SynPatOrTrivia { bar_range: m_bar2 } }
+        }
+    }
+}

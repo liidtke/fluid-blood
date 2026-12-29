@@ -1,0 +1,73 @@
+namespace project
+
+test "global.json parses sdk version, rollForward and allowPrerelease and walks up" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/src/app")?
+        std.sys.write_text("/repo/global.json", "{\n  \"sdk\": {\n    \"version\": \"10.0.405\",\n    \"rollForward\": \"latestFeature\",\n    \"allowPrerelease\": false\n  },\n  \"msbuild-sdks\": { \"Other\": \"1.0\" }\n}\n")?
+        let g = load_global_json("/repo/src/app")
+        assert g.errors.len() == 0u64
+        assert g.file == .Some("/repo/global.json")
+        assert g.sdk_version == .Some("10.0.405")
+        assert g.roll_forward == .Some("latestFeature")
+        assert g.allow_prerelease == .Some(false)
+        let missing = load_global_json("/tmp")
+        assert missing.file.is_none()
+        assert missing.errors.len() == 0u64
+    }
+}
+
+test "global.json reports invalid JSON and non-object roots" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/global.json", "not json")?
+        let g = load_global_json("/repo")
+        assert g.file == .Some("/repo/global.json")
+        assert g.errors.len() == 1u64
+        assert g.errors[0u64].element == "global.json"
+        std.sys.write_text("/repo/global.json", "[1, 2]")?
+        let g2 = load_global_json("/repo")
+        assert g2.errors.len() == 1u64
+        assert g2.errors[0u64].message.contains("object")
+    }
+}
+
+test "NuGet.config parses package sources, clear, remove and credentials" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/sub")?
+        std.sys.write_text("/repo/NuGet.config", "<configuration>\n  <packageSources>\n    <clear />\n    <add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" />\n    <add key=\"local\" value=\"/packages\" />\n    <remove key=\"local\" />\n  </packageSources>\n  <packageSourceCredentials>\n    <private><add key=\"Username\" value=\"u\" /></private>\n  </packageSourceCredentials>\n</configuration>\n")?
+        let c = load_nuget_config("/repo/sub")
+        assert c.errors.len() == 0u64
+        assert c.file == .Some("/repo/NuGet.config")
+        assert c.clear_sources_seen
+        assert c.has_credentials
+        assert c.sources.len() == 1u64
+        assert c.sources[0u64].key == "nuget.org"
+        assert c.sources[0u64].value == "https://api.nuget.org/v3/index.json"
+    }
+}
+
+test "NuGet.config reports malformed XML and wrong root" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/NuGet.config", "<configuration><packageSources></configuration>")?
+        let c = load_nuget_config("/repo")
+        assert c.errors.len() == 1u64
+        assert c.errors[0u64].line >= 1u32
+        std.sys.write_text("/repo/NuGet.config", "<settings />")?
+        let c2 = load_nuget_config("/repo")
+        assert c2.errors.len() == 1u64
+        assert c2.errors[0u64].message.contains("configuration")
+    }
+}
+
+test "load_dir_config aggregates errors from both config files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.write_text("/repo/global.json", "{bad")?
+        std.sys.write_text("/repo/NuGet.config", "<wrong />")?
+        let d = load_dir_config("/repo")
+        assert d.global_json.errors.len() == 1u64
+        assert d.nuget.errors.len() == 1u64
+        assert d.errors().len() == 2u64
+    }
+}

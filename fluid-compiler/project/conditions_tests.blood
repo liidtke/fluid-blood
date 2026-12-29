@@ -1,0 +1,71 @@
+namespace project
+
+fn ct_props(pairs: Vec<(str, str)>) -> PropertyMap {
+    let p = PropertyMap.new()
+    let loc = SourceLocation.make("test.fsproj", 1u32, 1u32)
+    for pair in pairs { p.set(pair.0.clone(), pair.1.clone(), loc.clone()) }
+    p
+}
+
+fn ct_eval(expr: str, pairs: Vec<(str, str)>) -> Result<bool, str> {
+    provide { std.sys.MemFs } {
+        let p = ct_props(pairs)
+        eval_condition(expr, p, Vec.new<EvalItem>(), "/proj", "/proj")
+    }
+}
+
+fn ct_true(expr: str, pairs: Vec<(str, str)>) -> bool {
+    match ct_eval(expr, pairs) {
+        .Ok(v) => v
+        .Err(_) => false
+    }
+}
+
+test "conditions compare strings and numbers with MSBuild rules" {
+    assert ct_true("'a' == 'A'", [])
+    assert ct_true("'a' != 'b'", [])
+    assert ct_true("'02' == '2.0'", [])
+    assert ct_true("'10' > '2'", [])
+    assert !ct_true("'10' < '2'", [])
+    assert ct_true("'$(Configuration)' == 'Release'", [("Configuration", "Release")])
+    assert !ct_true("'$(Configuration)' == 'Debug'", [("Configuration", "Release")])
+    assert ct_true("$(Flag)", [("Flag", "true")])
+    assert !ct_true("!$(Flag)", [("Flag", "true")])
+    assert !ct_true("$(Empty)", [("Empty", "")])
+}
+
+test "conditions boolean precedence, parentheses and functions" {
+    assert ct_true("'a' == 'a' and 'b' == 'b'", [])
+    assert ct_true("'a' == 'b' or 'c' == 'c'", [])
+    assert ct_true("('a' == 'a' or 'b' == 'c') and !('1' == '2')", [])
+    assert ct_true("!('a' == 'b')", [])
+    assert ct_true("HasTrailingSlash('foo/')", [])
+    assert ct_true("!HasTrailingSlash('foo')", [])
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proj/sub")?
+        std.sys.write_text("/proj/sub/a.txt", "x")?
+        let p = ct_props([])
+        assert eval_condition("Exists('sub/a.txt')", p.clone(), Vec.new<EvalItem>(), "/proj", "/proj") == .Ok(true)
+        assert eval_condition("!Exists('sub/nope.txt')", p.clone(), Vec.new<EvalItem>(), "/proj", "/proj") == .Ok(true)
+        assert eval_condition("Exists('/proj/sub/a.txt')", p.clone(), Vec.new<EvalItem>(), "/proj", "/proj") == .Ok(true)
+    }
+}
+
+test "conditions reject malformed expressions" {
+    match ct_eval("'a' ==", []) {
+        .Ok(_) => assert false
+        .Err(_) => ()
+    }
+    match ct_eval("'abc'", []) {
+        .Ok(_) => assert false
+        .Err(msg) => assert msg.contains("non-boolean")
+    }
+    match ct_eval("'a' < 'b'", []) {
+        .Ok(_) => assert false
+        .Err(msg) => assert msg.contains("numbers")
+    }
+    match ct_eval("Exists('x'", []) {
+        .Ok(_) => assert false
+        .Err(_) => ()
+    }
+}

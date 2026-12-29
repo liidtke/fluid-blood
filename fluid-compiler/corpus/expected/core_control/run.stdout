@@ -1,0 +1,10 @@
+377, 6
+test8 started
+test10 - performance, ratio = 0.390402, expect < 0.8
+test12 - performance, ratio = 0.408813, expect < 0.8
+.hello 1
+...waiting
+cancelling
+waiting to enter cancellation section
+Test Passed
+TEST PASSED OK

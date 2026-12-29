@@ -1,0 +1,6 @@
+Package {
+    name: "project"
+    deps: [
+        Dep { name: "il" }
+    ]
+}

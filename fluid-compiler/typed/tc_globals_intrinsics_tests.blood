@@ -1,0 +1,327 @@
+/// Tests for well-known type references and lookup helpers over `ImportWorld`.
+namespace typed.tt
+
+fn tcgi_path2(a: str, b: str) -> Vec<str> {
+    let v = Vec.with_capacity<str>(2u64)
+    v.push(a.clone())
+    v.push(b.clone())
+    v
+}
+
+fn tcgi_core_path(name: str) -> Vec<str> {
+    let v = Vec.with_capacity<str>(4u64)
+    v.push("Microsoft".clone())
+    v.push("FSharp".clone())
+    v.push("Core".clone())
+    v.push(name.clone())
+    v
+}
+
+fn tcgi_collections_path(name: str) -> Vec<str> {
+    let v = Vec.with_capacity<str>(4u64)
+    v.push("Microsoft".clone())
+    v.push("FSharp".clone())
+    v.push("Collections".clone())
+    v.push(name.clone())
+    v
+}
+
+fn tcgi_vec1<T>(move x: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(x)
+    v
+}
+
+fn tcgi_il_tref(asm: str, name: str) -> il.ILTypeRef {
+    il.ILTypeRef {
+        scope: il.ILScopeRef.Assembly {
+            assembly_ref: il.ILAssemblyRef {
+                name: asm.clone()
+                hash: Option.None
+                public_key: Option.None
+                retargetable: false
+                version: Option.None
+                locale: Option.None
+            }
+        }
+        enclosing: Vec.new<str>()
+        name: name.clone()
+    }
+}
+
+fn tcgi_il_type(asm: str, name: str, boxed: bool) -> il.ILType {
+    let spec = il.ILTypeSpec {
+        type_ref: tcgi_il_tref(asm.clone(), name.clone())
+        generic_args: Vec.new<il.ILType>()
+    }
+    if boxed { il.ILType.Boxed { spec } } else { il.ILType.Value { spec } }
+}
+
+fn tcgi_ref_name(e: EntityRef) -> str {
+    match e {
+        .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone()
+        .Local { id } => "local:$id".clone()
+    }
+}
+
+fn tcgi_assert_ref(w: ImportWorld, opt: Option<EntityRef>, expected: str) {
+    match opt {
+        .Some(tcref) => {
+            let id_opt = w.resolve_entity_id(tcref)
+            assert id_opt.is_some()
+            let id = id_opt ?? 0u32
+            assert w.model.entity(id).logical_name == expected
+        }
+        .None => assert false
+    }
+}
+
+fn tcgi_world() -> ImportWorld needs { std.sys.Host } fails { std.sys.IoError, PickleError, ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = unpack_signature(res)?
+    let w = ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    w
+}
+
+test "well-known references over imported FSharp.Core and System.Runtime" {
+    provide { std.sys.Host } {
+        let w = tcgi_world()?
+        let empty = ImportWorld.new_empty()
+        assert typed.fsharp_core_assembly_name(empty) == "FSharp.Core"
+        assert primary_assembly_name(empty) == "System.Runtime"
+        assert typed.fsharp_core_assembly_name(w) == "FSharp.Core"
+        assert primary_assembly_name(w) == "System.Runtime"
+
+        // Path/ref constructors preserve assembly and path segments.
+        let obj_ref = system_tcref(w, tcgi_path2("System".clone(), "Object".clone()))
+        match obj_ref.clone() {
+            .NonLocal { nlr } => {
+                assert nlr.assembly == "System.Runtime"
+                assert nlr.path.len() == 2u64
+                assert nlr.path[0u64] == "System"
+                assert nlr.path[1u64] == "Object"
+            }
+            .Local { .. } => assert false
+        }
+        let core_ref_ty = fsharp_core_tcref(w, tcgi_core_path("int".clone()))
+        match core_ref_ty.clone() {
+            .NonLocal { nlr } => {
+                assert nlr.assembly == "FSharp.Core"
+                assert nlr.path.len() == 4u64
+                assert nlr.path[2u64] == "Core"
+                assert nlr.path[3u64] == "int"
+            }
+            .Local { .. } => assert false
+        }
+
+        // resolve_tcref / try_find / find wrappers.
+        let resolved_obj = resolve_tcref(w, obj_ref.clone())
+        assert resolved_obj.is_some()
+        match resolved_obj ?? obj_ref.clone() {
+            .NonLocal { nlr } => assert nlr.assembly == "System.Runtime" && nlr.path[1u64] == "Object"
+            .Local { .. } => assert false
+        }
+        let missing_sys = tcgi_path2("System".clone(), "NoSuchTypeForTcGlobalsTests".clone())
+        assert resolve_tcref(w, system_tcref(w, missing_sys.clone())).is_none()
+        assert try_find_sys_tycon_ref(w, missing_sys.clone()).is_none()
+        assert find_sys_tycon_ref(w, missing_sys.clone()).is_none()
+        assert try_find_fsharp_core_tycon_ref(w, tcgi_core_path("NoSuchCoreType".clone())).is_none()
+        assert mk_non_generic_sys_ty(w, missing_sys.clone(), .WithoutNull).is_none()
+        assert mk_non_generic_fsharp_core_ty(w, tcgi_core_path("NoSuchCoreType".clone()), .WithoutNull).is_none()
+
+        let sys_str_ref = find_sys_tycon_ref(w, tcgi_path2("System".clone(), "String".clone()))
+        tcgi_assert_ref(w, sys_str_ref, "String")
+        let core_list_ref = try_find_fsharp_core_tycon_ref(w, tcgi_collections_path("list`1".clone()))
+        tcgi_assert_ref(w, core_list_ref, "list`1")
+
+        // Well-known reference table.
+        let refs = well_known_refs(w)
+
+        // System / framework expected present.
+        tcgi_assert_ref(w, refs.system_object.clone(), "Object")
+        tcgi_assert_ref(w, refs.system_void.clone(), "Void")
+        tcgi_assert_ref(w, refs.system_string.clone(), "String")
+        tcgi_assert_ref(w, refs.system_int32.clone(), "Int32")
+        tcgi_assert_ref(w, refs.system_int64.clone(), "Int64")
+        tcgi_assert_ref(w, refs.system_int16.clone(), "Int16")
+        tcgi_assert_ref(w, refs.system_sbyte.clone(), "SByte")
+        tcgi_assert_ref(w, refs.system_byte.clone(), "Byte")
+        tcgi_assert_ref(w, refs.system_uint16.clone(), "UInt16")
+        tcgi_assert_ref(w, refs.system_uint32.clone(), "UInt32")
+        tcgi_assert_ref(w, refs.system_uint64.clone(), "UInt64")
+        tcgi_assert_ref(w, refs.system_single.clone(), "Single")
+        tcgi_assert_ref(w, refs.system_double.clone(), "Double")
+        tcgi_assert_ref(w, refs.system_decimal.clone(), "Decimal")
+        tcgi_assert_ref(w, refs.system_bool.clone(), "Boolean")
+        tcgi_assert_ref(w, refs.system_char.clone(), "Char")
+        tcgi_assert_ref(w, refs.system_intptr.clone(), "IntPtr")
+        tcgi_assert_ref(w, refs.system_uintptr.clone(), "UIntPtr")
+        tcgi_assert_ref(w, refs.system_array.clone(), "Array")
+        tcgi_assert_ref(w, refs.system_valuetype.clone(), "ValueType")
+        tcgi_assert_ref(w, refs.system_enum.clone(), "Enum")
+        tcgi_assert_ref(w, refs.system_delegate.clone(), "Delegate")
+        tcgi_assert_ref(w, refs.system_multicastdelegate.clone(), "MulticastDelegate")
+        tcgi_assert_ref(w, refs.system_exception.clone(), "Exception")
+        tcgi_assert_ref(w, refs.system_attribute.clone(), "Attribute")
+        tcgi_assert_ref(w, refs.system_type.clone(), "Type")
+        tcgi_assert_ref(w, refs.system_nullable_1.clone(), "Nullable`1")
+        tcgi_assert_ref(w, refs.system_icomparable.clone(), "IComparable")
+        tcgi_assert_ref(w, refs.system_icomparable_1.clone(), "IComparable`1")
+        tcgi_assert_ref(w, refs.system_iequatable_1.clone(), "IEquatable`1")
+        tcgi_assert_ref(w, refs.system_idisposable.clone(), "IDisposable")
+        tcgi_assert_ref(w, refs.system_icloneable.clone(), "ICloneable")
+        tcgi_assert_ref(w, refs.system_iobservable_1.clone(), "IObservable`1")
+        tcgi_assert_ref(w, refs.system_iobserver_1.clone(), "IObserver`1")
+        tcgi_assert_ref(w, refs.system_collections_generic_ilist_1.clone(), "IList`1")
+        tcgi_assert_ref(w, refs.system_collections_generic_ienumerable_1.clone(), "IEnumerable`1")
+        tcgi_assert_ref(w, refs.system_collections_generic_ienumerator_1.clone(), "IEnumerator`1")
+        tcgi_assert_ref(w, refs.system_collections_generic_icollection_1.clone(), "ICollection`1")
+        tcgi_assert_ref(w, refs.system_collections_generic_ireadonlylist_1.clone(), "IReadOnlyList`1")
+        tcgi_assert_ref(w, refs.system_collections_generic_ireadonlycollection_1.clone(), "IReadOnlyCollection`1")
+        tcgi_assert_ref(w, refs.system_collections_generic_icomparer_1.clone(), "IComparer`1")
+        tcgi_assert_ref(w, refs.system_collections_generic_iequalitycomparer_1.clone(), "IEqualityComparer`1")
+        tcgi_assert_ref(w, refs.system_collections_generic_idictionary_2.clone(), "IDictionary`2")
+        tcgi_assert_ref(w, refs.system_collections_ienumerable.clone(), "IEnumerable")
+        tcgi_assert_ref(w, refs.system_collections_icomparer.clone(), "IComparer")
+        tcgi_assert_ref(w, refs.system_collections_iequalitycomparer.clone(), "IEqualityComparer")
+        tcgi_assert_ref(w, refs.system_lazy_1.clone(), "Lazy`1")
+        tcgi_assert_ref(w, refs.system_threading_tasks_task.clone(), "Task")
+        tcgi_assert_ref(w, refs.system_threading_tasks_task_1.clone(), "Task`1")
+        tcgi_assert_ref(w, refs.system_threading_tasks_valuetask.clone(), "ValueTask")
+        tcgi_assert_ref(w, refs.system_threading_tasks_valuetask_1.clone(), "ValueTask`1")
+        tcgi_assert_ref(w, refs.system_runtime_compilerservices_runtimehelpers.clone(), "RuntimeHelpers")
+
+        // FSharp.Core expected present.
+        tcgi_assert_ref(w, refs.fsharp_obj.clone(), "obj")
+        tcgi_assert_ref(w, refs.fsharp_unit.clone(), "unit")
+        tcgi_assert_ref(w, refs.fsharp_unit_canon.clone(), "Unit")
+        tcgi_assert_ref(w, refs.fsharp_bool.clone(), "bool")
+        tcgi_assert_ref(w, refs.fsharp_char.clone(), "char")
+        tcgi_assert_ref(w, refs.fsharp_string.clone(), "string")
+        tcgi_assert_ref(w, refs.fsharp_int.clone(), "int")
+        tcgi_assert_ref(w, refs.fsharp_int8.clone(), "int8")
+        tcgi_assert_ref(w, refs.fsharp_int16.clone(), "int16")
+        tcgi_assert_ref(w, refs.fsharp_int32.clone(), "int32")
+        tcgi_assert_ref(w, refs.fsharp_int64.clone(), "int64")
+        tcgi_assert_ref(w, refs.fsharp_uint8.clone(), "uint8")
+        tcgi_assert_ref(w, refs.fsharp_uint16.clone(), "uint16")
+        tcgi_assert_ref(w, refs.fsharp_uint32.clone(), "uint32")
+        tcgi_assert_ref(w, refs.fsharp_uint64.clone(), "uint64")
+        tcgi_assert_ref(w, refs.fsharp_byte.clone(), "byte")
+        tcgi_assert_ref(w, refs.fsharp_sbyte.clone(), "sbyte")
+        tcgi_assert_ref(w, refs.fsharp_nativeint.clone(), "nativeint")
+        tcgi_assert_ref(w, refs.fsharp_unativeint.clone(), "unativeint")
+        tcgi_assert_ref(w, refs.fsharp_float.clone(), "float")
+        tcgi_assert_ref(w, refs.fsharp_float32.clone(), "float32")
+        tcgi_assert_ref(w, refs.fsharp_decimal.clone(), "decimal")
+        tcgi_assert_ref(w, refs.fsharp_exn.clone(), "exn")
+        tcgi_assert_ref(w, refs.fsharp_list_1.clone(), "list`1")
+        tcgi_assert_ref(w, refs.fsharp_list_canon_1.clone(), "List`1")
+        tcgi_assert_ref(w, refs.fsharp_option_1.clone(), "option`1")
+        tcgi_assert_ref(w, refs.fsharp_option_canon_1.clone(), "Option`1")
+        tcgi_assert_ref(w, refs.fsharp_value_option_1.clone(), "voption`1")
+        tcgi_assert_ref(w, refs.fsharp_value_option_canon_1.clone(), "ValueOption`1")
+        tcgi_assert_ref(w, refs.fsharp_seq_1.clone(), "seq`1")
+        tcgi_assert_ref(w, refs.fsharp_array_1.clone(), "array`1")
+        tcgi_assert_ref(w, refs.fsharp_map_2.clone(), "Map`2")
+        tcgi_assert_ref(w, refs.fsharp_set_1.clone(), "Set`1")
+        tcgi_assert_ref(w, refs.fsharp_ref_1.clone(), "ref`1")
+        tcgi_assert_ref(w, refs.fsharp_ref_canon_1.clone(), "Ref`1")
+        tcgi_assert_ref(w, refs.fsharp_byref_1.clone(), "byref`1")
+        tcgi_assert_ref(w, refs.fsharp_byref_2.clone(), "byref`2")
+        tcgi_assert_ref(w, refs.fsharp_inref_1.clone(), "inref`1")
+        tcgi_assert_ref(w, refs.fsharp_outref_1.clone(), "outref`1")
+        tcgi_assert_ref(w, refs.fsharp_nativeptr_1.clone(), "nativeptr`1")
+        tcgi_assert_ref(w, refs.fsharp_voidptr.clone(), "voidptr")
+        tcgi_assert_ref(w, refs.fsharp_ilsigptr_1.clone(), "ilsigptr`1")
+        tcgi_assert_ref(w, refs.fsharp_func_2.clone(), "FSharpFunc`2")
+        tcgi_assert_ref(w, refs.fsharp_lazy_1.clone(), "Lazy`1")
+        tcgi_assert_ref(w, refs.fsharp_async_1.clone(), "Async`1")
+        tcgi_assert_ref(w, refs.fsharp_i_event_2.clone(), "IEvent`2")
+        tcgi_assert_ref(w, refs.fsharp_i_delegate_event_1.clone(), "IDelegateEvent`1")
+        tcgi_assert_ref(w, refs.fsharp_expr_1.clone(), "Expr`1")
+        tcgi_assert_ref(w, refs.fsharp_expr.clone(), "Expr")
+        tcgi_assert_ref(w, refs.fsharp_printf_format_5.clone(), "PrintfFormat`5")
+        tcgi_assert_ref(w, refs.fsharp_printf_format_4.clone(), "PrintfFormat`4")
+        tcgi_assert_ref(w, refs.fsharp_match_failure_exception.clone(), "MatchFailureException")
+        tcgi_assert_ref(w, refs.fsharp_choice_2.clone(), "Choice`2")
+        tcgi_assert_ref(w, refs.fsharp_choice_3.clone(), "Choice`3")
+        tcgi_assert_ref(w, refs.fsharp_choice_4.clone(), "Choice`4")
+        tcgi_assert_ref(w, refs.fsharp_choice_5.clone(), "Choice`5")
+        tcgi_assert_ref(w, refs.fsharp_choice_6.clone(), "Choice`6")
+        tcgi_assert_ref(w, refs.fsharp_choice_7.clone(), "Choice`7")
+
+        assert WellKnownRefs.all_present_count(refs) == 110u64
+
+        // Non-generic type constructors and aliases.
+        let sys_string_ty = mk_non_generic_sys_ty(w, tcgi_path2("System".clone(), "String".clone()), .WithoutNull)
+        assert sys_string_ty.is_some()
+        let str_ty = sys_string_ty ?? TType.App { tcref: obj_ref.clone(), tinst: Vec.new<TType>(), nullness: .WithoutNull }
+        match str_ty.clone() {
+            .App { tcref, tinst, nullness } => {
+                assert tcgi_ref_name(tcref) == "String"
+                assert tinst.len() == 0u64
+                assert nullness is .WithoutNull
+            }
+            _ => assert false
+        }
+        let scope = w.assemblies[1u64].scope
+        let direct_sys_str = TType.App {
+            tcref: system_tcref(w, tcgi_path2("System".clone(), "String".clone()))
+            tinst: Vec.new<TType>()
+            nullness: .Ambivalent
+        }
+        assert type_equiv(w, str_ty.clone(), direct_sys_str)
+        let imported_str = import_il_type_rescoped(w, scope.clone(), Vec.new<TType>(), tcgi_il_type("System.Runtime".clone(), "System.String".clone(), true))?
+        let core_string_ty = mk_non_generic_fsharp_core_ty(w, tcgi_core_path("string".clone()), .Ambivalent)
+        assert core_string_ty.is_some()
+        assert type_equiv(w, core_string_ty ?? str_ty.clone(), imported_str.clone())
+
+        let sys_int_ty = mk_non_generic_sys_ty(w, tcgi_path2("System".clone(), "Int32".clone()), .Ambivalent)
+        assert sys_int_ty.is_some()
+        let int_ty = sys_int_ty ?? TType.App { tcref: obj_ref.clone(), tinst: Vec.new<TType>(), nullness: .Ambivalent }
+        let direct_sys_int = TType.App {
+            tcref: system_tcref(w, tcgi_path2("System".clone(), "Int32".clone()))
+            tinst: Vec.new<TType>()
+            nullness: .WithoutNull
+        }
+        assert type_equiv(w, int_ty.clone(), direct_sys_int)
+        let imported_int = import_il_type_rescoped(w, scope.clone(), Vec.new<TType>(), tcgi_il_type("System.Runtime".clone(), "System.Int32".clone(), false))?
+
+        let core_int_ty = mk_non_generic_fsharp_core_ty(w, tcgi_core_path("int".clone()), .WithoutNull)
+        assert core_int_ty.is_some()
+        let fsharp_int_ty = core_int_ty ?? TType.App { tcref: obj_ref.clone(), tinst: Vec.new<TType>(), nullness: .WithoutNull }
+        match fsharp_int_ty.clone() {
+            .App { tcref, .. } => {
+                assert tcgi_ref_name(tcref) == "int"
+                match tcref {
+                    .NonLocal { nlr } => assert nlr.assembly == "FSharp.Core"
+                    .Local { .. } => assert false
+                }
+            }
+            _ => assert false
+        }
+        assert type_equiv(w, fsharp_int_ty.clone(), imported_int.clone())
+
+        // Generic application helpers.
+        let list_ty_opt = well_known_ty_of_option(refs.fsharp_list_1.clone(), tcgi_vec1(int_ty.clone()), .WithoutNull)
+        assert list_ty_opt.is_some()
+        let list_ty = list_ty_opt ?? TType.App { tcref: obj_ref.clone(), tinst: Vec.new<TType>(), nullness: .WithoutNull }
+        match list_ty {
+            .App { tcref, tinst, nullness } => {
+                assert tcgi_ref_name(tcref) == "list`1"
+                assert tinst.len() == 1u64
+                assert type_equiv(w, tinst[0u64].clone(), int_ty.clone())
+                assert nullness is .WithoutNull
+            }
+            _ => assert false
+        }
+        let absent = wk_app_ty(Option.None, tcgi_vec1(int_ty.clone()), .Ambivalent)
+        assert absent.is_none()
+        let pair_opt = wk_app_ty(refs.fsharp_func_2.clone(), tcgi_vec1(int_ty.clone()), .Ambivalent)
+        assert pair_opt.is_some()
+    }
+}

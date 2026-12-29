@@ -1,0 +1,234 @@
+/// Common F# type constructors/destructors (port slice of
+/// `TypedTreeOps.ExprConstruction.fs` around option/list/ref/lazy/choice/nullable helpers).
+namespace typed.tt
+
+fn th_core_path(w: ImportWorld, prefix: str, name: str) -> Vec<str> {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push(prefix.clone())
+    path.push(name.clone())
+    path
+}
+
+fn th_core_resolved_or_ref(w: ImportWorld, prefix: str, name: str) -> EntityRef {
+    let path = th_core_path(w, prefix, name);
+    match try_find_fsharp_core_tycon_ref(w, path.clone()) {
+        .Some(tref) => tref
+        .None => fsharp_core_tcref(w, path)
+    }
+}
+
+fn th_core_tcref_is(w: ImportWorld, tcref: EntityRef, names: Vec<str>) -> bool {
+    for name in names.clone() {
+        let target = th_core_resolved_or_ref(w, "Core".clone(), name.clone());
+        if tycon_ref_eq(w, tcref.clone(), target) { return true }
+    }
+    false
+}
+
+fn th_one<T>(move x: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(x)
+    v
+}
+
+fn th_core_app(w: ImportWorld, name: str, tinst: Vec<TType>, nullness: NullnessInfo) -> TType {
+    TType.App {
+        tcref: th_core_resolved_or_ref(w, "Core".clone(), name.clone())
+        tinst: tinst.clone()
+        nullness
+    }
+}
+
+pub fn mk_option_ty(w: ImportWorld, ty: TType) -> TType {
+    th_core_app(w, "option`1".clone(), th_one(ty.clone()), known_without_null(w))
+}
+
+pub fn mk_value_option_ty(w: ImportWorld, ty: TType) -> TType {
+    th_core_app(w, "voption`1".clone(), th_one(ty.clone()), known_without_null(w))
+}
+
+pub fn mk_list_ty(w: ImportWorld, ty: TType) -> TType {
+    let tcref = th_core_resolved_or_ref(w, "Collections".clone(), "list`1".clone())
+    TType.App { tcref, tinst: th_one(ty.clone()), nullness: known_without_null(w) }
+}
+
+pub fn mk_ref_cell_ty(w: ImportWorld, ty: TType) -> TType {
+    th_core_app(w, "ref`1".clone(), th_one(ty.clone()), known_without_null(w))
+}
+
+pub fn mk_lazy_ty(w: ImportWorld, ty: TType) -> TType {
+    let tcref = th_core_resolved_or_ref(w, "Control".clone(), "Lazy`1".clone())
+    TType.App { tcref, tinst: th_one(ty.clone()), nullness: known_without_null(w) }
+}
+
+pub fn mk_printf_format_ty(w: ImportWorld, aty: TType, bty: TType, cty: TType, dty: TType, ety: TType) -> TType {
+    let tinst = Vec.with_capacity<TType>(5u64)
+    tinst.push(aty.clone())
+    tinst.push(bty.clone())
+    tinst.push(cty.clone())
+    tinst.push(dty.clone())
+    tinst.push(ety.clone())
+    th_core_app(w, "PrintfFormat`5".clone(), tinst, known_without_null(w))
+}
+
+pub fn mk_nullable_ty(w: ImportWorld, ty: TType) -> TType {
+    let path = Vec.with_capacity<str>(2u64)
+    path.push("System".clone())
+    path.push("Nullable`1".clone())
+    let tcref = match try_find_sys_tycon_ref(w, path.clone()) {
+        .Some(t) => t
+        .None => system_tcref(w, path)
+    }
+    TType.App { tcref, tinst: th_one(ty.clone()), nullness: known_without_null(w) }
+}
+
+fn th_is_core_name(w: ImportWorld, ty: TType, names: Vec<str>) -> bool {
+    match try_tcref_of_app_ty(w, ty) {
+        .Some(tcref) => th_core_tcref_is(w, tcref, names),
+        .None => false
+    }
+}
+
+fn th_bool_tcref(w: ImportWorld, tcref: EntityRef) -> bool {
+    if th_core_tcref_is(w, tcref.clone(), th_one("bool".clone())) { return true }
+    let path = Vec.with_capacity<str>(2u64)
+    path.push("System".clone())
+    path.push("Boolean".clone())
+    let sys = match try_find_sys_tycon_ref(w, path.clone()) {
+        .Some(t) => t
+        .None => system_tcref(w, path)
+    }
+    if tycon_ref_eq(w, tcref.clone(), sys) { return true }
+    match resolve_entity_ref_id(w, tcref, 0i64) {
+        .Some(id) => {
+            let ln = w.model.entity(id).logical_name
+            ln == "bool" || ln == "Bool" || ln == "Boolean"
+        }
+        .None => false
+    }
+}
+
+pub fn is_bool_ty(w: ImportWorld, ty: TType) -> bool {
+    match ty.clone() {
+        .App { tcref, .. } => if th_bool_tcref(w, tcref) { return true }
+        _ => ()
+    }
+    match try_tcref_of_app_ty(w, ty) {
+        .Some(tcref) => th_bool_tcref(w, tcref),
+        .None => false
+    }
+}
+
+pub fn is_option_ty(w: ImportWorld, ty: TType) -> bool {
+    let names = Vec.with_capacity<str>(2u64)
+    names.push("option`1".clone())
+    names.push("Option`1".clone())
+    th_is_core_name(w, ty, names)
+}
+
+pub fn is_value_option_ty(w: ImportWorld, ty: TType) -> bool {
+    let names = Vec.with_capacity<str>(2u64)
+    names.push("voption`1".clone())
+    names.push("ValueOption`1".clone())
+    th_is_core_name(w, ty, names)
+}
+
+pub fn is_list_ty(w: ImportWorld, ty: TType) -> bool {
+    match try_tcref_of_app_ty(w, ty) {
+        .Some(tcref) => {
+            let a = th_core_resolved_or_ref(w, "Collections".clone(), "list`1".clone())
+            let b = th_core_resolved_or_ref(w, "Collections".clone(), "List`1".clone())
+            tycon_ref_eq(w, tcref.clone(), a) || tycon_ref_eq(w, tcref, b)
+        }
+        .None => false
+    }
+}
+
+pub fn is_ref_cell_ty(w: ImportWorld, ty: TType) -> bool {
+    let names = Vec.with_capacity<str>(2u64)
+    names.push("ref`1".clone())
+    names.push("Ref`1".clone())
+    th_is_core_name(w, ty, names)
+}
+
+pub fn is_choice_ty(w: ImportWorld, ty: TType) -> bool {
+    match try_tcref_of_app_ty(w, ty) {
+        .Some(tcref) => {
+            let i = 2u64
+            while i <= 7u64 {
+                let name = "Choice`"
+                let nm = "${name}${i}"
+                if th_core_tcref_is(w, tcref.clone(), th_one(nm.clone())) { return true }
+                i += 1u64
+            }
+            false
+        }
+        .None => false
+    }
+}
+
+pub fn is_nullable_ty(w: ImportWorld, ty: TType) -> bool {
+    match try_tcref_of_app_ty(w, ty) {
+        .Some(tcref) => {
+            let path = Vec.with_capacity<str>(2u64)
+            path.push("System".clone())
+            path.push("Nullable`1".clone())
+            let sys = match try_find_sys_tycon_ref(w, path.clone()) {
+                .Some(t) => t
+                .None => system_tcref(w, path)
+            }
+            tycon_ref_eq(w, tcref, sys)
+        }
+        .None => false
+    }
+}
+
+pub fn try_dest_option_ty(w: ImportWorld, ty: TType) -> Option<TType> {
+    if !is_option_ty(w, ty.clone()) { return Option.None }
+    let args = args_of_app_ty(w, ty)
+    if args.len() == 1u64 { Option.Some(args[0u64].clone()) } else { Option.None }
+}
+
+pub fn try_dest_value_option_ty(w: ImportWorld, ty: TType) -> Option<TType> {
+    if !is_value_option_ty(w, ty.clone()) { return Option.None }
+    let args = args_of_app_ty(w, ty)
+    if args.len() == 1u64 { Option.Some(args[0u64].clone()) } else { Option.None }
+}
+
+pub fn try_dest_list_ty(w: ImportWorld, ty: TType) -> Option<TType> {
+    if !is_list_ty(w, ty.clone()) { return Option.None }
+    let args = args_of_app_ty(w, ty)
+    if args.len() == 1u64 { Option.Some(args[0u64].clone()) } else { Option.None }
+}
+
+pub fn try_dest_ref_cell_ty(w: ImportWorld, ty: TType) -> Option<TType> {
+    if !is_ref_cell_ty(w, ty.clone()) { return Option.None }
+    let args = args_of_app_ty(w, ty)
+    if args.len() == 1u64 { Option.Some(args[0u64].clone()) } else { Option.None }
+}
+
+pub fn try_dest_nullable_ty(w: ImportWorld, ty: TType) -> Option<TType> {
+    if !is_nullable_ty(w, ty.clone()) { return Option.None }
+    let args = args_of_app_ty(w, ty)
+    if args.len() == 1u64 { Option.Some(args[0u64].clone()) } else { Option.None }
+}
+
+pub fn try_dest_choice_ty(w: ImportWorld, ty: TType, idx: u64) -> Option<TType> {
+    if !is_choice_ty(w, ty.clone()) { return Option.None }
+    let args = args_of_app_ty(w, ty)
+    if idx < args.len() { Option.Some(args[idx].clone()) } else { Option.None }
+}
+
+pub fn dest_option_ty(w: ImportWorld, ty: TType) -> Option<TType> {
+    try_dest_option_ty(w, ty)
+}
+
+pub fn dest_value_option_ty(w: ImportWorld, ty: TType) -> Option<TType> {
+    try_dest_value_option_ty(w, ty)
+}
+
+pub fn dest_choice_ty(w: ImportWorld, ty: TType, idx: u64) -> Option<TType> {
+    try_dest_choice_ty(w, ty, idx)
+}

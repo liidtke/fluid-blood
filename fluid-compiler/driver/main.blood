@@ -1,0 +1,69 @@
+/// `fsb` command-line entry. M8 wires project evaluation, error reporting, output
+/// layout and generated artifacts; the compiler stages are added by M6/M7.
+namespace driver
+
+fn usage() -> str {
+    "usage: fsb build <sln|slnx|fsproj> [-c Release] [--no-restore]\n"
+}
+
+fn run_build(argv: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let parsed = match parse_build_args(argv) {
+        .Ok(a) => a
+        .Err(msg) => {
+            std.sys.Stdio.eprintln("fsb: $msg")
+            std.sys.Stdio.eprintln(usage())
+            return 2u8
+        }
+    }
+    let prepared = project.prepare_build(parsed.target.clone(), project.EvalOptions.default())
+    if !prepared.ok() {
+        let text = prepared.format_errors()
+        for line in text.lines() {
+            std.sys.Stdio.eprintln(line)
+        }
+        return 1u8
+    }
+    let packs = project.default_packs_root()
+    match project.materialize_prepared(prepared.clone(), packs) {
+        .Err(msg) => {
+            std.sys.Stdio.eprintln("fsb: $msg")
+            return 1u8
+        }
+        .Ok(_written) => ()
+    }
+    if parsed.prepare_only {
+        std.sys.Stdio.write_out("prepared\n") ?? ()
+        return 0u8
+    }
+    std.sys.Stdio.eprintln("fsb: compiler stages are not wired yet (M6/M7); project preparation succeeded")
+    1u8
+}
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 0u64 {
+        std.sys.Stdio.eprintln(usage())
+        return 2u8
+    }
+    let cmd = args[0u64].clone()
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        std.sys.Stdio.write_out(usage()) ?? ()
+        return 0u8
+    }
+    if cmd == "build" {
+        let rest = Vec.with_capacity<str>(args.len() - 1u64)
+        let i = 1u64
+        while i < args.len() {
+            rest.push(args[i].clone())
+            i += 1u64
+        }
+        return run_build(rest)
+    }
+    std.sys.Stdio.eprintln("fsb: unknown command '$cmd'")
+    std.sys.Stdio.eprintln(usage())
+    2u8
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    run()
+}

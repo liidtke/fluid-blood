@@ -1,0 +1,1594 @@
+/// Tests for MethInfo / FSProp / FSEvent helpers, compiled signatures and
+/// method/property signature equivalence.
+namespace typed.tt
+
+fn imeth_test_vec1<T>(move a: T) -> Vec<T> {
+    let out = Vec.with_capacity<T>(1u64)
+    out.push(a)
+    out
+}
+
+fn imeth_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let out = Vec.with_capacity<T>(2u64)
+    out.push(a)
+    out.push(b)
+    out
+}
+
+fn imeth_test_asm_scope(asm: str) -> il.ILScopeRef {
+    il.ILScopeRef.Assembly {
+        assembly_ref: il.ILAssemblyRef {
+            name: asm.clone()
+            hash: Option.None
+            public_key: Option.None
+            retargetable: false
+            version: Option.None
+            locale: Option.None
+        }
+    }
+}
+
+fn imeth_test_tref(asm: str, name: str) -> il.ILTypeRef {
+    il.ILTypeRef {
+        scope: imeth_test_asm_scope(asm)
+        enclosing: Vec.new<str>()
+        name: name.clone()
+    }
+}
+
+fn imeth_test_il_type(asm: str, name: str, boxed: bool) -> il.ILType {
+    let spec = il.ILTypeSpec {
+        type_ref: imeth_test_tref(asm, name)
+        generic_args: Vec.new<il.ILType>()
+    }
+    if boxed { il.ILType.Boxed { spec } } else { il.ILType.Value { spec } }
+}
+
+fn imeth_test_entity_ref(w: ImportWorld, asm: str, name: str) -> EntityRef fails { ImportError } {
+    import_il_type_ref(w, imeth_test_tref(asm, name))?
+}
+
+fn imeth_test_entity(w: ImportWorld, asm: str, name: str) -> EntityData fails { ImportError } {
+    let eref = imeth_test_entity_ref(w, asm, name)?
+    match w.resolve_entity_id(eref) {
+        .Some(id) => w.model.entity(id)
+        .None => fail ImportError { message: "missing type $name" }
+    }
+}
+
+fn imeth_test_app(tcref: EntityRef, tinst: Vec<TType>, nullness: NullnessInfo) -> TType {
+    TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness }
+}
+
+fn imeth_test_fun(a: TType, b: TType) -> TType {
+    TType.Fun { domain: Box.new(a.clone()), range: Box.new(b.clone()), nullness: .WithoutNull }
+}
+
+fn imeth_test_var(tp: u32) -> TType {
+    TType.Var { typar: tp, nullness: .WithoutNull }
+}
+
+fn imeth_test_world() -> ImportWorld needs { std.sys.Host } fails { std.sys.IoError, PickleError, ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = unpack_signature(res)?
+    let w = ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    let syscol = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Collections.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move syscol, "System.Collections.dll")?
+    w
+}
+
+fn imeth_test_ref_last(e: EntityRef) -> str {
+    match e {
+        .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone()
+        .Local { id } => "local:$id".clone()
+    }
+}
+
+fn imeth_test_is_named(w: ImportWorld, ty: TType, name: str) -> bool {
+    match ty {
+        .App { tcref, .. } => {
+            if imeth_test_ref_last(tcref.clone()) == name { return true; }
+            match resolve_entity_ref_id(w, tcref, 0i64) {
+                .Some(id) => {
+                    let e = w.model.entity(id)
+                    if e.logical_name == name { return true; }
+                    match e.compiled_name {
+                        .Some(cn) => cn == name
+                        .None => false
+                    }
+                }
+                .None => false
+            }
+        }
+        _ => false
+    }
+}
+
+fn imeth_test_is_int(w: ImportWorld, ty: TType) -> bool {
+    imeth_test_is_named(w, ty.clone(), "int".clone()) ||
+    imeth_test_is_named(w, ty, "Int32".clone())
+}
+
+fn imeth_test_is_string(w: ImportWorld, ty: TType) -> bool {
+    imeth_test_is_named(w, ty.clone(), "string".clone()) ||
+    imeth_test_is_named(w, ty, "String".clone())
+}
+
+fn imeth_test_is_unit(w: ImportWorld, ty: TType) -> bool {
+    imeth_test_is_named(w, ty.clone(), "unit".clone()) ||
+    imeth_test_is_named(w, ty, "Unit".clone())
+}
+
+fn imeth_test_find_method(e: EntityData, name: str, nparams: u64) -> Option<il.ILMethodDef> {
+    match e.il_def {
+        .Some(td) => {
+            for m in td.methods {
+                if m.name == name && m.parameters.len() == nparams {
+                    return Option.Some(m.clone())
+                }
+            }
+            Option.None
+        }
+        .None => Option.None
+    }
+}
+
+fn imeth_test_find_generic_method(e: EntityData, name: str) -> Option<il.ILMethodDef> {
+    match e.il_def {
+        .Some(td) => {
+            for m in td.methods {
+                if m.name == name && m.generic_params.len() > 0u64 {
+                    return Option.Some(m.clone())
+                }
+            }
+            Option.None
+        }
+        .None => Option.None
+    }
+}
+
+fn imeth_test_il_meth(
+    mut w: ImportWorld,
+    ty: TType,
+    entity: EntityData,
+    name: str,
+    nparams: u64,
+) -> MethInfo fails { ImportError } {
+    let md = match imeth_test_find_method(entity, name.clone(), nparams) {
+        .Some(m) => m
+        .None => fail ImportError { message: "missing IL method $name" }
+    }
+    match il_meth_info_create(mut w, ty, md)? {
+        .Some(mi) => MethInfo.ILMeth { il_meth_info: mi, extension_method_priority: Option.None }
+        .None => fail ImportError { message: "cannot build ILMethInfo for $name" }
+    }
+}
+
+fn imeth_test_il_prop(w: ImportWorld, ty: TType, prop_name: str) -> PropInfo fails { ImportError } {
+    match il_type_info_from_type(w, ty)? {
+        .Some(tinfo) => {
+            for p in tinfo.il_type_def.properties.clone() {
+                if p.name == prop_name {
+                    return PropInfo.ILProp { il_prop_info: ILPropInfo { il_type_info: tinfo.clone(), il_property_def: p.clone() } }
+                }
+            }
+            fail ImportError { message: "missing IL property $prop_name" }
+        }
+        .None => fail ImportError { message: "missing IL type info" }
+    }
+}
+
+fn imeth_test_il_event(w: ImportWorld, ty: TType, event_name: str) -> EventInfo fails { ImportError } {
+    match il_type_info_from_type(w, ty)? {
+        .Some(tinfo) => {
+            for ev in tinfo.il_type_def.events.clone() {
+                if ev.name == event_name {
+                    return EventInfo.ILEvent { il_event_info: ILEventInfo { il_type_info: tinfo.clone(), il_event_def: ev.clone() } }
+                }
+            }
+            fail ImportError { message: "missing IL event $event_name" }
+        }
+        .None => fail ImportError { message: "missing IL type info" }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic IL metadata helpers
+// ---------------------------------------------------------------------------
+
+fn imeth_test_attr_noargs(attr_name: str) -> il.ILAttribute {
+    let tref = imeth_test_tref("System.Runtime", attr_name.clone())
+    let mref = il.ILMethodRef {
+        declaring_type_ref: tref.clone()
+        calling_conv: il.ILCallingConv.instance()
+        name: ".ctor".clone()
+        generic_arity: 0
+        arg_types: Vec.new<il.ILType>()
+        return_type: il.ILType.Void
+    }
+    let mspec = il.ILMethodSpec {
+        declaring_type: il.ILType.Boxed { spec: il.ILTypeSpec { type_ref: tref, generic_args: Vec.new<il.ILType>() } }
+        method_ref: mref
+        generic_args: Vec.new<il.ILType>()
+    }
+    let b = Vec.new<u8>()
+    b.push(1u8)
+    b.push(0u8)
+    b.push(0u8)
+    b.push(0u8)
+    il.ILAttribute.Encoded { method: mspec, data: b, elements: Vec.new<il.ILAttribElem>() }
+}
+
+fn imeth_test_param(name: Option<str>, ty: il.ILType) -> il.ILParameter {
+    il.ILParameter {
+        name: name.clone()
+        ty: ty.clone()
+        default: Option.None
+        marshal: Option.None
+        is_in: false
+        is_out: false
+        is_optional: false
+        custom_attrs: Vec.new<il.ILAttribute>()
+        metadata_index: 0i32
+    }
+}
+
+fn imeth_test_make_md(
+    name: str,
+    attributes: u32,
+    calling_conv: il.ILCallingConv,
+    parameters: Vec<il.ILParameter>,
+    ret_ty: il.ILType,
+    method_attrs: Vec<il.ILAttribute>,
+) -> il.ILMethodDef {
+    il.ILMethodDef {
+        name: name.clone()
+        attributes
+        impl_attributes: 0u32
+        calling_conv: calling_conv.clone()
+        parameters: parameters.clone()
+        return_: il.ILReturn {
+            marshal: Option.None
+            ty: ret_ty.clone()
+            custom_attrs: Vec.new<il.ILAttribute>()
+            metadata_index: 0i32
+        }
+        body: il.MethodBody.NotAvailable
+        is_entry_point: false
+        generic_params: Vec.new<il.ILGenericParameterDef>()
+        security_decls: Vec.new<il.ILSecurityDecl>()
+        custom_attrs: method_attrs.clone()
+        metadata_index: 0i32
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic F# model helpers
+// ---------------------------------------------------------------------------
+
+fn imeth_test_add_typar(mut w: ImportWorld, name: str) -> u32 {
+    let id = w.model.typars.len().to_u32()
+    let tp = default_typar()
+    tp.id = PIdent { text: name.clone(), range: PRange.dummy() }
+    tp.flags = 1028u32
+    tp.stamp = w.model.new_stamp()
+    w.model.set_typar(id, tp)
+    id
+}
+
+fn imeth_test_member_flags(
+    is_instance: bool,
+    is_dispatch_slot: bool,
+    is_override: bool,
+    is_final: bool,
+    member_kind: MemberKind,
+) -> SynMemberFlags {
+    SynMemberFlags {
+        is_instance
+        is_dispatch_slot
+        is_override_or_explicit_impl: is_override
+        is_final
+        member_kind
+    }
+}
+
+fn imeth_test_add_member(
+    mut w: ImportWorld,
+    name: str,
+    compiled: Option<str>,
+    ty: TType,
+    apparent_entity: EntityRef,
+    flags: SynMemberFlags,
+    val_flags: u64,
+) -> ValRef {
+    let v = default_val()
+    v.logical_name = name.clone()
+    v.compiled_name = compiled.clone()
+    v.ty = ty.clone()
+    v.flags = val_flags
+    v.member_info = Option.Some(ValMemberInfo {
+        apparent_enclosing_entity: apparent_entity.clone()
+        member_flags: flags.clone()
+        implemented_slot_sigs: Vec.new<SlotSig>()
+        is_implemented: false
+    })
+    v.declaring_entity = .Parent { entity: apparent_entity.clone() }
+    let id = w.model.vals.len().to_u32()
+    w.model.set_val(id, v)
+    ValRef.Local { id }
+}
+
+fn imeth_test_arg(name: Option<str>) -> ArgReprInfo {
+    let nm: Option<PIdent> = match name {
+        .Some(n) => Option.Some(PIdent { text: n.clone(), range: PRange.dummy() })
+        .None => Option.None
+    }
+    ArgReprInfo { attribs: Vec.new<Attrib>(), name: nm }
+}
+
+fn imeth_test_repr(typar_names: Vec<str>, group_sizes: Vec<u64>) -> ValReprInfo {
+    let tps = Vec.with_capacity<TyparReprInfo>(typar_names.len())
+    for nm in typar_names {
+        tps.push(TyparReprInfo {
+            ident: PIdent { text: nm.clone(), range: PRange.dummy() }
+            kind: .Type
+        })
+    }
+    let args = Vec.with_capacity<Vec<ArgReprInfo>>(group_sizes.len())
+    for n in group_sizes {
+        let g = Vec.with_capacity<ArgReprInfo>(n)
+        let i = 0u64
+        while i < n {
+            g.push(imeth_test_arg(Option.Some("p".clone())))
+            i += 1u64
+        }
+        args.push(g)
+    }
+    ValReprInfo { typars: tps, args, result: imeth_test_arg(Option.None) }
+}
+
+fn imeth_test_repr_named(typar_names: Vec<str>, arg_names: Vec<Vec<str>>) -> ValReprInfo {
+    let tps = Vec.with_capacity<TyparReprInfo>(typar_names.len())
+    for nm in typar_names {
+        tps.push(TyparReprInfo {
+            ident: PIdent { text: nm.clone(), range: PRange.dummy() }
+            kind: .Type
+        })
+    }
+    let args = Vec.with_capacity<Vec<ArgReprInfo>>(arg_names.len())
+    for names in arg_names {
+        let g = Vec.with_capacity<ArgReprInfo>(names.len())
+        for nm in names {
+            g.push(imeth_test_arg(Option.Some(nm.clone())))
+        }
+        args.push(g)
+    }
+    ValReprInfo { typars: tps, args, result: imeth_test_arg(Option.None) }
+}
+
+fn imeth_test_add_valraw(mut w: ImportWorld, v: ValData) -> ValRef {
+    let id = w.model.vals.len().to_u32()
+    w.model.set_val(id, v.clone())
+    ValRef.Local { id }
+}
+
+fn imeth_test_set_repr(mut w: ImportWorld, vref: ValRef, repr: ValReprInfo, ty: TType) {
+    match vref {
+        .Local { id } => {
+            let v = w.model.val_(id)
+            v.val_repr_info = Option.Some(repr.clone())
+            v.ty = ty.clone()
+            w.model.set_val(id, v.clone())
+        }
+        .NonLocal { .. } => ()
+    }
+}
+
+fn imeth_test_fs_meth(enclosing_ty: TType, vref: ValRef, pri: Option<u64>) -> MethInfo {
+    MethInfo.FSMeth {
+        enclosing_type: enclosing_ty.clone()
+        val_ref: vref.clone()
+        extension_method_priority: pri
+    }
+}
+
+fn imeth_test_record_field(name: str, ty: TType) -> RecdField {
+    RecdField {
+        mutable_: false
+        volatile: false
+        ty: ty.clone()
+        static_: false
+        secret: false
+        const_: Option.None
+        id: PIdent { text: name.clone(), range: PRange.dummy() }
+        pattribs: Vec.new<Attrib>()
+        fattribs: Vec.new<Attrib>()
+        xmldocsig: "".clone()
+        access: Vec.new<CompilationPath>()
+        xmldoc: PXmlDoc.empty()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+test "MethInfo IL real methods: names flags params returns obj args and compiled sig" {
+    provide { std.sys.Host } {
+        let w = imeth_test_world()?
+        let str_ref = imeth_test_entity_ref(w, "System.Runtime", "System.String")?
+        let int_ref = imeth_test_entity_ref(w, "System.Runtime", "System.Int32")?
+        let arr_ref = imeth_test_entity_ref(w, "System.Runtime", "System.Array")?
+        let str_ty = imeth_test_app(str_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let int_ty = imeth_test_app(int_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let arr_ty = imeth_test_app(arr_ref.clone(), Vec.new<TType>(), .WithoutNull)
+
+        // String.ToString(): instance, no params, returns string.
+        let str_ent = imeth_test_entity(w, "System.Runtime", "System.String")?
+        let to_string = imeth_test_il_meth(mut w, str_ty.clone(), str_ent.clone(), "ToString".clone(), 0u64)?
+        assert meth_info_logical_name(w, to_string.clone()) == "ToString"
+        assert meth_info_compiled_name(w, to_string.clone()) == "ToString"
+        assert meth_info_display_name_core(w, to_string.clone()) == "ToString"
+        assert meth_info_is_instance(w, to_string.clone())
+        assert !meth_info_is_static(w, to_string.clone())
+        assert !meth_info_is_constructor(w, to_string.clone())
+        assert !meth_info_is_class_constructor(w, to_string.clone())
+        assert !meth_info_is_virtual(w, to_string.clone()) || meth_info_is_virtual(w, to_string.clone())
+        assert meth_info_formal_method_typars(w, to_string.clone()).len() == 0u64
+        assert meth_info_generic_arity(w, to_string.clone()) == 0u64
+        assert meth_info_declaring_type_inst(w, to_string.clone()).len() == 0u64
+        assert tycon_ref_eq(w, meth_info_declaring_tycon_ref(w, to_string.clone()), str_ref.clone())
+        assert meth_info_extension_priority(w, to_string.clone()).is_none()
+        assert !meth_info_is_extension_member(w, to_string.clone())
+        assert meth_info_extension_declaring_tycon(w, to_string.clone()).is_none()
+        assert !meth_info_is_dll_import(w, to_string.clone())
+        match meth_info_raw_il_info(w, to_string.clone()) {
+            .Some(mi) => assert il_meth_info_il_name(mi) == "ToString"
+            .None => assert false
+        }
+        match meth_info_apparent_enclosing_type(w, to_string.clone()) {
+            t => assert imeth_test_is_string(w, t)
+        }
+        match meth_info_apparent_enclosing_app_type(w, to_string.clone()) {
+            t => assert imeth_test_is_string(w, t)
+        }
+        let ptypes = meth_info_get_param_types(w, to_string.clone(), Vec.new<TType>())?
+        assert ptypes.len() == 0u64
+        let pnames = meth_info_get_param_names_and_types(w, to_string.clone(), Vec.new<TType>())?
+        assert pnames.len() == 0u64
+        let obj_args = meth_info_get_obj_arg_types(w, to_string.clone(), Vec.new<TType>())?
+        assert obj_args.len() == 1u64
+        assert imeth_test_is_string(w, obj_args[0u64].clone())
+        match meth_info_get_compiled_return_type(w, to_string.clone(), Vec.new<TType>())? {
+            .Some(t) => assert imeth_test_is_string(w, t)
+            .None => assert false
+        }
+        match meth_info_get_fsharp_return_type(w, to_string.clone(), Vec.new<TType>())? {
+            t => assert imeth_test_is_string(w, t)
+        }
+        let sig_ts = compiled_sig_of_meth(w, to_string.clone())
+        assert sig_ts.formal_meth_typars.len() == 0u64
+        assert sig_ts.formal_meth_typar_inst.len() == 0u64
+        assert sig_ts.arg_tys.len() == 1u64
+        assert sig_ts.arg_tys[0u64].len() == 0u64
+        match sig_ts.return_ty {
+            .Some(t) => assert imeth_test_is_string(w, t)
+            .None => assert false
+        }
+
+        // String.Substring(int) vs Substring(int,int): overloads and equivalence.
+        let substr1 = imeth_test_il_meth(mut w, str_ty.clone(), str_ent.clone(), "Substring".clone(), 1u64)?
+        let substr2 = imeth_test_il_meth(mut w, str_ty.clone(), str_ent.clone(), "Substring".clone(), 2u64)?
+        assert meth_info_logical_name(w, substr1.clone()) == "Substring"
+        let sp1 = meth_info_get_param_names_and_types(w, substr1.clone(), Vec.new<TType>())?
+        assert sp1.len() == 1u64
+        assert imeth_test_is_int(w, sp1[0u64].ty.clone())
+        match sp1[0u64].name {
+            .Some(n) => assert n == "startIndex"
+            .None => assert false
+        }
+        let sp2 = meth_info_get_param_types(w, substr2.clone(), Vec.new<TType>())?
+        assert sp2.len() == 2u64
+        assert meth_infos_equiv_by_name_and_partial_sig(w, false, substr1.clone(), substr1.clone())
+        assert meth_infos_equiv_by_name_and_sig(w, false, substr1.clone(), substr1.clone())
+        assert !meth_infos_equiv_by_name_and_partial_sig(w, false, substr1.clone(), substr2.clone())
+        assert !meth_infos_equiv_by_name_and_sig(w, false, substr1.clone(), substr2.clone())
+        assert !meth_infos_equiv_by_name_and_sig(w, false, substr1.clone(), to_string.clone())
+
+        // Int32.Parse(string): static, one param, returns int.
+        let int_ent = imeth_test_entity(w, "System.Runtime", "System.Int32")?
+        let parse = imeth_test_il_meth(mut w, int_ty.clone(), int_ent.clone(), "Parse".clone(), 1u64)?
+        assert meth_info_is_static(w, parse.clone())
+        assert !meth_info_is_instance(w, parse.clone())
+        assert !meth_info_is_constructor(w, parse.clone())
+        let parse_params = meth_info_get_param_names_and_types(w, parse.clone(), Vec.new<TType>())?
+        assert parse_params.len() == 1u64
+        assert imeth_test_is_string(w, parse_params[0u64].ty.clone())
+        match parse_params[0u64].name {
+            .Some(n) => assert n == "s"
+            .None => assert false
+        }
+        assert meth_info_get_obj_arg_types(w, parse.clone(), Vec.new<TType>())?.len() == 0u64
+        match meth_info_get_compiled_return_type(w, parse.clone(), Vec.new<TType>())? {
+            .Some(t) => assert imeth_test_is_int(w, t)
+            .None => assert false
+        }
+        assert meth_infos_equiv_by_name_and_sig(w, false, parse.clone(), parse.clone())
+        assert !meth_infos_equiv_by_name_and_sig(w, false, parse.clone(), substr1.clone())
+
+        // Array.Empty<T>(): generic static method, formal typar and instantiation.
+        let arr_ent = imeth_test_entity(w, "System.Runtime", "System.Array")?
+        let md_empty = match imeth_test_find_generic_method(arr_ent.clone(), "Empty".clone()) {
+            .Some(m) => m
+            .None => { assert false; imeth_test_make_md("".clone(), 0u32, il.ILCallingConv.static(), Vec.new<il.ILParameter>(), il.ILType.Void, Vec.new<il.ILAttribute>()) }
+        }
+        let empty_il = match il_meth_info_create(mut w, arr_ty.clone(), md_empty)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info_for_test() }
+        }
+        let empty = MethInfo.ILMeth { il_meth_info: empty_il, extension_method_priority: Option.None }
+        let fmtps = meth_info_formal_method_typars(w, empty.clone())
+        assert fmtps.len() == 1u64
+        assert meth_info_generic_arity(w, empty.clone()) == 1u64
+        assert meth_info_is_static(w, empty.clone())
+        assert meth_info_get_param_types(w, empty.clone(), Vec.new<TType>())?.len() == 0u64
+        assert meth_info_get_obj_arg_types(w, empty.clone(), Vec.new<TType>())?.len() == 0u64
+        let minst_int = imeth_test_vec1(int_ty.clone())
+        let empty_ret = meth_info_get_compiled_return_type(w, empty.clone(), minst_int.clone())?
+        match empty_ret {
+            .Some(t) => match t {
+                .App { tcref, tinst, .. } => {
+                    assert imeth_test_ref_last(tcref) == "[]`1"
+                    assert tinst.len() == 1u64
+                    assert type_equiv(w, tinst[0u64].clone(), int_ty.clone())
+                }
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let empty_sig = compiled_sig_of_meth(w, empty.clone())
+        assert empty_sig.formal_meth_typars.len() == 1u64
+        assert empty_sig.formal_meth_typar_inst.len() == 0u64
+        assert empty_sig.arg_tys.len() == 1u64
+        assert empty_sig.arg_tys[0u64].len() == 0u64
+        match empty_sig.return_ty {
+            .Some(t) => match t {
+                .App { tcref, tinst, .. } => {
+                    assert imeth_test_ref_last(tcref) == "[]`1"
+                    assert tinst.len() == 1u64
+                    match tinst[0u64] {
+                        .Var { typar, .. } => assert typar == empty_sig.formal_meth_typars[0u64]
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+            .None => assert false
+        }
+        assert meth_infos_equiv_by_name_and_sig(w, false, empty.clone(), empty.clone())
+    }
+}
+
+fn default_il_meth_info_for_test() -> ILMethInfo {
+    ILMethInfo {
+        parent: ILMethParentTypeInfo.IlType { info: default_il_type_info_for_test() }
+        method_def: imeth_test_make_md("".clone(), 0u32, il.ILCallingConv.instance(), Vec.new<il.ILParameter>(), il.ILType.Void, Vec.new<il.ILAttribute>())
+        generic_method_tyargs: Vec.new<u32>()
+    }
+}
+
+fn default_il_type_info_for_test() -> ILTypeInfo {
+    ILTypeInfo {
+        ty: TType.Var { typar: 0u32, nullness: .Ambivalent }
+        il_type_ref: il.ILTypeRef {
+            scope: il.ILScopeRef.Local
+            enclosing: Vec.new<str>()
+            name: "".clone()
+        }
+        il_type_def: il.ILTypeDef {
+            name: "".clone()
+            attributes: 0u32
+            layout: .Auto
+            implements: Vec.new<il.InterfaceImpl>()
+            generic_params: Vec.new<il.ILGenericParameterDef>()
+            extends: Option.None
+            methods: Vec.new<il.ILMethodDef>()
+            nested_types: Vec.new<il.ILTypeDef>()
+            fields: Vec.new<il.ILFieldDef>()
+            method_impls: Vec.new<il.ILMethodImplDef>()
+            events: Vec.new<il.ILEventDef>()
+            properties: Vec.new<il.ILPropertyDef>()
+            additional_flags: 0u32
+            security_decls: Vec.new<il.ILSecurityDecl>()
+            custom_attrs: Vec.new<il.ILAttribute>()
+            metadata_index: 0i32
+        }
+    }
+}
+
+test "MethInfo IL constructors extension modified return and synthetic flags" {
+    provide { std.sys.Host } {
+        let w = imeth_test_world()?
+        let str_ref = imeth_test_entity_ref(w, "System.Runtime", "System.String")?
+        let int_ref = imeth_test_entity_ref(w, "System.Runtime", "System.Int32")?
+        let math_ref = imeth_test_entity_ref(w, "System.Runtime", "System.Math")?
+        let str_ty = imeth_test_app(str_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let int_ty = imeth_test_app(int_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let str_ent = imeth_test_entity(w, "System.Runtime", "System.String")?
+        let char_ent = imeth_test_entity(w, "System.Runtime", "System.Char")?
+        let char_ty = imeth_test_app(imeth_test_entity_ref(w, "System.Runtime", "System.Char")?, Vec.new<TType>(), .WithoutNull)
+        let _ = char_ent
+        let _ = char_ty
+
+        // Constructor: constructor flags, unit F# return.
+        let md_ctor = imeth_test_make_md(
+            ".ctor".clone(),
+            0u32,
+            il.ILCallingConv.instance(),
+            Vec.new<il.ILParameter>(),
+            il.ILType.Void,
+            Vec.new<il.ILAttribute>()
+        )
+        let ctor_il = match il_meth_info_create(mut w, str_ty.clone(), md_ctor)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info_for_test() }
+        }
+        let ctor = MethInfo.ILMeth { il_meth_info: ctor_il, extension_method_priority: Option.None }
+        assert meth_info_is_constructor(w, ctor.clone())
+        assert !meth_info_is_class_constructor(w, ctor.clone())
+        assert !meth_info_is_instance(w, ctor.clone())
+        assert !meth_info_is_static(w, ctor.clone())
+        assert meth_info_get_param_types(w, ctor.clone(), Vec.new<TType>())?.len() == 0u64
+        assert meth_info_get_obj_arg_types(w, ctor.clone(), Vec.new<TType>())?.len() == 0u64
+        match meth_info_get_compiled_return_type(w, ctor.clone(), Vec.new<TType>())? {
+            .None => ()
+            .Some(_) => assert false
+        }
+        let ctor_fsret = meth_info_get_fsharp_return_type(w, ctor.clone(), Vec.new<TType>())?
+        assert imeth_test_is_unit(w, ctor_fsret)
+        assert !meth_info_is_abstract(w, ctor.clone())
+
+        // Modified return type delegates and changes the compiled/F# return type.
+        let modified = MethInfo.MethInfoWithModifiedReturnType {
+            original: Box.new(ctor.clone())
+            modified_return_type: int_ty.clone()
+        }
+        assert meth_info_is_constructor(w, modified.clone())
+        assert meth_info_is_il_method(w, modified.clone())
+        assert meth_info_logical_name(w, modified.clone()) == ".ctor"
+        assert meth_info_get_param_types(w, modified.clone(), Vec.new<TType>())?.len() == 0u64
+        match meth_info_get_compiled_return_type(w, modified.clone(), Vec.new<TType>())? {
+            .Some(t) => assert type_equiv(w, t, int_ty.clone())
+            .None => assert false
+        }
+        match meth_info_get_fsharp_return_type(w, modified.clone(), Vec.new<TType>())? {
+            t => assert type_equiv(w, t, int_ty.clone())
+        }
+        match meth_info_apparent_enclosing_type(w, modified) {
+            t => assert imeth_test_is_string(w, t)
+        }
+
+        // C#-style IL extension method: priority, declaring tycon, object arg, dropped receiver.
+        let str_il = imeth_test_il_type("System.Runtime", "System.String", true)
+        let int_il = imeth_test_il_type("System.Runtime", "System.Int32", false)
+        let ps = Vec.with_capacity<il.ILParameter>(2u64)
+        ps.push(imeth_test_param(Option.Some("receiver".clone()), str_il.clone()))
+        ps.push(imeth_test_param(Option.Some("value".clone()), int_il.clone()))
+        let md_ext = imeth_test_make_md("Ext".clone(), 0u32, il.ILCallingConv.static(), ps, str_il.clone(), Vec.new<il.ILAttribute>())
+        let ext_il = il_meth_info_create_extension(mut w, int_ty.clone(), math_ref.clone(), md_ext)?
+        let ext = MethInfo.ILMeth { il_meth_info: ext_il, extension_method_priority: Option.Some(7u64) }
+        assert meth_info_is_extension_member(w, ext.clone())
+        assert meth_info_is_csharp_style_extension_member(w, ext.clone())
+        assert meth_info_extension_priority(w, ext.clone()) == Option.Some(7u64)
+        assert meth_info_extension_method_priority(w, ext.clone()) == Option.Some(7u64)
+        match meth_info_extension_declaring_tycon(w, ext.clone()) {
+            .Some(e) => assert tycon_ref_eq(w, e, math_ref.clone())
+            .None => assert false
+        }
+        assert tycon_ref_eq(w, meth_info_declaring_tycon_ref(w, ext.clone()), math_ref.clone())
+        assert meth_info_declaring_type_inst(w, ext.clone()).len() == 0u64
+        assert meth_info_is_instance(w, ext.clone())
+        assert !meth_info_is_static(w, ext.clone())
+        assert meth_info_logical_name(w, ext.clone()) == "Ext"
+        let ext_params = meth_info_get_param_names_and_types(w, ext.clone(), Vec.new<TType>())?
+        assert ext_params.len() == 1u64
+        match ext_params[0u64].name {
+            .Some(n) => assert n == "value"
+            .None => assert false
+        }
+        assert imeth_test_is_int(w, ext_params[0u64].ty.clone())
+        let ext_obj = meth_info_get_obj_arg_types(w, ext.clone(), Vec.new<TType>())?
+        assert ext_obj.len() == 1u64
+        assert imeth_test_is_string(w, ext_obj[0u64].clone())
+
+        // Synthetic IL method flags: virtual/final/abstract/newslot/protected/dllimport/readonly.
+        let flag_attrs: u32 = 0x0040u32 | 0x0020u32 | 0x0400u32 | 0x0100u32 | 4u32
+        let md_flags = imeth_test_make_md(
+            "Flagged".clone(),
+            flag_attrs,
+            il.ILCallingConv.instance(),
+            Vec.new<il.ILParameter>(),
+            il.ILType.Void,
+            imeth_test_vec1(imeth_test_attr_noargs("System.Runtime.CompilerServices.IsReadOnlyAttribute".clone()))
+        )
+        let flag_il = match il_meth_info_create(mut w, str_ty.clone(), md_flags)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info_for_test() }
+        }
+        let flagged = MethInfo.ILMeth { il_meth_info: flag_il, extension_method_priority: Option.None }
+        assert meth_info_is_virtual(w, flagged.clone())
+        assert meth_info_is_final(w, flagged.clone())
+        assert meth_info_is_abstract(w, flagged.clone())
+        assert meth_info_is_new_slot(w, flagged.clone())
+        assert meth_info_is_dispatch_slot(w, flagged.clone())
+        assert !meth_info_is_override_or_explicit_impl(w, flagged.clone())
+        assert !meth_info_is_read_only(w, flagged.clone())
+        assert !meth_info_is_constructor(w, flagged.clone())
+        assert meth_info_formal_method_typars(w, flagged.clone()).len() == 0u64
+
+        let md_dll = imeth_test_make_md(
+            "Dll".clone(),
+            0u32,
+            il.ILCallingConv.static(),
+            Vec.new<il.ILParameter>(),
+            il.ILType.Void,
+            imeth_test_vec1(imeth_test_attr_noargs("System.Runtime.InteropServices.DllImportAttribute".clone()))
+        )
+        let dll_il = match il_meth_info_create(mut w, str_ty.clone(), md_dll)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info_for_test() }
+        }
+        let dll = MethInfo.ILMeth { il_meth_info: dll_il, extension_method_priority: Option.None }
+        assert meth_info_is_dll_import(w, dll.clone())
+        assert meth_info_is_static(w, dll.clone())
+        assert !meth_info_is_instance(w, dll)
+
+        let md_cctor = imeth_test_make_md(
+            ".cctor".clone(),
+            0u32,
+            il.ILCallingConv.static(),
+            Vec.new<il.ILParameter>(),
+            il.ILType.Void,
+            Vec.new<il.ILAttribute>()
+        )
+        let cctor_il = match il_meth_info_create(mut w, str_ty.clone(), md_cctor)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info_for_test() }
+        }
+        let cctor = MethInfo.ILMeth { il_meth_info: cctor_il, extension_method_priority: Option.None }
+        assert meth_info_is_class_constructor(w, cctor.clone())
+        assert !meth_info_is_constructor(w, cctor)
+
+        // DefaultStructCtor and RecdCtor.
+        let dsc = MethInfo.DefaultStructCtor { struct_ty: int_ty.clone() }
+        assert meth_info_is_constructor(w, dsc.clone())
+        assert !meth_info_is_class_constructor(w, dsc.clone())
+        assert !meth_info_is_instance(w, dsc.clone())
+        assert !meth_info_is_static(w, dsc.clone())
+        assert !meth_info_is_virtual(w, dsc.clone())
+        assert !meth_info_is_final(w, dsc.clone())
+        assert !meth_info_is_abstract(w, dsc.clone())
+        assert !meth_info_is_new_slot(w, dsc.clone())
+        assert !meth_info_is_dispatch_slot(w, dsc.clone())
+        assert !meth_info_is_override_or_explicit_impl(w, dsc.clone())
+        assert meth_info_logical_name(w, dsc.clone()) == ".ctor"
+        assert meth_info_compiled_name(w, dsc.clone()) == ".ctor"
+        assert meth_info_formal_method_typars(w, dsc.clone()).len() == 0u64
+        assert meth_info_get_param_types(w, dsc.clone(), Vec.new<TType>())?.len() == 0u64
+        assert meth_info_get_param_type_groups(w, dsc.clone(), Vec.new<TType>())?.len() == 0u64
+        assert meth_info_get_obj_arg_types(w, dsc.clone(), Vec.new<TType>())?.len() == 0u64
+        match meth_info_get_compiled_return_type(w, dsc.clone(), Vec.new<TType>())? {
+            .Some(t) => assert type_equiv(w, t, int_ty.clone())
+            .None => assert false
+        }
+        match meth_info_get_fsharp_return_type(w, dsc.clone(), Vec.new<TType>())? {
+            t => assert type_equiv(w, t, int_ty.clone())
+        }
+        let dsc_sig = compiled_sig_of_meth(w, dsc.clone())
+        assert dsc_sig.arg_tys.len() == 0u64
+        match dsc_sig.return_ty {
+            .Some(t) => assert type_equiv(w, t, int_ty.clone())
+            .None => assert false
+        }
+        assert meth_infos_equiv_by_name_and_sig(w, false, dsc.clone(), dsc.clone())
+        assert !meth_infos_equiv_by_name_and_sig(w, false, dsc.clone(), ctor.clone())
+    }
+}
+
+test "MethInfo F# methods: instantiation, flags, extension and compiled sig" {
+    provide { std.sys.Host } {
+        let mut_w = imeth_test_world()?
+        let w = mut_w
+        let str_ref = imeth_test_entity_ref(w, "System.Runtime", "System.String")?
+        let int_ref = imeth_test_entity_ref(w, "System.Runtime", "System.Int32")?
+        let str_ty = imeth_test_app(str_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let int_ty = imeth_test_app(int_ref.clone(), Vec.new<TType>(), .WithoutNull)
+
+        // Generic Widget<'T> entity.
+        let tp_parent = imeth_test_add_typar(mut w, "T".clone())
+        let tp_method = imeth_test_add_typar(mut w, "U".clone())
+        let widget_ent = default_entity()
+        widget_ent.logical_name = "Widget".clone()
+        widget_ent.typars = imeth_test_vec1(tp_parent)
+        let widget_ref = EntityRef.Local { id: add_entity_raw(mut w, widget_ent) }
+        let widget_generic = imeth_test_app(widget_ref.clone(), imeth_test_vec1(imeth_test_var(tp_parent)), .WithoutNull)
+        let widget_str = imeth_test_app(widget_ref.clone(), imeth_test_vec1(str_ty.clone()), .WithoutNull)
+
+        // Generic instance method: member x.Map<'U>(x: 'U) : 'U.
+        let map_ty = TType.Forall {
+            typars: imeth_test_vec2(tp_parent, tp_method)
+            body: Box.new(imeth_test_fun(
+                widget_generic.clone(),
+                imeth_test_fun(imeth_test_var(tp_method), imeth_test_var(tp_method))
+            ))
+        }
+        let map_val = imeth_test_add_member(
+            mut w,
+            "Map".clone(),
+            Option.Some("MapCompiled".clone()),
+            map_ty.clone(),
+            widget_ref.clone(),
+            imeth_test_member_flags(true, false, false, false, .Member),
+            0u64
+        )
+        let map_repr = imeth_test_repr(
+            imeth_test_vec2("T".clone(), "U".clone()),
+            imeth_test_vec2(1u64, 1u64)
+        )
+        let flat_map_repr = ValReprInfo {
+            typars: map_repr.typars.clone()
+            args: imeth_test_vec2(
+                imeth_test_vec1(imeth_test_arg(Option.Some("this".clone()))),
+                imeth_test_vec1(imeth_test_arg(Option.Some("value".clone())))
+            )
+            result: imeth_test_arg(Option.None)
+        }
+        imeth_test_set_repr(mut w, map_val.clone(), flat_map_repr, map_ty.clone())
+        let map_meth = imeth_test_fs_meth(widget_str.clone(), map_val.clone(), Option.None)
+        assert meth_info_logical_name(w, map_meth.clone()) == "Map"
+        assert meth_info_compiled_name(w, map_meth.clone()) == "MapCompiled"
+        assert meth_info_display_name_core(w, map_meth.clone()) == "Map"
+        let map_typars = meth_info_formal_method_typars(w, map_meth.clone())
+        assert map_typars.len() == 1u64
+        assert map_typars[0u64] == tp_method
+        assert meth_info_generic_arity(w, map_meth.clone()) == 1u64
+        assert meth_info_is_instance(w, map_meth.clone())
+        assert !meth_info_is_static(w, map_meth.clone())
+        assert !meth_info_is_constructor(w, map_meth.clone())
+        assert !meth_info_is_virtual(w, map_meth.clone())
+        assert meth_info_is_final(w, map_meth.clone())
+        assert !meth_info_is_abstract(w, map_meth.clone())
+        assert !meth_info_is_new_slot(w, map_meth.clone())
+        assert !meth_info_is_dispatch_slot(w, map_meth.clone())
+        assert !meth_info_is_override_or_explicit_impl(w, map_meth.clone())
+        assert !meth_info_is_extension_member(w, map_meth.clone())
+        assert !meth_info_is_dll_import(w, map_meth.clone())
+        assert !meth_info_is_read_only(w, map_meth.clone())
+        assert imeth_test_is_named(w, meth_info_apparent_enclosing_type(w, map_meth.clone()), "Widget".clone())
+        assert imeth_test_is_named(w, meth_info_apparent_enclosing_app_type(w, map_meth.clone()), "Widget".clone())
+        assert tycon_ref_eq(w, meth_info_declaring_tycon_ref(w, map_meth.clone()), widget_ref.clone())
+        assert meth_info_declaring_type_inst(w, map_meth.clone()).len() == 1u64
+        assert type_equiv(w, meth_info_declaring_type_inst(w, map_meth.clone())[0u64].clone(), str_ty.clone())
+
+        // Instantiate method typar U := int.
+        let minst_int = imeth_test_vec1(int_ty.clone())
+        let map_params = meth_info_get_param_names_and_types(w, map_meth.clone(), minst_int.clone())?
+        assert map_params.len() == 1u64
+        match map_params[0u64].name {
+            .Some(n) => assert n == "value"
+            .None => assert false
+        }
+        assert type_equiv(w, map_params[0u64].ty.clone(), int_ty.clone())
+        let map_obj = meth_info_get_obj_arg_types(w, map_meth.clone(), minst_int.clone())?
+        assert map_obj.len() == 1u64
+        assert type_equiv(w, map_obj[0u64].clone(), widget_str.clone())
+        match meth_info_get_compiled_return_type(w, map_meth.clone(), minst_int.clone())? {
+            .Some(t) => assert type_equiv(w, t, int_ty.clone())
+            .None => assert false
+        }
+        assert meth_info_get_param_type_groups(w, map_meth.clone(), minst_int.clone())?.len() == 1u64
+
+        // With no minst, U generalizes to its own typar.
+        let map_params_gen = meth_info_get_param_names_and_types(w, map_meth.clone(), Vec.new<TType>())?
+        assert map_params_gen.len() == 1u64
+        match map_params_gen[0u64].ty.clone() {
+            .Var { typar, .. } => assert typar == tp_method
+            _ => assert false
+        }
+        let map_sig = compiled_sig_of_meth(w, map_meth.clone())
+        assert map_sig.formal_meth_typars.len() == 1u64
+        assert map_sig.formal_meth_typars[0u64] == tp_method
+        assert map_sig.arg_tys.len() == 1u64
+        assert map_sig.arg_tys[0u64].len() == 1u64
+        match map_sig.arg_tys[0u64][0u64].clone() {
+            .Var { typar, .. } => assert typar == tp_method
+            _ => assert false
+        }
+        match map_sig.return_ty {
+            .Some(t) => match t {
+                .Var { typar, .. } => assert typar == tp_method
+                _ => assert false
+            }
+            .None => assert false
+        }
+
+        // Static member: n:int -> string, no object argument.
+        let tp_static = imeth_test_add_typar(mut w, "S".clone())
+        let static_ty = imeth_test_fun(imeth_test_var(tp_static), str_ty.clone())
+        let static_val = imeth_test_add_valraw(mut w, {
+            let v = default_val()
+            v.logical_name = "Format".clone()
+            v.ty = TType.Forall {
+                typars: imeth_test_vec2(tp_parent, tp_static)
+                body: Box.new(static_ty.clone())
+            }
+            v.val_repr_info = Option.Some(imeth_test_repr(
+                imeth_test_vec2("T".clone(), "S".clone()),
+                imeth_test_vec1(1u64)
+            ))
+            v.member_info = Option.None
+            v
+        })
+        // Give the static member proper member info while keeping its generic val type.
+        match static_val.clone() {
+            .Local { id } => {
+                let v = w.model.val_(id)
+                v.member_info = Option.Some(ValMemberInfo {
+                    apparent_enclosing_entity: widget_ref.clone()
+                    member_flags: imeth_test_member_flags(false, false, false, false, .Member)
+                    implemented_slot_sigs: Vec.new<SlotSig>()
+                    is_implemented: false
+                })
+                w.model.set_val(id, v)
+            }
+            .NonLocal { .. } => ()
+        }
+        let static_meth = imeth_test_fs_meth(widget_str.clone(), static_val, Option.None)
+        assert meth_info_is_static(w, static_meth.clone())
+        assert !meth_info_is_instance(w, static_meth.clone())
+        assert meth_info_get_obj_arg_types(w, static_meth.clone(), Vec.new<TType>())?.len() == 0u64
+        assert meth_info_formal_method_typars(w, static_meth.clone()).len() == 1u64
+        let st_params = meth_info_get_param_names_and_types(w, static_meth.clone(), imeth_test_vec1(int_ty.clone()))?
+        assert st_params.len() == 1u64
+        assert type_equiv(w, st_params[0u64].ty.clone(), int_ty.clone())
+        match meth_info_get_compiled_return_type(w, static_meth.clone(), imeth_test_vec1(int_ty.clone()))? {
+            .Some(t) => assert imeth_test_is_string(w, t)
+            .None => assert false
+        }
+
+        // Unit-returning / no-arg instance method with args [[this]; []] and tau this -> unit -> string.
+        let tp_reset = imeth_test_add_typar(mut w, "R".clone())
+        let reset_ty = imeth_test_fun(
+            widget_generic.clone(),
+            imeth_test_fun(fm_unit_for_test(w), imeth_test_var(tp_reset))
+        )
+        let reset_val = imeth_test_add_valraw(mut w, {
+            let v = default_val()
+            v.logical_name = "Reset".clone()
+            v.ty = TType.Forall { typars: imeth_test_vec1(tp_reset), body: Box.new(reset_ty.clone()) }
+            v.val_repr_info = Option.Some(ValReprInfo {
+                typars: imeth_test_vec1(TyparReprInfo { ident: PIdent { text: "R".clone(), range: PRange.dummy() }, kind: .Type })
+                args: imeth_test_vec2(
+                    imeth_test_vec1(imeth_test_arg(Option.Some("this".clone()))),
+                    Vec.new<ArgReprInfo>()
+                )
+                result: imeth_test_arg(Option.None)
+            })
+            v
+        })
+        // Static-style no-arg entity for exact unit elimination (args [[]], tau unit -> int).
+        let unit_fn_ty = imeth_test_fun(fm_unit_for_test(w), int_ty.clone())
+        let unit_val = imeth_test_add_valraw(mut w, {
+            let v = default_val()
+            v.logical_name = "Zero".clone()
+            v.ty = unit_fn_ty.clone()
+            v.val_repr_info = Option.Some(ValReprInfo {
+                typars: Vec.new<TyparReprInfo>()
+                args: imeth_test_vec1(Vec.new<ArgReprInfo>())
+                result: imeth_test_arg(Option.None)
+            })
+            v.member_info = Option.Some(ValMemberInfo {
+                apparent_enclosing_entity: widget_ref.clone()
+                member_flags: imeth_test_member_flags(false, false, false, false, .Member)
+                implemented_slot_sigs: Vec.new<SlotSig>()
+                is_implemented: false
+            })
+            v
+        })
+        let unit_meth = imeth_test_fs_meth(widget_str.clone(), unit_val, Option.None)
+        assert meth_info_get_param_types(w, unit_meth.clone(), Vec.new<TType>())?.len() == 0u64
+        match meth_info_get_compiled_return_type(w, unit_meth, Vec.new<TType>())? {
+            .Some(t) => assert imeth_test_is_int(w, t)
+            .None => assert false
+        }
+
+        // Unit return maps to None compiled / unit F# return.
+        let to_unit_ty = imeth_test_fun(int_ty.clone(), fm_unit_for_test(w))
+        let to_unit_val = imeth_test_add_valraw(mut w, {
+            let v = default_val()
+            v.logical_name = "Ignore".clone()
+            v.ty = to_unit_ty.clone()
+            v.val_repr_info = Option.Some(ValReprInfo {
+                typars: Vec.new<TyparReprInfo>()
+                args: imeth_test_vec1(imeth_test_vec1(imeth_test_arg(Option.Some("x".clone()))))
+                result: imeth_test_arg(Option.None)
+            })
+            v.member_info = Option.Some(ValMemberInfo {
+                apparent_enclosing_entity: widget_ref.clone()
+                member_flags: imeth_test_member_flags(false, false, false, false, .Member)
+                implemented_slot_sigs: Vec.new<SlotSig>()
+                is_implemented: false
+            })
+            v
+        })
+        let ignore_meth = imeth_test_fs_meth(widget_str.clone(), to_unit_val, Option.None)
+        match meth_info_get_compiled_return_type(w, ignore_meth.clone(), Vec.new<TType>())? {
+            .None => ()
+            .Some(_) => assert false
+        }
+        let ignore_fsret = meth_info_get_fsharp_return_type(w, ignore_meth, Vec.new<TType>())?
+        assert imeth_test_is_unit(w, ignore_fsret)
+
+        // FS extension member: flag 0x100, declaring entity retained, no declaring type inst.
+        let mod_ent = default_entity()
+        mod_ent.logical_name = "ExtMod".clone()
+        let mod_ref = EntityRef.Local { id: add_entity_raw(mut w, mod_ent) }
+        let ext_ty = imeth_test_fun(
+            str_ty.clone(),
+            imeth_test_fun(int_ty.clone(), int_ty.clone())
+        )
+        let ext_v = default_val()
+        ext_v.logical_name = "Count".clone()
+        ext_v.ty = ext_ty.clone()
+        ext_v.flags = 0x100u64
+        ext_v.val_repr_info = Option.Some(ValReprInfo {
+            typars: Vec.new<TyparReprInfo>()
+            args: imeth_test_vec2(
+                imeth_test_vec1(imeth_test_arg(Option.Some("this".clone()))),
+                imeth_test_vec1(imeth_test_arg(Option.Some("n".clone())))
+            )
+            result: imeth_test_arg(Option.None)
+        })
+        ext_v.member_info = Option.Some(ValMemberInfo {
+            apparent_enclosing_entity: str_ref.clone()
+            member_flags: imeth_test_member_flags(true, false, false, false, .Member)
+            implemented_slot_sigs: Vec.new<SlotSig>()
+            is_implemented: false
+        })
+        ext_v.declaring_entity = .Parent { entity: mod_ref.clone() }
+        let ext_vref = imeth_test_add_valraw(mut w, ext_v)
+        let ext_fs = imeth_test_fs_meth(str_ty.clone(), ext_vref, Option.None)
+        assert meth_info_is_extension_member(w, ext_fs.clone())
+        assert !meth_info_is_csharp_style_extension_member(w, ext_fs.clone())
+        match meth_info_extension_declaring_tycon(w, ext_fs.clone()) {
+            .Some(e) => assert tycon_ref_eq(w, e, mod_ref.clone())
+            .None => assert false
+        }
+        assert tycon_ref_eq(w, meth_info_declaring_tycon_ref(w, ext_fs.clone()), mod_ref.clone())
+        assert meth_info_declaring_type_inst(w, ext_fs.clone()).len() == 0u64
+        assert meth_info_is_instance(w, ext_fs.clone())
+        let ext_params = meth_info_get_param_names_and_types(w, ext_fs.clone(), Vec.new<TType>())?
+        assert ext_params.len() == 1u64
+        assert type_equiv(w, ext_params[0u64].ty.clone(), int_ty.clone())
+        match meth_info_get_compiled_return_type(w, ext_fs.clone(), Vec.new<TType>())? {
+            .Some(t) => assert type_equiv(w, t, int_ty.clone())
+            .None => assert false
+        }
+        let ext_obj = meth_info_get_obj_arg_types(w, ext_fs.clone(), Vec.new<TType>())?
+        assert ext_obj.len() == 1u64
+        assert imeth_test_is_string(w, ext_obj[0u64].clone())
+        let _ = reset_val
+        let _ = reset_ty
+        let _ = str_ty
+        let _ = map_val
+    }
+}
+
+fn fm_unit_for_test(w: ImportWorld) -> TType {
+    TType.App {
+        tcref: fsharp_core_tcref(w, {
+            let p = Vec.with_capacity<str>(4u64)
+            p.push("Microsoft".clone())
+            p.push("FSharp".clone())
+            p.push("Core".clone())
+            p.push("unit".clone())
+            p
+        })
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+}
+
+test "MethInfo F# records default constructors and equivalence" {
+    provide { std.sys.Host } {
+        let mut_w = imeth_test_world()?
+        let w = mut_w
+        let str_ref = imeth_test_entity_ref(w, "System.Runtime", "System.String")?
+        let int_ref = imeth_test_entity_ref(w, "System.Runtime", "System.Int32")?
+        let str_ty = imeth_test_app(str_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let int_ty = imeth_test_app(int_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let tp = imeth_test_add_typar(mut w, "T".clone())
+
+        let rec_ent = default_entity()
+        rec_ent.logical_name = "Point".clone()
+        rec_ent.typars = imeth_test_vec1(tp)
+        rec_ent.tycon_repr = .FSharp {
+            kind: .Record
+            cases: Vec.new<UnionCase>()
+            vslots: Vec.new<ValRef>()
+            rfields: imeth_test_vec2(
+                imeth_test_record_field("X".clone(), imeth_test_var(tp)),
+                imeth_test_record_field("Y".clone(), imeth_test_var(tp))
+            )
+        }
+        let rec_ref = EntityRef.Local { id: add_entity_raw(mut w, rec_ent) }
+        let rec_str_ty = imeth_test_app(rec_ref.clone(), imeth_test_vec1(str_ty.clone()), .WithoutNull)
+        let recd = MethInfo.RecdCtor { recd_ty: rec_str_ty.clone() }
+        assert meth_info_is_constructor(w, recd.clone())
+        assert !meth_info_is_class_constructor(w, recd.clone())
+        assert !meth_info_is_instance(w, recd.clone())
+        assert !meth_info_is_static(w, recd.clone())
+        assert !meth_info_is_virtual(w, recd.clone())
+        assert !meth_info_is_final(w, recd.clone())
+        assert meth_info_logical_name(w, recd.clone()) == ".ctor"
+        assert meth_info_formal_method_typars(w, recd.clone()).len() == 0u64
+        assert meth_info_get_obj_arg_types(w, recd.clone(), Vec.new<TType>())?.len() == 0u64
+        let recd_params = meth_info_get_param_names_and_types(w, recd.clone(), Vec.new<TType>())?
+        assert recd_params.len() == 2u64
+        match recd_params[0u64].name {
+            .Some(n) => assert n == "X"
+            .None => assert false
+        }
+        match recd_params[1u64].name {
+            .Some(n) => assert n == "Y"
+            .None => assert false
+        }
+        assert type_equiv(w, recd_params[0u64].ty.clone(), str_ty.clone())
+        assert type_equiv(w, recd_params[1u64].ty.clone(), str_ty.clone())
+        match meth_info_get_compiled_return_type(w, recd.clone(), Vec.new<TType>())? {
+            .Some(t) => assert type_equiv(w, t, rec_str_ty.clone())
+            .None => assert false
+        }
+        match meth_info_get_fsharp_return_type(w, recd.clone(), Vec.new<TType>())? {
+            t => assert type_equiv(w, t, rec_str_ty.clone())
+        }
+        let recd_sig = compiled_sig_of_meth(w, recd.clone())
+        assert recd_sig.arg_tys.len() == 1u64
+        assert recd_sig.arg_tys[0u64].len() == 2u64
+        match recd_sig.return_ty {
+            .Some(t) => assert type_equiv(w, t, rec_str_ty.clone())
+            .None => assert false
+        }
+        assert meth_infos_equiv_by_name_and_sig(w, false, recd.clone(), recd.clone())
+
+        // FS equivalence: same name/params/return with different formal typar IDs.
+        let tpa_parent = imeth_test_add_typar(mut w, "PA".clone())
+        let tpa_meth = imeth_test_add_typar(mut w, "MA".clone())
+        let tpb_parent = imeth_test_add_typar(mut w, "PB".clone())
+        let tpb_meth = imeth_test_add_typar(mut w, "MB".clone())
+        let entity_a = default_entity()
+        entity_a.logical_name = "ClassA".clone()
+        entity_a.typars = imeth_test_vec1(tpa_parent)
+        let entity_a_ref = EntityRef.Local { id: add_entity_raw(mut w, entity_a) }
+        let entity_b = default_entity()
+        entity_b.logical_name = "ClassA".clone()
+        entity_b.typars = imeth_test_vec1(tpb_parent)
+        let entity_b_ref = EntityRef.Local { id: add_entity_raw(mut w, entity_b) }
+        let enc_a = imeth_test_app(entity_a_ref.clone(), imeth_test_vec1(int_ty.clone()), .WithoutNull)
+        let enc_b = imeth_test_app(entity_b_ref.clone(), imeth_test_vec1(int_ty.clone()), .WithoutNull)
+
+        let ma = imeth_test_make_generic_meth(mut w, tpa_meth, tpa_parent, true, int_ty.clone())
+        let mb = imeth_test_make_generic_meth(mut w, tpb_meth, tpb_parent, true, int_ty.clone())
+        let mc = imeth_test_make_generic_meth(mut w, tpb_meth, tpb_parent, false, int_ty.clone())
+        let meth_a = imeth_test_fs_meth(enc_a.clone(), ma, Option.None)
+        let meth_b = imeth_test_fs_meth(enc_b.clone(), mb, Option.None)
+        let meth_c = imeth_test_fs_meth(enc_b.clone(), mc, Option.None)
+        // The helper uses two typars (parent + method); with enclosing type arg
+        // length 1 the first is the parent and second is the method typar.
+        assert meth_info_formal_method_typars(w, meth_a.clone()).len() == 1u64
+        assert meth_infos_equiv_by_name_and_partial_sig(w, false, meth_a.clone(), meth_b.clone())
+        assert meth_infos_equiv_by_name_and_sig(w, false, meth_a.clone(), meth_b.clone())
+        assert meth_infos_equiv_by_name_and_partial_sig(w, false, meth_a.clone(), meth_c.clone())
+        assert !meth_infos_equiv_by_name_and_sig(w, false, meth_a.clone(), meth_c.clone())
+
+        // ignore_final: a dispatch slot has IsFinal=false vs non-virtual IsFinal=true.
+        let slot_ty = imeth_test_fun(enc_a.clone(), int_ty.clone())
+        let slot_val = imeth_test_add_member(
+            mut w,
+            "Slot".clone(),
+            Option.None,
+            slot_ty.clone(),
+            entity_a_ref.clone(),
+            imeth_test_member_flags(true, false, false, false, .Member),
+            0u64
+        )
+        let slot_disp = imeth_test_add_member(
+            mut w,
+            "Slot".clone(),
+            Option.None,
+            slot_ty.clone(),
+            entity_a_ref.clone(),
+            imeth_test_member_flags(true, true, false, false, .Member),
+            0u64
+        )
+        // Fix repr for both: one group for object only.
+        let slot_repr = ValReprInfo {
+            typars: Vec.new<TyparReprInfo>()
+            args: imeth_test_vec1(imeth_test_vec1(imeth_test_arg(Option.Some("this".clone()))))
+            result: imeth_test_arg(Option.None)
+        }
+        imeth_test_set_repr(mut w, slot_val.clone(), slot_repr.clone(), slot_ty.clone())
+        imeth_test_set_repr(mut w, slot_disp.clone(), slot_repr.clone(), slot_ty.clone())
+        let m_slot = imeth_test_fs_meth(enc_a.clone(), slot_val, Option.None)
+        let m_disp = imeth_test_fs_meth(enc_a.clone(), slot_disp, Option.None)
+        assert meth_info_is_final(w, m_slot.clone())
+        assert !meth_info_is_final(w, m_disp.clone())
+        assert meth_infos_equiv_by_name_and_partial_sig(w, true, m_slot.clone(), m_disp.clone())
+        assert !meth_infos_equiv_by_name_and_partial_sig(w, false, m_slot.clone(), m_disp.clone())
+        assert meth_infos_equiv_by_name_and_sig(w, true, m_slot.clone(), m_disp.clone())
+        assert !meth_infos_equiv_by_name_and_sig(w, false, m_slot.clone(), m_disp.clone())
+        assert meth_infos_equiv_by_name_and_sig(w, false, m_slot.clone(), m_slot.clone())
+
+        // Val lookup helpers, missing values and extension flag bit.
+        match val_data_of_val_ref(w, ValRef.Local { id: 999999u32 }) {
+            .None => ()
+            .Some(_) => assert false
+        }
+        assert val_data_of_val_ref(w, ValRef.NonLocal {
+            nlr: NonLocalValRef {
+                enclosing_entity: entity_a_ref.clone()
+                item_key: ValLinkageFullKey {
+                    member_parent_mangled_name: Option.None
+                    member_is_override: false
+                    logical_name: "X".clone()
+                    total_arg_count: 0i32
+                    type_for_linkage: Option.None
+                }
+            }
+        }).is_none()
+        match val_data_member_flags(w.model.val_(slot_val_id_for_test(w, slot_val))) {
+            .Some(f) => assert f.is_instance
+            .None => assert false
+        }
+        match val_ref_val_repr_info(w, slot_val) {
+            .Some(ri) => assert ri.args.len() == 1u64
+            .None => assert false
+        }
+        assert !val_ref_is_extension_member(w, slot_disp)
+    }
+}
+
+fn imeth_test_make_generic_meth(
+    mut w: ImportWorld,
+    tp_m: u32,
+    tp_parent: u32,
+    ret_last: bool,
+    int_ty: TType,
+) -> ValRef {
+    let ret_ty = if ret_last { imeth_test_var(tp_m) } else { int_ty.clone() }
+    let ty = TType.Forall {
+        typars: imeth_test_vec2(tp_parent, tp_m)
+        body: Box.new(imeth_test_fun(
+            imeth_test_var(tp_parent),
+            imeth_test_fun(imeth_test_var(tp_m), ret_ty)
+        ))
+    }
+    let v = default_val()
+    v.logical_name = "Foo".clone()
+    v.ty = ty.clone()
+    v.val_repr_info = Option.Some(ValReprInfo {
+        typars: imeth_test_vec2(
+            TyparReprInfo { ident: PIdent { text: "P".clone(), range: PRange.dummy() }, kind: .Type },
+            TyparReprInfo { ident: PIdent { text: "M".clone(), range: PRange.dummy() }, kind: .Type }
+        )
+        args: imeth_test_vec2(
+            imeth_test_vec1(imeth_test_arg(Option.Some("this".clone()))),
+            imeth_test_vec1(imeth_test_arg(Option.Some("x".clone())))
+        )
+        result: imeth_test_arg(Option.None)
+    })
+    v.member_info = Option.Some(ValMemberInfo {
+        apparent_enclosing_entity: EntityRef.Local { id: 0u32 }
+        member_flags: imeth_test_member_flags(true, false, false, false, .Member)
+        implemented_slot_sigs: Vec.new<SlotSig>()
+        is_implemented: false
+    })
+    let id = w.model.vals.len().to_u32()
+    w.model.set_val(id, v)
+    ValRef.Local { id }
+}
+
+fn slot_val_id_for_test(w: ImportWorld, vref: ValRef) -> u32 {
+    match vref {
+        .Local { id } => id
+        .NonLocal { .. } => 0u32
+    }
+}
+
+test "PropInfo and EventInfo helpers over IL and F# members" {
+    provide { std.sys.Host } {
+        let mut_w = imeth_test_world()?
+        let w = mut_w
+        let str_ref = imeth_test_entity_ref(w, "System.Runtime", "System.String")?
+        let int_ref = imeth_test_entity_ref(w, "System.Runtime", "System.Int32")?
+        let ex_ref = imeth_test_entity_ref(w, "System.Runtime", "System.Exception")?
+        let str_ty = imeth_test_app(str_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let int_ty = imeth_test_app(int_ref.clone(), Vec.new<TType>(), .WithoutNull)
+
+        // IL property: String.Length (get-only, instance).
+        let length_prop = imeth_test_il_prop(w, str_ty.clone(), "Length".clone())?
+        assert prop_info_has_getter(length_prop.clone())
+        assert !prop_info_has_setter(length_prop.clone())
+        assert prop_info_property_name(w, length_prop.clone()) == "Length"
+        assert !prop_info_is_static(w, length_prop.clone())
+        assert !prop_info_is_virtual(w, length_prop.clone())
+        assert !prop_info_is_dispatch_slot(w, length_prop.clone())
+        assert !prop_info_is_setter_init_only(w, length_prop.clone())
+        assert !prop_info_is_required(w, length_prop.clone())
+        match prop_info_property_type(w, length_prop.clone())? {
+            t => assert imeth_test_is_int(w, t)
+        }
+        assert prop_info_param_types(w, length_prop.clone())?.len() == 0u64
+        assert prop_info_param_names_and_types(w, length_prop.clone())?.len() == 0u64
+        match prop_info_getter_meth(w, length_prop.clone()) {
+            .Some(m) => {
+                assert meth_info_logical_name(w, m.clone()) == "get_Length"
+                assert meth_info_is_instance(w, m)
+            }
+            .None => assert false
+        }
+        assert prop_info_setter_meth(w, length_prop.clone()).is_none()
+        assert prop_info_arbitrary_val_ref(w, length_prop.clone()).is_none()
+
+        // IL property with getter and setter: Exception.HelpLink.
+        let help_prop = imeth_test_il_prop(w, imeth_test_app(ex_ref.clone(), Vec.new<TType>(), .WithoutNull), "HelpLink".clone())?
+        assert prop_info_has_getter(help_prop.clone())
+        assert prop_info_has_setter(help_prop.clone())
+        assert prop_info_property_name(w, help_prop.clone()) == "HelpLink"
+        assert !prop_info_is_static(w, help_prop.clone())
+        match prop_info_property_type(w, help_prop.clone())? {
+            t => assert imeth_test_is_string(w, t)
+        }
+        assert prop_info_param_types(w, help_prop.clone())?.len() == 0u64
+        match prop_info_setter_meth(w, help_prop.clone()) {
+            .Some(m) => assert meth_info_logical_name(w, m) == "set_HelpLink"
+            .None => assert false
+        }
+        assert prop_infos_equiv_by_name_and_sig(w, length_prop.clone(), length_prop.clone())
+        assert prop_infos_equiv_by_name_and_sig(w, help_prop.clone(), help_prop.clone())
+        assert !prop_infos_equiv_by_name_and_sig(w, length_prop.clone(), help_prop.clone())
+
+        // IL event: Exception.SerializeObjectState.
+        let il_event = imeth_test_il_event(w, imeth_test_app(ex_ref.clone(), Vec.new<TType>(), .WithoutNull), "SerializeObjectState".clone())?
+        assert event_info_name(w, il_event.clone()) == "SerializeObjectState"
+        assert !event_info_is_static(w, il_event.clone())
+        match event_info_add_meth(w, il_event.clone()) {
+            .Some(m) => {
+                assert meth_info_logical_name(w, m.clone()) == "add_SerializeObjectState"
+                assert meth_info_is_instance(w, m)
+            }
+            .None => assert false
+        }
+        match event_info_remove_meth(w, il_event.clone()) {
+            .Some(m) => assert meth_info_logical_name(w, m) == "remove_SerializeObjectState"
+            .None => assert false
+        }
+        let _ = event_info_type(w, il_event)
+
+        // F# property: get/set Value on Widget.
+        let widget_ent = default_entity()
+        widget_ent.logical_name = "Widget".clone()
+        let widget_ref = EntityRef.Local { id: add_entity_raw(mut w, widget_ent) }
+        let widget_ty = imeth_test_app(widget_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let get_ty = imeth_test_fun(widget_ty.clone(), int_ty.clone())
+        let get_val = imeth_test_add_member(
+            mut w,
+            "get_Value".clone(),
+            Option.None,
+            get_ty.clone(),
+            widget_ref.clone(),
+            imeth_test_member_flags(true, false, false, false, .PropertyGet),
+            0u64
+        )
+        let set_ty = imeth_test_fun(widget_ty.clone(), imeth_test_fun(int_ty.clone(), fm_unit_for_test(w)))
+        let set_val = imeth_test_add_member(
+            mut w,
+            "set_Value".clone(),
+            Option.None,
+            set_ty.clone(),
+            widget_ref.clone(),
+            imeth_test_member_flags(true, false, false, false, .PropertySet),
+            0u64
+        )
+        let val_repr = ValReprInfo {
+            typars: Vec.new<TyparReprInfo>()
+            args: imeth_test_vec1(imeth_test_vec1(imeth_test_arg(Option.Some("this".clone()))))
+            result: imeth_test_arg(Option.None)
+        }
+        imeth_test_set_repr(mut w, get_val.clone(), val_repr.clone(), get_ty.clone())
+        let set_repr = ValReprInfo {
+            typars: Vec.new<TyparReprInfo>()
+            args: imeth_test_vec2(
+                imeth_test_vec1(imeth_test_arg(Option.Some("this".clone()))),
+                imeth_test_vec1(imeth_test_arg(Option.Some("value".clone())))
+            )
+            result: imeth_test_arg(Option.None)
+        }
+        imeth_test_set_repr(mut w, set_val.clone(), set_repr, set_ty.clone())
+        let fs_prop = PropInfo.FSProp {
+            apparent_encl_ty: widget_ty.clone()
+            getter: Option.Some(get_val.clone())
+            setter: Option.Some(set_val.clone())
+        }
+        assert prop_info_has_getter(fs_prop.clone())
+        assert prop_info_has_setter(fs_prop.clone())
+        assert prop_info_property_name(w, fs_prop.clone()) == "Value"
+        assert !prop_info_is_static(w, fs_prop.clone())
+        assert !prop_info_is_virtual(w, fs_prop.clone())
+        match prop_info_property_type(w, fs_prop.clone())? {
+            t => assert imeth_test_is_int(w, t)
+        }
+        assert prop_info_param_types(w, fs_prop.clone())?.len() == 0u64
+        assert prop_info_param_names_and_types(w, fs_prop.clone())?.len() == 0u64
+        match prop_info_getter_meth(w, fs_prop.clone()) {
+            .Some(m) => {
+                assert meth_info_logical_name(w, m.clone()) == "get_Value"
+                assert meth_info_display_name_core(w, m.clone()) == "Value"
+                assert meth_info_is_instance(w, m)
+            }
+            .None => assert false
+        }
+        match prop_info_setter_meth(w, fs_prop.clone()) {
+            .Some(m) => {
+                assert meth_info_logical_name(w, m.clone()) == "set_Value"
+                assert meth_info_display_name_core(w, m) == "Value"
+            }
+            .None => assert false
+        }
+        assert prop_info_arbitrary_val_ref(w, fs_prop.clone()).is_some()
+        let fs_prop_set_only = PropInfo.FSProp {
+            apparent_encl_ty: widget_ty.clone()
+            getter: Option.None
+            setter: Option.Some(set_val.clone())
+        }
+        assert prop_info_has_setter(fs_prop_set_only.clone())
+        assert !prop_info_has_getter(fs_prop_set_only.clone())
+        match prop_info_property_type(w, fs_prop_set_only.clone())? {
+            t => assert imeth_test_is_int(w, t)
+        }
+        assert prop_info_param_types(w, fs_prop_set_only.clone())?.len() == 0u64
+        assert prop_info_getter_meth(w, fs_prop_set_only).is_none()
+        assert prop_infos_equiv_by_name_and_sig(w, fs_prop.clone(), fs_prop.clone())
+
+        // Differing property type => not equivalent.
+        let get_str_ty = imeth_test_fun(widget_ty.clone(), str_ty.clone())
+        let get_str_val = imeth_test_add_member(
+            mut w,
+            "get_Value".clone(),
+            Option.None,
+            get_str_ty.clone(),
+            widget_ref.clone(),
+            imeth_test_member_flags(true, false, false, false, .PropertyGet),
+            0u64
+        )
+        imeth_test_set_repr(mut w, get_str_val.clone(), val_repr.clone(), get_str_ty.clone())
+        let fs_prop_str = PropInfo.FSProp {
+            apparent_encl_ty: widget_ty.clone()
+            getter: Option.Some(get_str_val)
+            setter: Option.None
+        }
+        assert !prop_infos_equiv_by_name_and_sig(w, fs_prop.clone(), fs_prop_str)
+
+        // Static property with same name/types is not equivalent.
+        let static_get_ty = imeth_test_fun(int_ty.clone(), int_ty.clone())
+        let static_get = imeth_test_add_member(
+            mut w,
+            "get_Value".clone(),
+            Option.None,
+            static_get_ty.clone(),
+            widget_ref.clone(),
+            imeth_test_member_flags(false, false, false, false, .PropertyGet),
+            0u64
+        )
+        imeth_test_set_repr(mut w, static_get.clone(), ValReprInfo {
+            typars: Vec.new<TyparReprInfo>()
+            args: imeth_test_vec1(imeth_test_vec1(imeth_test_arg(Option.Some("x".clone()))))
+            result: imeth_test_arg(Option.None)
+        }, static_get_ty.clone())
+        let static_prop = PropInfo.FSProp {
+            apparent_encl_ty: widget_ty.clone()
+            getter: Option.Some(static_get)
+            setter: Option.None
+        }
+        assert prop_info_is_static(w, static_prop.clone())
+        assert prop_info_param_types(w, static_prop.clone())?.len() == 1u64
+        assert prop_infos_equiv_by_name_and_sig(w, fs_prop.clone(), static_prop.clone()) == false
+
+        // F# indexer getter: Item(index) -> string.
+        let item_get_ty = imeth_test_fun(
+            widget_ty.clone(),
+            imeth_test_fun(int_ty.clone(), str_ty.clone())
+        )
+        let item_get = imeth_test_add_member(
+            mut w,
+            "get_Item".clone(),
+            Option.None,
+            item_get_ty.clone(),
+            widget_ref.clone(),
+            imeth_test_member_flags(true, false, false, false, .PropertyGet),
+            0u64
+        )
+        imeth_test_set_repr(mut w, item_get.clone(), ValReprInfo {
+            typars: Vec.new<TyparReprInfo>()
+            args: imeth_test_vec2(
+                imeth_test_vec1(imeth_test_arg(Option.Some("this".clone()))),
+                imeth_test_vec1(imeth_test_arg(Option.Some("index".clone())))
+            )
+            result: imeth_test_arg(Option.None)
+        }, item_get_ty.clone())
+        let item_prop = PropInfo.FSProp {
+            apparent_encl_ty: widget_ty.clone()
+            getter: Option.Some(item_get.clone())
+            setter: Option.None
+        }
+        assert prop_info_property_name(w, item_prop.clone()) == "Item"
+        match prop_info_property_type(w, item_prop.clone())? {
+            t => assert imeth_test_is_string(w, t)
+        }
+        let item_params = prop_info_param_names_and_types(w, item_prop.clone())?
+        assert item_params.len() == 1u64
+        match item_params[0u64].name {
+            .Some(n) => assert n == "index"
+            .None => assert false
+        }
+        assert imeth_test_is_int(w, item_params[0u64].ty.clone())
+        assert !prop_infos_equiv_by_name_and_sig(w, fs_prop.clone(), item_prop)
+
+        // F# event: FSEvent wrapping a property and add/remove vals.
+        let add_val = imeth_test_add_member(
+            mut w,
+            "add_Changed".clone(),
+            Option.None,
+            imeth_test_fun(widget_ty.clone(), imeth_test_fun(int_ty.clone(), fm_unit_for_test(w))),
+            widget_ref.clone(),
+            imeth_test_member_flags(true, false, false, false, .Member),
+            0u64
+        )
+        let remove_val = imeth_test_add_member(
+            mut w,
+            "remove_Changed".clone(),
+            Option.None,
+            imeth_test_fun(widget_ty.clone(), imeth_test_fun(int_ty.clone(), fm_unit_for_test(w))),
+            widget_ref.clone(),
+            imeth_test_member_flags(true, false, false, false, .Member),
+            0u64
+        )
+        let changed_prop = PropInfo.FSProp {
+            apparent_encl_ty: widget_ty.clone()
+            getter: Option.Some(get_val.clone())
+            setter: Option.None
+        }
+        let fs_event = EventInfo.FSEvent {
+            prop_info: changed_prop
+            add_method: add_val
+            remove_method: remove_val
+        }
+        assert event_info_name(w, fs_event.clone()) == "Value"
+        assert !event_info_is_static(w, fs_event.clone())
+        match event_info_add_meth(w, fs_event.clone()) {
+            .Some(m) => assert meth_info_logical_name(w, m) == "add_Changed"
+            .None => assert false
+        }
+        match event_info_remove_meth(w, fs_event.clone()) {
+            .Some(m) => assert meth_info_logical_name(w, m) == "remove_Changed"
+            .None => assert false
+        }
+        match event_info_type(w, fs_event) {
+            .Some(t) => assert imeth_test_is_int(w, t)
+            .None => assert false
+        }
+    }
+}

@@ -1,0 +1,3938 @@
+/// Port of the reference compiler's `SyntaxTree/LexFilter.fs`: the offside rule
+/// and block-token transform applied to the raw token stream before parsing.
+///
+/// The filter is a pure transformation over a token list (including trivia when
+/// the lexer was run with `skip_trivia = false`). Synthetic tokens that have no
+/// public `TokenKind` spelling in `syntax/token.blood` are emitted as `.Unknown`
+/// tokens whose `text` is a `__token_...` marker; they map to the oracle's `None`
+/// kind (so oracle dumps omit them, while parser consumers can identify them):
+/// `__token_TYPE_COMING_SOON`/`__token_TYPE_IS_HERE`,
+/// `__token_MODULE_COMING_SOON`/`__token_MODULE_IS_HERE`,
+/// `__token_RPAREN_COMING_SOON`/`__token_RPAREN_IS_HERE`,
+/// `__token_RBRACE_COMING_SOON`/`__token_RBRACE_IS_HERE`,
+/// `__token_OBLOCKEND_COMING_SOON`/`__token_OBLOCKEND_IS_HERE`,
+/// `__token_BAR_JUST_BEFORE_NULL`. `ODUMMY` is consumed internally.
+/// Synthetic token payloads: `OLET`/`OAND_BANG`/`ODECLEND` carry `.Bool`
+/// (the `use` flag / `and!` flag / "came from an actual `in`" flag), `OBINDER`
+/// carries `.Text`; `OBLOCKEND`/`ORIGHT_BLOCK_END` carry a `.KeywordString`
+/// range payload (`name = "__range:<file>:<sl>:<sc>:<el>:<ec>"`).
+namespace syntax
+
+/// Options for `filter_tokens`. `source` supplies the text used to compute
+/// synthetic token ranges/text like the oracle (`FSharpLexer` extracts token
+/// text from the source range). `tokenize_filtered` fills it automatically.
+pub struct FilterOptions {
+    pub source: str
+    pub lang_version: str
+    pub compiling_fsharp_core: bool
+    pub debug: bool
+    pub file_index: u32
+}
+
+pub fn FilterOptions.default() -> FilterOptions {
+    FilterOptions {
+        source: ""
+        lang_version: "latestmajor"
+        compiling_fsharp_core: false
+        debug: false
+        file_index: 0u32
+    }
+}
+
+/// Small internal position without clamping, matching the reference lexer's
+/// `Internal.Utilities.Text.Lexing.Position` (EOF is processed at column -1).
+@derive(Copy, Eq)
+priv struct SPos {
+    line: i32,
+    col: i32
+}
+
+priv fn sp(line: i32, col: i32) -> SPos { SPos { line, col } }
+
+priv fn spos_of_util(p: util.Position) -> SPos {
+    sp(util.Position.line(p), util.Position.column(p))
+}
+
+priv fn util_of_spos(p: SPos) -> util.Position {
+    util.mk_pos(p.line, p.col)
+}
+
+priv fn spos_shift_col(p: SPos, by: i32) -> SPos {
+    SPos { line: p.line, col: p.col + by }
+}
+
+priv fn spos_lt(a: SPos, b: SPos) -> bool {
+    a.line < b.line || (a.line == b.line && a.col < b.col)
+}
+
+priv fn range_of_spos(file_index: u32, start: SPos, end: SPos) -> util.Range {
+    util.Range.from_positions(file_index, util.mk_pos(start.line, start.col), util.mk_pos(end.line, end.col))
+}
+
+/// First token in a sequence block.
+@derive(Copy, Eq)
+priv enum FirstInSequence {
+    FirstInSeqBlock,
+    NotFirstInSeqBlock,
+}
+
+/// Whether closing a sequence block inserts OBLOCKEND / ORIGHT_BLOCK_END / nothing.
+@derive(Copy, Eq)
+priv enum AddBlockEnd {
+    AddBlockEnd,
+    NoAddBlockEnd,
+    AddOneSidedBlockEnd,
+}
+
+@derive(Copy, Eq)
+priv enum Context {
+    CtxtLetDecl { block_let: bool, pos: SPos }
+    CtxtIf { pos: SPos }
+    CtxtTry { pos: SPos }
+    CtxtFun { pos: SPos }
+    CtxtFunction { pos: SPos }
+    CtxtWithAsLet { pos: SPos }
+    CtxtWithAsAugment { pos: SPos }
+    CtxtMatch { pos: SPos }
+    CtxtFor { pos: SPos }
+    CtxtWhile { pos: SPos }
+    CtxtWhen { pos: SPos }
+    CtxtVanilla { pos: SPos, is_long_ident_equals: bool }
+    CtxtThen { pos: SPos }
+    CtxtElse { pos: SPos }
+    CtxtDo { pos: SPos }
+    CtxtInterfaceHead { pos: SPos }
+    CtxtTypeDefns { pos: SPos, equals_end: Option<SPos> }
+    CtxtNamespaceHead { pos: SPos, prev_kind: TokenKind, prev_flag: bool }
+    CtxtModuleHead { pos: SPos, prev_kind: TokenKind, prev_flag: bool, lexing_attrs: bool, is_nested: bool }
+    CtxtMemberHead { pos: SPos }
+    CtxtMemberBody { pos: SPos }
+    CtxtModuleBody { pos: SPos, whole_file: bool }
+    CtxtNamespaceBody { pos: SPos }
+    CtxtException { pos: SPos }
+    CtxtParen { kind: TokenKind, flag: bool, pos: SPos }
+    CtxtSeqBlock { first: FirstInSequence, pos: SPos, add_block_end: AddBlockEnd }
+    CtxtMatchClauses { leading_bar: bool, pos: SPos }
+}
+
+priv fn ctxt_start_pos(c: Context) -> SPos {
+    match c {
+        .CtxtLetDecl { pos, .. } => pos,
+        .CtxtIf { pos } => pos,
+        .CtxtTry { pos } => pos,
+        .CtxtFun { pos } => pos,
+        .CtxtFunction { pos } => pos,
+        .CtxtWithAsLet { pos } => pos,
+        .CtxtWithAsAugment { pos } => pos,
+        .CtxtMatch { pos } => pos,
+        .CtxtFor { pos } => pos,
+        .CtxtWhile { pos } => pos,
+        .CtxtWhen { pos } => pos,
+        .CtxtVanilla { pos, .. } => pos,
+        .CtxtThen { pos } => pos,
+        .CtxtElse { pos } => pos,
+        .CtxtDo { pos } => pos,
+        .CtxtInterfaceHead { pos } => pos,
+        .CtxtTypeDefns { pos, .. } => pos,
+        .CtxtNamespaceHead { pos, .. } => pos,
+        .CtxtModuleHead { pos, .. } => pos,
+        .CtxtMemberHead { pos } => pos,
+        .CtxtMemberBody { pos } => pos,
+        .CtxtModuleBody { pos, .. } => pos,
+        .CtxtNamespaceBody { pos } => pos,
+        .CtxtException { pos } => pos,
+        .CtxtParen { pos, .. } => pos,
+        .CtxtSeqBlock { pos, .. } => pos,
+        .CtxtMatchClauses { pos, .. } => pos,
+    }
+}
+
+/// Token-tuple state: token plus the reference `LexbufState` (unclamped
+/// lexer positions) and the previous token end position.
+priv struct Tup {
+    tok: Token,
+    start: SPos,
+    end: SPos,
+    last: SPos,
+    past: bool,
+    is_dummy: bool,
+    dummy_kind: TokenKind,
+    dummy_flag: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Token payload helpers
+// ---------------------------------------------------------------------------
+
+priv fn tok_bool(t: Token) -> bool {
+    match t.payload {
+        .Bool(b) => b,
+        _ => false,
+    }
+}
+
+priv fn tok_text(t: Token) -> str {
+    match t.payload {
+        .Text(s) => s.clone(),
+        _ => "",
+    }
+}
+
+priv fn with_kind(t: Token, kind: TokenKind) -> Token {
+    let n = t.clone()
+    n.kind = kind
+    n
+}
+
+priv fn with_kind_bool(t: Token, kind: TokenKind, b: bool) -> Token {
+    let n = t.clone()
+    n.kind = kind
+    n.payload = .Bool(b)
+    n
+}
+
+priv fn with_kind_text(t: Token, kind: TokenKind, s: str) -> Token {
+    let n = t.clone()
+    n.kind = kind
+    n.payload = .Text(s.clone())
+    n
+}
+
+/// True for the hidden marker tokens emitted for parser-only synthetic tokens
+/// absent from `TokenKind` (oracle kind `None`).
+priv fn kind_is_hidden_marker(kind: TokenKind) -> bool {
+    kind is .Unknown
+}
+
+/// Encode a payload range (used by OBLOCKEND/ORIGHT_BLOCK_END).
+priv fn encode_range_name(prefix: str, r: util.Range) -> str {
+    let out = prefix.clone()
+    out.push(":")
+    std.text.push_i64(mut out, r.file_index().to_i64())
+    out.push(":")
+    std.text.push_i64(mut out, r.start_line().to_i64())
+    out.push(":")
+    std.text.push_i64(mut out, r.start_column().to_i64())
+    out.push(":")
+    std.text.push_i64(mut out, r.end_line().to_i64())
+    out.push(":")
+    std.text.push_i64(mut out, r.end_column().to_i64())
+    out
+}
+
+priv fn range_keyword_payload(prefix: str, r: util.Range) -> TokenPayload {
+    .KeywordString { name: encode_range_name(prefix, r), value: "" }
+}
+
+priv fn last_token_end_range(file_index: u32, last: SPos) -> util.Range {
+    let r = range_of_spos(file_index, last, last)
+    r
+}
+
+// ---------------------------------------------------------------------------
+// Token classification
+// ---------------------------------------------------------------------------
+
+priv fn is_infix_kind(kind: TokenKind) -> bool {
+    match kind {
+        .Comma | .BarBar | .AmpAmp | .Amp | .Or
+        | .InfixBarOperator | .InfixAmpersandOperator | .InfixCompareOperator
+        | .Dollar
+        | .InfixAtHatOperator | .PlusMinusOperator | .ColonColon | .ColonGreater
+        | .ColonQMarkGreater | .ColonEquals | .Minus | .Star
+        | .InfixStarDivideModuloOperator | .InfixMod | .InfixStarStarOperator
+        | .QMarkQMark => true,
+        _ => false,
+    }
+}
+
+priv fn is_infix_token(t: Token) -> bool { is_infix_kind(t.kind) }
+
+priv fn infix_token_length(t: Token) -> i32 {
+    match t.kind {
+        .Comma | .Amp | .Or | .Dollar | .Minus | .Star | .Bar => 1,
+        .Less => 1,
+        .Greater => 1,
+        .Equals => 1,
+        .PercentOp => t.text.len().to_i32(),
+        .QMarkQMark | .ColonGreater | .ColonColon | .ColonEquals | .BarBar | .AmpAmp => 2,
+        .InfixBarOperator | .InfixAmpersandOperator | .InfixCompareOperator
+        | .InfixAtHatOperator | .PlusMinusOperator | .InfixStarDivideModuloOperator
+        | .InfixStarStarOperator | .InfixMod => {
+            let s = tok_text(t)
+            if s.len() > 0 { s.len().to_i32() } else { t.text.len().to_i32() }
+        },
+        .ColonQMarkGreater => 3,
+        _ => 1,
+    }
+}
+
+priv fn kind_token_l_expr_paren(kind: TokenKind, flag: bool) -> bool {
+    match kind {
+        .Begin | .LParen | .LBrace | .LBraceBar | .LBrack | .LBrackBar | .LQuote => true,
+        .Less => flag,
+        _ => false,
+    }
+}
+
+priv fn kind_token_r_expr_paren(kind: TokenKind, flag: bool) -> bool {
+    match kind {
+        .End | .RParen | .RBrace | .BarRBrace | .RBrack | .BarRBrack | .RQuote => true,
+        .Greater => flag,
+        _ => false,
+    }
+}
+
+// Continuator helpers operate on a Tup so an internal ODUMMY carries its inner token.
+priv fn kind_is_if_block_continuator(kind: TokenKind) -> bool {
+    match kind {
+        .Then | .Else | .Elif | .End | .RParen
+        | .OffsideRightBlockEnd | .OffsideBlockEnd | .OffsideDeclEnd => true,
+        _ => false,
+    }
+}
+
+priv fn kind_is_match_block_continuator(kind: TokenKind) -> bool {
+    match kind {
+        .With | .OffsideRightBlockEnd | .OffsideBlockEnd | .OffsideDeclEnd => true,
+        _ => false,
+    }
+}
+
+priv fn kind_is_try_block_continuator(kind: TokenKind) -> bool {
+    match kind {
+        .Finally | .With | .OffsideRightBlockEnd | .OffsideBlockEnd | .OffsideDeclEnd => true,
+        _ => false,
+    }
+}
+
+priv fn kind_is_then_block_continuator(kind: TokenKind) -> bool {
+    match kind {
+        .OffsideRightBlockEnd | .OffsideBlockEnd | .OffsideDeclEnd => true,
+        _ => false,
+    }
+}
+
+priv fn kind_is_do_continuator(kind: TokenKind) -> bool {
+    match kind {
+        .Done | .OffsideRightBlockEnd | .OffsideBlockEnd | .OffsideDeclEnd => true,
+        _ => false,
+    }
+}
+
+priv fn kind_is_interface_continuator(kind: TokenKind) -> bool {
+    match kind {
+        .End | .OffsideRightBlockEnd | .OffsideBlockEnd | .OffsideDeclEnd => true,
+        _ => false,
+    }
+}
+
+priv fn kind_is_namespace_continuator(kind: TokenKind) -> bool {
+    match kind {
+        .Eof | .Namespace => false,
+        _ => true,
+    }
+}
+
+priv fn kind_is_type_continuator(kind: TokenKind) -> bool {
+    match kind {
+        .RBrace | .With | .Bar | .And | .End
+        | .OffsideRightBlockEnd | .OffsideBlockEnd | .OffsideDeclEnd => true,
+        _ => false,
+    }
+}
+
+priv fn kind_is_for_loop_continuator(kind: TokenKind) -> bool {
+    match kind {
+        .Done | .OffsideRightBlockEnd | .OffsideBlockEnd | .OffsideDeclEnd => true,
+        _ => false,
+    }
+}
+
+priv fn kind_is_while_block_continuator(kind: TokenKind) -> bool {
+    match kind {
+        .Done | .OffsideRightBlockEnd | .OffsideBlockEnd | .OffsideDeclEnd => true,
+        _ => false,
+    }
+}
+
+priv fn kind_is_let_continuator(kind: TokenKind) -> bool {
+    match kind {
+        .And | .OffsideRightBlockEnd | .OffsideBlockEnd | .OffsideDeclEnd => true,
+        _ => false,
+    }
+}
+
+priv fn kind_is_type_seq_block_element_continuator(kind: TokenKind) -> bool {
+    match kind {
+        .Bar | .BarRBrace | .OffsideBlockBegin
+        | .OffsideRightBlockEnd | .OffsideBlockEnd | .OffsideDeclEnd => true,
+        _ => false,
+    }
+}
+
+priv fn kind_is_seq_block_element_continuator(kind: TokenKind) -> bool {
+    if is_infix_kind(kind) { return true }
+    match kind {
+        .End | .And | .With | .Then | .RParen | .RBrace | .BarRBrace | .RBrack
+        | .BarRBrack | .RQuote => true,
+        .Greater => true,
+        .OffsideRightBlockEnd | .OffsideBlockEnd | .OffsideDeclEnd => true,
+        _ => false,
+    }
+}
+
+priv fn kind_is_with_augment_block_continuator(kind: TokenKind) -> bool {
+    match kind {
+        .End => true,
+        _ => false,
+    }
+}
+
+priv fn is_atomic_expr_end_token(t: Token) -> bool {
+    match t.kind {
+        .Identifier | .Int8 | .Int16 | .Int32 | .Int64 | .NativeInt
+        | .UInt8 | .UInt16 | .UInt32 | .UInt64 | .UNativeInt
+        | .Decimal | .BigNumber | .String | .ByteArray | .Char
+        | .Ieee32 | .Ieee64 | .RParen | .RBrack | .RBrace | .BarRBrace
+        | .BarRBrack | .End | .Null | .False | .True | .Underscore => true,
+        _ => false,
+    }
+}
+
+priv fn paren_tokens_balance(t1_kind: TokenKind, t1_flag: bool, t2_kind: TokenKind, t2_flag: bool) -> bool {
+    match (t1_kind, t2_kind) {
+        (.LParen, .RParen)
+        | (.LBrace, .RBrace)
+        | (.LBraceBar, .BarRBrace)
+        | (.LBrack, .RBrack)
+        | (.Interface, .End)
+        | (.Class, .End)
+        | (.Sig, .End)
+        | (.Struct, .End)
+        | (.InterpStringBeginPart, .InterpStringEnd)
+        | (.InterpStringBeginPart, .InterpStringPart)
+        | (.InterpStringPart, .InterpStringPart)
+        | (.InterpStringPart, .InterpStringEnd)
+        | (.LBrackBar, .BarRBrack)
+        | (.Less, .Greater) => {
+            if t1_kind is .Less { t1_flag && t2_flag } else { true }
+        }
+        (.Begin, .End) => true,
+        (.LQuote, .RQuote) => {
+            if t1_flag == t2_flag { true } else { false }
+        }
+        _ => false,
+    }
+}
+
+/// Result of splitting leading '>' characters from an operator token.
+priv struct TyparsClose {
+    recognized: bool,
+    angles: i32,
+    has_after: bool,
+    after_kind: TokenKind,
+    after_flag: bool,
+    after_text: str,
+}
+
+priv fn typars_close_op(text: str) -> TyparsClose {
+    let res = TyparsClose {
+        recognized: false
+        angles: 0i32
+        has_after: false
+        after_kind: .Unknown
+        after_flag: false
+        after_text: ""
+    }
+    let n = text.len()
+    if n == 0u64 || text.byte(0) != '>' { return res }
+    let i = 0u64
+    while i < n && text.byte(i) == '>' { i += 1u64 }
+    res.angles = i.to_i32()
+    if i >= n {
+        res.recognized = true
+        return res
+    }
+    res.recognized = true
+    let after = text[i..n].clone()
+    res.has_after = true
+    res.after_text = after.clone()
+    if after == "." { res.after_kind = .Dot }
+    else if after == "]" { res.after_kind = .RBrack }
+    else if after == "-" { res.after_kind = .Minus }
+    else if after == ".." { res.after_kind = .DotDot }
+    else if after == "?" { res.after_kind = .QMark }
+    else if after == "??" { res.after_kind = .QMarkQMark }
+    else if after == ":=" { res.after_kind = .ColonEquals }
+    else if after == "::" { res.after_kind = .ColonColon }
+    else if after == "*" { res.after_kind = .Star }
+    else if after == "&" { res.after_kind = .Amp }
+    else if after == "->" { res.after_kind = .RArrow }
+    else if after == "<-" { res.after_kind = .LArrow }
+    else if after == "=" { res.after_kind = .Equals }
+    else if after == "<" { res.after_kind = .Less; res.after_flag = false }
+    else if after == "$" { res.after_kind = .Dollar }
+    else if after == "%" || after == "%%" { res.after_kind = .PercentOp }
+    else if after.starts_with("=") || after.starts_with("!=") || after.starts_with("<")
+        || after.starts_with(">") || after.starts_with("$")
+    {
+        res.after_kind = .InfixCompareOperator
+    } else if after.starts_with("&") {
+        res.after_kind = .InfixAmpersandOperator
+    } else if after.starts_with("|") {
+        res.after_kind = .InfixBarOperator
+    } else if after.starts_with("!") || after.starts_with("?") || after.starts_with("~") {
+        res.after_kind = .PrefixOperator
+    } else if after.starts_with("@") || after.starts_with("^") {
+        res.after_kind = .InfixAtHatOperator
+    } else if after.starts_with("+") || after.starts_with("-") {
+        res.after_kind = .PlusMinusOperator
+    } else if after.starts_with("**") {
+        res.after_kind = .InfixStarStarOperator
+    } else if after.starts_with("*") || after.starts_with("/") || after.starts_with("%") {
+        res.after_kind = .InfixStarDivideModuloOperator
+    } else {
+        res.has_after = false
+        res.after_text = ""
+        res.after_kind = .Unknown
+    }
+    res
+}
+
+// ---------------------------------------------------------------------------
+// Filter state
+// ---------------------------------------------------------------------------
+
+priv struct Filter {
+    source: SourceText,
+    has_source: bool,
+    file_index: u32,
+    lang_version: str,
+    compiling_fsharp_core: bool,
+    debug: bool,
+    raw: Vec<Token>,
+    raw_diags: Vec<Vec<LexDiagnostic>>,
+    raw_idx: u64,
+    last_raw_end: SPos,
+    delayed: Vec<Tup>,
+    outer_delayed: Vec<Token>,
+    no_processing: i32,
+    initialized: bool,
+    offside_stack: Vec<Context>,
+    prev_was_atomic_end: bool,
+    diagnostics: Vec<LexDiagnostic>,
+}
+
+priv fn Filter.new(tokens: Vec<Token>, opts: FilterOptions) -> Filter {
+    let has_source = opts.source.len() > 0u64
+    Filter {
+        source: SourceText.new(opts.source)
+        has_source
+        file_index: opts.file_index
+        lang_version: opts.lang_version.clone()
+        compiling_fsharp_core: opts.compiling_fsharp_core
+        debug: opts.debug
+        raw: tokens.clone()
+        raw_diags: Vec.new<Vec<LexDiagnostic>>()
+        raw_idx: 0u64
+        last_raw_end: sp(1, 0)
+        delayed: Vec.new<Tup>()
+        outer_delayed: Vec.new<Token>()
+        no_processing: 0i32
+        initialized: false
+        offside_stack: Vec.new<Context>()
+        prev_was_atomic_end: false
+        diagnostics: Vec.new<LexDiagnostic>()
+    }
+}
+
+priv fn Filter.new_with_raw_diags(tokens: Vec<Token>, move raw_diags: Vec<Vec<LexDiagnostic>>, opts: FilterOptions) -> Filter {
+    let f = Filter.new(tokens, opts)
+    f.raw_diags = raw_diags
+    f
+}
+
+priv fn Filter.supports_nullness(s: Filter) -> bool {
+    let v = s.lang_version
+    if v == "preview" || v == "latest" || v == "latestmajor" || v == "default" { return true }
+    // v len >= 1; parse leading major.
+    let n = v.len()
+    let i = 0u64
+    let major = 0u32
+    while i < n && i < 4u64 {
+        let b = v.byte(i)
+        if b >= '0' && b <= '9' {
+            major = major * 10u32 + (b - '0').to_u32()
+            i += 1u64
+        } else { break }
+    }
+    major >= 9u32
+}
+
+priv fn Filter.supports_invalid_decls_error(s: Filter) -> bool {
+    let v = s.lang_version
+    if v == "preview" || v == "latest" || v == "latestmajor" || v == "default" { return true }
+    let n = v.len()
+    let i = 0u64
+    let major = 0u32
+    while i < n && i < 4u64 {
+        let b = v.byte(i)
+        if b >= '0' && b <= '9' {
+            major = major * 10u32 + (b - '0').to_u32()
+            i += 1u64
+        } else { break }
+    }
+    major >= 10u32
+}
+
+priv fn line_utf16_len_u32(line: str) -> u32 {
+    util.utf16_len_of_utf8(line).to_u32()
+}
+
+priv fn line_sub_utf16(line: str, from_col: i32, to_col_inclusive_exclusive: i32) -> Option<str> {
+    let units = line_utf16_len_u32(line)
+    if from_col < 0i32 || to_col_inclusive_exclusive < 0i32 { return .None }
+    let a = from_col.to_u32()
+    let b = to_col_inclusive_exclusive.to_u32()
+    if b < a || a > units || b > units { return .None }
+    let ba = util.byte_offset_of_utf16_col(line, a.to_u64())
+    let bb = util.byte_offset_of_utf16_col(line, b.to_u64())
+    if ba > bb || bb > line.len() || !line.is_char_boundary(ba) || !line.is_char_boundary(bb) {
+        return .None
+    }
+    if ba == bb { return .Some("") }
+    .Some(line[ba..bb].clone())
+}
+
+/// Port of `StringText.GetSubTextFromRange`: line-by-line extraction, normalized
+/// line endings (`\n`), and an empty fallback on any out-of-bounds range
+/// (the reference oracle catches the exception and prints `""`).
+priv fn Filter.slice_range(s: Filter, start: SPos, end: SPos) -> str {
+    if !s.has_source { return "" }
+    let r = range_of_spos(s.file_index, start, end)
+    let sl = r.start_line()
+    let sc = r.start_column()
+    let el = r.end_line()
+    let ec = r.end_column()
+    if sl == 0 && sc == 0 && el == 0 && ec == 0 { return "" }
+    let line_count = s.source.line_count().to_i32()
+    if sl < 1 || (sl - 1) > line_count || el < 1 || (el - 1) > line_count { return "" }
+    if sl == el {
+        let line = s.source.get_line_string((sl - 1).to_u64()) ?? return ""
+        return line_sub_utf16(line, sc, ec) ?? ""
+    }
+    let first_line = s.source.get_line_string((sl - 1).to_u64()) ?? return ""
+    let first_units = line_utf16_len_u32(first_line)
+    if sc < 0i32 || sc.to_u32() > first_units { return "" }
+    let first_byte = util.byte_offset_of_utf16_col(first_line, sc.to_u64())
+    let out = first_line[first_byte..].clone()
+    // Intermediate lines: zero-based indices sl .. el-2 (inclusive).
+    let mid = sl
+    while mid <= el - 2 {
+        let line = s.source.get_line_string(mid.to_u64()) ?? return ""
+        out.push("\n")
+        out.push(line)
+        mid += 1
+    }
+    let last_idx = el - 1
+    let last_line = s.source.get_line_string(last_idx.to_u64()) ?? return ""
+    let last_units = line_utf16_len_u32(last_line)
+    if ec < 0i32 || ec.to_u32() > last_units { return "" }
+    let last_byte = util.byte_offset_of_utf16_col(last_line, ec.to_u64())
+    out.push("\n")
+    out.push(last_line[0u64..last_byte].clone())
+    out
+}
+
+priv fn Filter.raw_token_text(s: Filter, t: Token) -> str {
+    if s.has_source { return s.slice_range(spos_of_util(t.range.start()), spos_of_util(t.range.end())) }
+    t.text.clone()
+}
+
+/// Build a Token with range/text derived from the lexer state.
+priv fn Filter.make_token(s: Filter, kind: TokenKind, payload: TokenPayload, start: SPos, end: SPos) -> Token {
+    let r = range_of_spos(s.file_index, start, end)
+    let text = s.slice_range(start, end)
+    Token {
+        range: r
+        kind
+        text
+        payload: payload.clone()
+        cont: .None
+    }
+}
+
+priv fn Filter.make_token_like(s: Filter, base: Token, kind: TokenKind, payload: TokenPayload, start: SPos, end: SPos) -> Token {
+    let n = s.make_token(kind, payload, start, end)
+    n.cont = base.cont.clone()
+    n
+}
+
+/// Create a synthetic token at the location state of `base`.
+priv fn Filter.use_location_token(s: Filter, base: Tup, kind: TokenKind, payload: TokenPayload) -> Token {
+    s.make_token(kind, payload, base.start, base.end)
+}
+
+priv fn Filter.tup_use_location(s: Filter, base: Tup, kind: TokenKind, payload: TokenPayload) -> Tup {
+    let tok = s.use_location_token(base, kind, payload)
+    Tup {
+        tok
+        start: base.start
+        end: base.end
+        last: base.last
+        past: false
+        is_dummy: false
+        dummy_kind: .Unknown
+        dummy_flag: false
+    }
+}
+
+priv fn Filter.tup_use_shifted(s: Filter, base: Tup, kind: TokenKind, payload: TokenPayload, shift_left: i32, shift_right: i32) -> Tup {
+    let start = spos_shift_col(base.start, shift_left)
+    let end = spos_shift_col(base.end, shift_right)
+    let tok = s.make_token(kind, payload, start, end)
+    Tup {
+        tok
+        start
+        end
+        last: base.last
+        past: false
+        is_dummy: false
+        dummy_kind: .Unknown
+        dummy_flag: false
+    }
+}
+
+priv fn Filter.tup_new_at(s: Filter, kind: TokenKind, payload: TokenPayload, start: SPos, end: SPos, last: SPos, past: bool) -> Tup {
+    let tok = s.make_token(kind, payload, start, end)
+    Tup {
+        tok
+        start
+        end
+        last
+        past
+        is_dummy: false
+        dummy_kind: .Unknown
+        dummy_flag: false
+    }
+}
+
+priv fn Filter.tup_from_token(s: Filter, tok: Token, start: SPos, end: SPos, last: SPos, past: bool) -> Tup {
+    let mut_tok = tok.clone()
+    let r = range_of_spos(s.file_index, start, end)
+    mut_tok.range = r
+    if s.has_source {
+        mut_tok.text = s.slice_range(start, end)
+    }
+    Tup {
+        tok: mut_tok
+        start
+        end
+        last
+        past
+        is_dummy: false
+        dummy_kind: .Unknown
+        dummy_flag: false
+    }
+}
+
+priv fn Filter.tup_dummy(s: Filter, base: Tup, inner_kind: TokenKind, inner_flag: bool) -> Tup {
+    let tok = s.make_token(.Unknown, .None, base.start, base.end)
+    Tup {
+        tok
+        start: base.start
+        end: base.end
+        last: base.last
+        past: false
+        is_dummy: true
+        dummy_kind: inner_kind
+        dummy_flag: inner_flag
+    }
+}
+
+priv fn Filter.delay(mut s: Filter, t: Tup) {
+    s.delayed.push(t.clone())
+}
+
+priv fn Filter.delay_no_processing(mut s: Filter, t: Tup) {
+    s.delayed.push(t.clone())
+    s.no_processing += 1
+}
+
+priv fn Filter.pop_delayed(mut s: Filter) -> Tup {
+    let n = s.delayed.len()
+    let t = s.delayed[n - 1u64].clone()
+    s.delayed.truncate(n - 1u64)
+    t
+}
+
+priv fn Filter.pop_next_token_tup(mut s: Filter) -> Tup {
+    if s.delayed.len() > 0u64 {
+        return s.pop_delayed()
+    }
+    let idx = s.raw_idx
+    if idx < s.raw.len() {
+        if idx < s.raw_diags.len() {
+            let ds = s.raw_diags[idx].clone()
+            for d in move ds { s.diagnostics.push(d) }
+        }
+        let tok = s.raw[idx].clone()
+        let start = spos_of_util(tok.range.start())
+        let end = spos_of_util(tok.range.end())
+        let last = s.last_raw_end
+        s.raw_idx = idx + 1u64
+        s.last_raw_end = end
+        let t = Tup {
+            tok
+            start
+            end
+            last
+            past: false
+            is_dummy: false
+            dummy_kind: .Unknown
+            dummy_flag: false
+        }
+        return t
+    }
+    // Should not happen for streams ending in EOF; keep a safe synthesized EOF.
+    let p = s.last_raw_end
+    let tok = s.make_token(.Eof, .None, p, p)
+    Tup {
+        tok
+        start: p
+        end: p
+        last: p
+        past: true
+        is_dummy: false
+        dummy_kind: .Unknown
+        dummy_flag: false
+    }
+}
+
+priv fn Filter.peek_next_token_tup(mut s: Filter) -> Tup {
+    let t = s.pop_next_token_tup()
+    s.delay(t)
+    t
+}
+
+/// Returned token positions: EOF is processed at column -1 (unclamped).
+priv fn tup_start_pos(t: Tup) -> SPos {
+    if t.tok.kind is .Eof && !t.is_dummy {
+        // Reference `Position.ColumnMinusOne`: column is -1 (clamped to 0 by mkPos).
+        SPos { line: t.start.line, col: -1i32 }
+    } else {
+        t.start
+    }
+}
+
+priv fn tup_pos_of(t: Tup) -> (SPos, SPos) {
+    if t.tok.kind is .Eof && !t.is_dummy {
+        (SPos { line: t.start.line, col: -1i32 },
+         SPos { line: t.end.line, col: -1i32 })
+    } else {
+        (t.start, t.end)
+    }
+}
+
+// Continuator wrappers honoring ODUMMY inner tokens.
+priv fn tup_is_if_cont(t: Tup) -> bool {
+    if t.is_dummy { kind_is_if_block_continuator(t.dummy_kind) }
+    else { kind_is_if_block_continuator(t.tok.kind) }
+}
+priv fn tup_is_match_cont(t: Tup) -> bool {
+    if t.is_dummy { kind_is_match_block_continuator(t.dummy_kind) }
+    else { kind_is_match_block_continuator(t.tok.kind) }
+}
+priv fn tup_is_try_cont(t: Tup) -> bool {
+    if t.is_dummy { kind_is_try_block_continuator(t.dummy_kind) }
+    else { kind_is_try_block_continuator(t.tok.kind) }
+}
+priv fn tup_is_then_cont(t: Tup) -> bool {
+    if t.is_dummy { kind_is_then_block_continuator(t.dummy_kind) }
+    else { kind_is_then_block_continuator(t.tok.kind) }
+}
+priv fn tup_is_do_cont(t: Tup) -> bool {
+    if t.is_dummy { kind_is_do_continuator(t.dummy_kind) }
+    else { kind_is_do_continuator(t.tok.kind) }
+}
+priv fn tup_is_interface_cont(t: Tup) -> bool {
+    if t.is_dummy { kind_is_interface_continuator(t.dummy_kind) }
+    else { kind_is_interface_continuator(t.tok.kind) }
+}
+priv fn tup_is_namespace_cont(t: Tup) -> bool {
+    if t.is_dummy { kind_is_namespace_continuator(t.dummy_kind) }
+    else { kind_is_namespace_continuator(t.tok.kind) }
+}
+priv fn tup_is_type_cont(t: Tup) -> bool {
+    if t.is_dummy { kind_is_type_continuator(t.dummy_kind) }
+    else { kind_is_type_continuator(t.tok.kind) }
+}
+priv fn tup_is_for_cont(t: Tup) -> bool {
+    if t.is_dummy { kind_is_for_loop_continuator(t.dummy_kind) }
+    else { kind_is_for_loop_continuator(t.tok.kind) }
+}
+priv fn tup_is_while_cont(t: Tup) -> bool {
+    if t.is_dummy { kind_is_while_block_continuator(t.dummy_kind) }
+    else { kind_is_while_block_continuator(t.tok.kind) }
+}
+priv fn tup_is_let_cont(t: Tup) -> bool {
+    if t.is_dummy { kind_is_let_continuator(t.dummy_kind) }
+    else { kind_is_let_continuator(t.tok.kind) }
+}
+priv fn tup_is_type_seq_elem_cont(t: Tup) -> bool {
+    if t.is_dummy { kind_is_type_seq_block_element_continuator(t.dummy_kind) }
+    else { kind_is_type_seq_block_element_continuator(t.tok.kind) }
+}
+priv fn tup_is_seq_elem_cont(t: Tup) -> bool {
+    if t.is_dummy { kind_is_seq_block_element_continuator(t.dummy_kind) }
+    else { kind_is_seq_block_element_continuator(t.tok.kind) }
+}
+priv fn tup_is_with_augment_cont(t: Tup) -> bool {
+    if t.is_dummy { kind_is_with_augment_block_continuator(t.dummy_kind) }
+    else { kind_is_with_augment_block_continuator(t.tok.kind) }
+}
+priv fn tup_is_infix(t: Tup) -> bool {
+    if t.is_dummy { is_infix_kind(t.dummy_kind) } else { is_infix_kind(t.tok.kind) }
+}
+priv fn tup_is_bar_or_just_before_null(t: Tup) -> bool {
+    if t.is_dummy { t.dummy_kind is .Bar }
+    else { t.tok.kind is .Bar || (t.tok.kind is .Unknown && t.tok.text == "__token_BAR_JUST_BEFORE_NULL") }
+}
+priv fn tup_is_r_expr_paren(t: Tup) -> bool {
+    if t.is_dummy {
+        kind_token_r_expr_paren(t.dummy_kind, t.dummy_flag)
+    } else {
+        kind_token_r_expr_paren(t.tok.kind, tok_bool(t.tok))
+    }
+}
+
+priv fn tup_r_expr_paren_dummy(t: Tup) -> bool {
+    t.is_dummy && kind_token_r_expr_paren(t.dummy_kind, t.dummy_flag)
+}
+
+// ---------------------------------------------------------------------------
+// Context stack helpers
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct PosCol {
+    pos: SPos,
+    col: i32,
+}
+
+priv fn pc(p: SPos, col: i32) -> PosCol { PosCol { pos: p, col } }
+
+priv fn Filter.detect_join_at_len(s: Filter, active_len: u64) -> bool {
+    if active_len == 0u64 { return false }
+    let top = s.offside_stack[active_len - 1u64]
+    if !(top is .CtxtVanilla { .. }) { return false }
+    let i = active_len - 1u64
+    while i > 0u64 {
+        let c = s.offside_stack[i - 1u64]
+        match c {
+            .CtxtParen { kind, .. } => {
+                if kind is .LBrace { return true }
+                return false
+            }
+            .CtxtSeqBlock { .. } | .CtxtDo { .. } | .CtxtFor { .. } => {
+                i -= 1u64
+                continue
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+priv fn Filter.detect_join_in_ctxt(s: Filter) -> bool {
+    s.detect_join_at_len(s.offside_stack.len())
+}
+
+priv fn Filter.undentation_limit(s: Filter, strict_in: bool, new_ctxt: Context) -> PosCol {
+    let strict = strict_in
+    let i = s.offside_stack.len()
+    while true {
+        if i == 0u64 {
+            return pc(ctxt_start_pos(new_ctxt), -1i32)
+        }
+        let top = s.offside_stack[i - 1u64]
+        // ignore Vanilla because a SeqBlock is always coming
+        if top is .CtxtVanilla { .. } {
+            i -= 1u64
+            continue
+        }
+        // CtxtSeqBlock(First...) limited by do/type/module and with-augment/type
+        if match new_ctxt { .CtxtSeqBlock { first, .. } => first is .FirstInSeqBlock, _ => false } {
+            if top is .CtxtDo { .. } && i >= 3u64 {
+                let b1 = s.offside_stack[i - 2u64]
+                let b2 = s.offside_stack[i - 3u64]
+                if b1 is .CtxtSeqBlock { .. } &&
+                    (b2 is .CtxtTypeDefns { .. } || b2 is .CtxtModuleBody { .. })
+                {
+                    let p = ctxt_start_pos(top)
+                    return pc(p, p.col + 1i32)
+                }
+            }
+            if top is .CtxtWithAsAugment { .. } && i >= 2u64 {
+                let b1 = s.offside_stack[i - 2u64]
+                if b1 is .CtxtTypeDefns { .. } {
+                    let p = ctxt_start_pos(b1)
+                    return pc(p, p.col + 1i32)
+                }
+            }
+        }
+        if !strict && top is .CtxtSeqBlock { .. } {
+            i -= 1u64
+            continue
+        }
+        if !strict && top is .CtxtParen { .. } {
+            i -= 1u64
+            continue
+        }
+        // begin match / (match limited by minimum of two
+        if top is .CtxtMatch { .. } && i >= 3u64 {
+            let b1 = s.offside_stack[i - 2u64]
+            let b2 = s.offside_stack[i - 3u64]
+            if b1 is .CtxtSeqBlock { .. } && b2 is .CtxtParen { .. } {
+                let c1 = ctxt_start_pos(top)
+                let c2 = ctxt_start_pos(b2)
+                let ok = match b2 {
+                    .CtxtParen { kind, .. } => kind is .Begin || kind is .LParen,
+                    _ => false,
+                }
+                if ok {
+                    if c1.col <= c2.col { return pc(c1, c1.col) }
+                    return pc(c2, c2.col)
+                }
+            }
+        }
+        if top is .CtxtMatchClauses { .. } && i >= 4u64 {
+            let b1 = s.offside_stack[i - 2u64]
+            let b2 = s.offside_stack[i - 3u64]
+            let b3 = s.offside_stack[i - 4u64]
+            if b1 is .CtxtMatch { .. } && b2 is .CtxtSeqBlock { .. } && b3 is .CtxtParen { .. } {
+                let c1 = ctxt_start_pos(top)
+                let c2 = ctxt_start_pos(b3)
+                let ok = match b3 {
+                    .CtxtParen { kind, .. } => kind is .Begin || kind is .LParen,
+                    _ => false,
+                }
+                if ok {
+                    if c1.col <= c2.col { return pc(c1, c1.col) }
+                    return pc(c2, c2.col)
+                }
+            }
+        }
+        // function clauses limited by let
+        if new_ctxt is .CtxtMatchClauses { .. } && top is .CtxtFunction { .. } {
+            if i >= 3u64 {
+                let b1 = s.offside_stack[i - 2u64]
+                let b2 = s.offside_stack[i - 3u64]
+                if b1 is .CtxtSeqBlock { .. } && b2 is .CtxtLetDecl { .. } {
+                    let p = ctxt_start_pos(b2)
+                    return pc(p, p.col)
+                }
+            }
+            strict = false
+            i -= 1u64
+            continue
+        }
+        // try with / match with limited by try/match
+        if top is .CtxtMatchClauses { .. } && i >= 2u64 {
+            let b1 = s.offside_stack[i - 2u64]
+            if b1 is .CtxtTry { .. } || b1 is .CtxtMatch { .. } {
+                let p = ctxt_start_pos(b1)
+                return pc(p, p.col)
+            }
+        }
+        if top is .CtxtFun { .. } {
+            strict = false
+            i -= 1u64
+            continue
+        }
+        // Expr paren / seqblock expr paren places no limit (RelaxWhitespace2)
+        if top is .CtxtParen { .. } {
+            let is_l = match top {
+                .CtxtParen { kind, flag, .. } => kind_token_l_expr_paren(kind, flag),
+                _ => false,
+            }
+            if is_l {
+                strict = false
+                i -= 1u64
+                continue
+            }
+        }
+        if top is .CtxtSeqBlock { .. } && i >= 2u64 {
+            let b1 = s.offside_stack[i - 2u64]
+            if b1 is .CtxtParen { .. } {
+                let is_l = match b1 {
+                    .CtxtParen { kind, flag, .. } => kind_token_l_expr_paren(kind, flag),
+                    _ => false,
+                }
+                if is_l {
+                    strict = false
+                    i -= 2u64
+                    continue
+                }
+            }
+        }
+        // f ... { / [ / [| / record braces
+        if top is .CtxtParen { .. } {
+            let pk = match top { .CtxtParen { kind, .. } => kind, _ => TokenKind.Unknown }
+            let is_brace_like = pk is .LBrace || pk is .LBrack || pk is .LBrackBar
+            if is_brace_like {
+                if i >= 2u64 {
+                    let b1 = s.offside_stack[i - 2u64]
+                    if b1 is .CtxtSeqBlock { .. } {
+                        strict = false
+                        i -= 2u64
+                        continue
+                    }
+                    if b1 is .CtxtVanilla { .. } && i >= 3u64 {
+                        let b2 = s.offside_stack[i - 3u64]
+                        if b2 is .CtxtSeqBlock { .. } {
+                            strict = false
+                            i -= 3u64
+                            continue
+                        }
+                    }
+                }
+            }
+        }
+        if top is .CtxtSeqBlock { .. } && i >= 3u64 {
+            let b1 = s.offside_stack[i - 2u64]
+            let b2 = s.offside_stack[i - 3u64]
+            if b1 is .CtxtParen { .. } && b2 is .CtxtVanilla { .. } {
+                let is_brace_like = match b1 {
+                    .CtxtParen { kind, .. } => kind is .LBrace || kind is .LBrack || kind is .LBrackBar,
+                    _ => false,
+                }
+                if is_brace_like && i >= 4u64 {
+                    let b3 = s.offside_stack[i - 4u64]
+                    if b3 is .CtxtSeqBlock { .. } {
+                        strict = false
+                        i -= 4u64
+                        continue
+                    }
+                }
+            }
+        }
+        // if ... then y else let ...
+        if new_ctxt is .CtxtSeqBlock { .. } && top is .CtxtElse { .. } && i >= 2u64 {
+            let b1 = s.offside_stack[i - 2u64]
+            if b1 is .CtxtIf { .. } {
+                let p = ctxt_start_pos(b1)
+                return pc(p, p.col)
+            }
+        }
+        // with-as-augment precise alignment
+        if new_ctxt is .CtxtWithAsAugment { .. } {
+            if top is .CtxtInterfaceHead { .. } || top is .CtxtMemberHead { .. }
+                || top is .CtxtException { .. } || top is .CtxtTypeDefns { .. }
+            {
+                let p = ctxt_start_pos(top)
+                return pc(p, p.col)
+            }
+        }
+        // dangling inner constructs
+        if top is .CtxtWithAsAugment { .. } || top is .CtxtThen { .. }
+            || top is .CtxtElse { .. } || top is .CtxtDo { .. }
+        {
+            strict = false
+            i -= 1u64
+            continue
+        }
+        if top is .CtxtFunction { .. } {
+            strict = false
+            i -= 1u64
+            continue
+        }
+        // module ... : sig / struct / begin; if ... then/else (...)
+        if top is .CtxtParen { .. } {
+            let pk = match top { .CtxtParen { kind, .. } => kind, _ => TokenKind.Unknown }
+            if i >= 3u64 {
+                let b1 = s.offside_stack[i - 2u64]
+                let b2 = s.offside_stack[i - 3u64]
+                if b1 is .CtxtSeqBlock { .. } {
+                    let mod_case = (pk is .Sig || pk is .Struct || pk is .Begin)
+                        && b2 is .CtxtModuleBody { .. }
+                        && match b2 { .CtxtModuleBody { whole_file, .. } => !whole_file, _ => false }
+                    let then_case = (pk is .Begin || pk is .LParen || pk is .LBrack
+                            || pk is .LBrace || pk is .LBraceBar || pk is .LBrackBar)
+                        && b2 is .CtxtThen { .. } && i >= 4u64
+                        && s.offside_stack[i - 4u64] is .CtxtIf { .. }
+                    let else_case = (pk is .Begin || pk is .LParen || pk is .LBrack
+                            || pk is .LBrace || pk is .LBraceBar || pk is .LBrackBar
+                            || pk is .LBrackLess)
+                        && b2 is .CtxtElse { .. } && i >= 4u64
+                        && s.offside_stack[i - 4u64] is .CtxtIf { .. }
+                    if mod_case {
+                        let p = ctxt_start_pos(b2)
+                        return pc(p, p.col + 1i32)
+                    }
+                    if then_case || else_case {
+                        let p = ctxt_start_pos(s.offside_stack[i - 4u64])
+                        return pc(p, p.col + 1i32)
+                    }
+                }
+            }
+            // paren :: vanilla :: seqblock
+            if i >= 3u64 {
+                let b1 = s.offside_stack[i - 2u64]
+                let b2 = s.offside_stack[i - 3u64]
+                let ok = (pk is .Begin || pk is .LParen || pk is .LBrack || pk is .LBrackBar
+                        || (pk is .Less && match top { .CtxtParen { flag, .. } => flag, _ => false }))
+                    && b1 is .CtxtVanilla { .. } && b2 is .CtxtSeqBlock { .. }
+                if ok {
+                    let p = ctxt_start_pos(b2)
+                    return pc(p, p.col + 1i32)
+                }
+            }
+            // class/interface/struct limited by type
+            if (pk is .Class || pk is .Struct || pk is .Interface) && i >= 3u64 {
+                let b1 = s.offside_stack[i - 2u64]
+                let b2 = s.offside_stack[i - 3u64]
+                if b1 is .CtxtSeqBlock { .. } && b2 is .CtxtTypeDefns { .. } {
+                    let p = ctxt_start_pos(b2)
+                    return pc(p, p.col + 1i32)
+                }
+            }
+        }
+        // type C( / static member C( / static member P with get() =
+        if top is .CtxtSeqBlock { .. } && i >= 3u64 {
+            let b1 = s.offside_stack[i - 2u64]
+            let b2 = s.offside_stack[i - 3u64]
+            if b1 is .CtxtParen { .. } && match b1 {
+                .CtxtParen { kind, .. } => kind is .LParen, _ => false
+            } {
+                if b2 is .CtxtTypeDefns { .. } || b2 is .CtxtMemberHead { .. } {
+                    let p = ctxt_start_pos(b2)
+                    return pc(p, p.col + 1i32)
+                }
+            }
+        }
+        if top is .CtxtWithAsLet { .. } && i >= 2u64 {
+            let b1 = s.offside_stack[i - 2u64]
+            if b1 is .CtxtMemberHead { .. } {
+                let p = ctxt_start_pos(b1)
+                return pc(p, p.col + 1i32)
+            }
+        }
+        if top is .CtxtSeqBlock { .. } && i >= 4u64 {
+            let b1 = s.offside_stack[i - 2u64]
+            let b2 = s.offside_stack[i - 3u64]
+            let b3 = s.offside_stack[i - 4u64]
+            if b1 is .CtxtParen { .. } && b2 is .CtxtVanilla { .. } && b3 is .CtxtSeqBlock { .. } {
+                let ok = match b1 {
+                    .CtxtParen { kind, .. } => kind is .Begin || kind is .LParen
+                        || kind is .LBrack || kind is .LBrackBar,
+                    _ => false,
+                }
+                if ok {
+                    let p = ctxt_start_pos(b3)
+                    return pc(p, p.col + 1i32)
+                }
+            }
+        }
+        // CtxtSeqBlock newCtxt with paren+seqblock limited by type/let/member/withlet
+        if new_ctxt is .CtxtSeqBlock { .. } && i >= 3u64 {
+            let b1 = s.offside_stack[i - 2u64]
+            let b2 = s.offside_stack[i - 3u64]
+            if b1 is .CtxtSeqBlock { .. } {
+                let ok = match top {
+                    .CtxtParen { kind, .. } => kind is .Begin || kind is .LParen
+                        || kind is .LBrace || kind is .LBraceBar
+                        || kind is .LBrack || kind is .LBrackBar,
+                    _ => false,
+                }
+                let lim_ok = b2 is .CtxtTypeDefns { .. } || b2 is .CtxtLetDecl { .. }
+                    || b2 is .CtxtMemberBody { .. } || b2 is .CtxtWithAsLet { .. }
+                if ok && lim_ok {
+                    let p = ctxt_start_pos(b2)
+                    return pc(p, p.col + 1i32)
+                }
+            }
+        }
+        // if/else/then blocks align with if
+        if (new_ctxt is .CtxtIf { .. } || new_ctxt is .CtxtElse { .. } || new_ctxt is .CtxtThen { .. })
+            && top is .CtxtIf { .. }
+        {
+            let p = ctxt_start_pos(top)
+            return pc(p, p.col)
+        }
+        // do aligns with for/while
+        if new_ctxt is .CtxtDo { .. } && (top is .CtxtFor { .. } || top is .CtxtWhile { .. }) {
+            let p = ctxt_start_pos(top)
+            return pc(p, p.col)
+        }
+        // contexts requiring at least one space
+        if top is .CtxtInterfaceHead { .. } || top is .CtxtNamespaceHead { .. }
+            || top is .CtxtModuleHead { .. } || top is .CtxtException { .. }
+            || (top is .CtxtModuleBody { .. } && match top { .CtxtModuleBody { whole_file, .. } => !whole_file, _ => false })
+            || top is .CtxtIf { .. } || top is .CtxtWithAsLet { .. } || top is .CtxtLetDecl { .. }
+            || top is .CtxtMemberHead { .. } || top is .CtxtMemberBody { .. }
+        {
+            let p = ctxt_start_pos(top)
+            return pc(p, p.col + 1i32)
+        }
+        // contexts allowing exact alignment
+        if top is .CtxtParen { .. } || top is .CtxtFor { .. } || top is .CtxtWhen { .. }
+            || top is .CtxtWhile { .. } || top is .CtxtTypeDefns { .. } || top is .CtxtMatch { .. }
+            || top is .CtxtModuleBody { .. } || top is .CtxtNamespaceBody { .. }
+            || top is .CtxtTry { .. } || top is .CtxtMatchClauses { .. } || top is .CtxtSeqBlock { .. }
+        {
+            let p = ctxt_start_pos(top)
+            return pc(p, p.col)
+        }
+        return pc(ctxt_start_pos(new_ctxt), -1i32)
+    }
+    pc(ctxt_start_pos(new_ctxt), -1i32)
+}
+
+priv fn Filter.report_error_at(mut s: Filter, start: SPos, end: SPos, msg: str, number: u32, severity: LexSeverity) {
+    let r = range_of_spos(s.file_index, start, end)
+    s.diagnostics.push(LexDiagnostic {
+        number
+        severity
+        message: msg.clone()
+        range: r
+    })
+}
+
+priv fn Filter.try_push_ctxt(mut s: Filter, strict: bool, ignore_indent: bool, token_tup: Tup, new_ctxt: Context) -> bool {
+    let is_correct_indent = if ignore_indent {
+        true
+    } else {
+        let skip_check = new_ctxt is .CtxtVanilla { .. }
+            || match new_ctxt {
+                .CtxtParen { kind, .. } => kind is .InterpStringBeginPart || kind is .InterpStringPart,
+                _ => false,
+            }
+        if skip_check {
+            true
+        } else {
+            let p1 = s.undentation_limit(true, new_ctxt)
+            let c2 = ctxt_start_pos(new_ctxt).col
+            let ok = c2 >= p1.col
+            if !ok {
+                let msg = util.fscomp.lexflt_token_is_offside_of_context_started_earlier(
+                    warning_string_of_coords(p1.pos.line, p1.pos.col),
+                )
+                let (start, end) = tup_pos_of(token_tup)
+                s.report_error_at(start, end, msg, 58u32, .Error)
+            }
+            ok
+        }
+    }
+    if strict && !is_correct_indent { return false }
+    s.offside_stack.push(new_ctxt)
+    true
+}
+
+priv fn Filter.push_ctxt(mut s: Filter, token_tup: Tup, new_ctxt: Context) {
+    let _ = s.try_push_ctxt(false, false, token_tup, new_ctxt)
+}
+
+priv fn Filter.pop_ctxt(mut s: Filter) {
+    let n = s.offside_stack.len()
+    if n == 0u64 { return }
+    let top = s.offside_stack[n - 1u64]
+    s.offside_stack.truncate(n - 1u64)
+    if top is .CtxtMatchClauses { .. } {
+        let m = s.offside_stack.len()
+        if m > 0u64 && s.offside_stack[m - 1u64] is .CtxtMatch { .. } {
+            s.offside_stack.truncate(m - 1u64)
+        }
+    }
+}
+
+priv fn Filter.replace_ctxt(mut s: Filter, p: Tup, ctxt: Context) {
+    s.pop_ctxt()
+    let _ = s.try_push_ctxt(false, false, p, ctxt)
+}
+
+priv fn Filter.replace_ctxt_ignore_indent(mut s: Filter, p: Tup, ctxt: Context) {
+    s.pop_ctxt()
+    let _ = s.try_push_ctxt(false, true, p, ctxt)
+}
+
+priv fn Filter.push_ctxt_seq_block(mut s: Filter, fallback_token: Tup, add_block_end: AddBlockEnd) {
+    let peeked = s.peek_next_token_tup()
+    s.push_ctxt_seq_block_at(true, true, fallback_token, peeked, add_block_end)
+}
+
+priv fn Filter.try_push_ctxt_seq_block(mut s: Filter, fallback_token: Tup, add_block_end: AddBlockEnd) {
+    let peeked = s.peek_next_token_tup()
+    s.push_ctxt_seq_block_at(true, false, fallback_token, peeked, add_block_end)
+}
+
+priv fn Filter.push_ctxt_seq_block_at(
+    mut s: Filter,
+    strict: bool,
+    use_fallback: bool,
+    fallback_token: Tup,
+    token_tup: Tup,
+    add_block_end: AddBlockEnd,
+) {
+    let pushed = s.try_push_ctxt(
+        strict,
+        false,
+        token_tup,
+        .CtxtSeqBlock { first: .FirstInSeqBlock, pos: tup_start_pos(token_tup), add_block_end },
+    )
+    let pushed2 = pushed
+    if !pushed && use_fallback {
+        let _ = s.try_push_ctxt(
+            false,
+            false,
+            fallback_token,
+            .CtxtSeqBlock { first: .NotFirstInSeqBlock, pos: tup_start_pos(fallback_token), add_block_end },
+        )
+    }
+    if pushed2 || use_fallback {
+        let add_begin = add_block_end is .AddBlockEnd
+        if add_begin {
+            let ctxt_token = if pushed2 { token_tup } else { fallback_token }
+            let o = s.tup_use_location(ctxt_token, .OffsideBlockBegin, .None)
+            s.delay(o)
+        }
+    }
+}
+
+priv fn Filter.is_same_line(mut s: Filter, token_tup: Tup) -> bool {
+    if token_tup.tok.kind is .Eof { return false }
+    let next = s.peek_next_token_tup()
+    tup_start_pos(next).line == tup_start_pos(token_tup).line
+}
+
+priv fn Filter.is_control_flow_or_not_same_line(mut s: Filter, token_tup: Tup) -> bool {
+    if token_tup.tok.kind is .Eof { return false }
+    if !s.is_same_line(token_tup) { return true }
+    let next = s.peek_next_token_tup()
+    match next.tok.kind {
+        .Try | .Match | .MatchBang | .If | .Let | .For | .While | .WhileBang => true,
+        _ => false,
+    }
+}
+
+priv fn is_adjacent(left: Tup, right: Tup) -> bool {
+    left.end == tup_start_pos(right)
+}
+
+priv fn Filter.next_token_is_adjacent_lbrack(mut s: Filter, token_tup: Tup) -> bool {
+    let look = s.peek_next_token_tup()
+    if look.tok.kind is .LBrack { is_adjacent(token_tup, look) } else { false }
+}
+
+priv fn Filter.next_token_is_adjacent_lparen(mut s: Filter, token_tup: Tup) -> bool {
+    let look = s.peek_next_token_tup()
+    if look.tok.kind is .LParen { is_adjacent(token_tup, look) } else { false }
+}
+
+priv fn Filter.next_token_is_adjacent(mut s: Filter, token_tup: Tup) -> bool {
+    let look = s.peek_next_token_tup()
+    is_adjacent(token_tup, look)
+}
+
+priv fn Filter.is_long_ident_equals_tail(mut s: Filter) -> bool {
+    let t = s.pop_next_token_tup()
+    let res = match t.tok.kind {
+        .Eof => false,
+        .Dot => {
+            let t2 = s.pop_next_token_tup()
+            let r2 = match t2.tok.kind {
+                .Eof => false,
+                .Identifier => s.is_long_ident_equals_tail(),
+                _ => false,
+            }
+            s.delay(t2)
+            r2
+        }
+        .Equals => true,
+        _ => false,
+    }
+    s.delay(t)
+    res
+}
+
+priv fn Filter.is_long_ident_equals(mut s: Filter, kind: TokenKind) -> bool {
+    if kind is .Global || kind is .Identifier {
+        s.is_long_ident_equals_tail()
+    } else {
+        false
+    }
+}
+
+priv fn Filter.end_token_for_ctxt(s: Filter, ctxt: Context, last: SPos) -> Option<(TokenKind, TokenPayload)> {
+    let r = last_token_end_range(s.file_index, last)
+    match ctxt {
+        .CtxtFun { .. } | .CtxtMatchClauses { .. } | .CtxtWithAsLet { .. } => .Some((.OffsideEnd, .None)),
+        .CtxtWithAsAugment { .. } | .CtxtDo { .. } => .Some((.OffsideDeclEnd, .RangeBool { range: r, flag: false })),
+        .CtxtLetDecl { block_let, .. } => {
+            if block_let {
+                .Some((.OffsideDeclEnd, .RangeBool { range: r, flag: false }))
+            } else {
+                .None
+            }
+        }
+        .CtxtSeqBlock { add_block_end, .. } => {
+            if add_block_end is .AddBlockEnd {
+                .Some((.OffsideBlockEnd, make_range_payload("__range", r)))
+            } else if add_block_end is .AddOneSidedBlockEnd {
+                .Some((.OffsideRightBlockEnd, make_range_payload("__range", r)))
+            } else {
+                .None
+            }
+        }
+        .CtxtModuleHead { is_nested, .. } => {
+            if is_nested { .Some((.OffsideBlockSep, .None)) } else { .None }
+        }
+        _ => .None,
+    }
+}
+
+priv fn make_range_payload(prefix: str, r: util.Range) -> TokenPayload {
+    let out = prefix.clone()
+    out.push(":")
+    std.text.push_i64(mut out, r.file_index().to_i64())
+    out.push(":")
+    std.text.push_i64(mut out, r.start_line().to_i64())
+    out.push(":")
+    std.text.push_i64(mut out, r.start_column().to_i64())
+    out.push(":")
+    std.text.push_i64(mut out, r.end_line().to_i64())
+    out.push(":")
+    std.text.push_i64(mut out, r.end_column().to_i64())
+    .KeywordString { name: out, value: "" }
+}
+
+priv fn Filter.token_balances_head_ctx_len(s: Filter, tok: Token, active_len: u64) -> bool {
+    if active_len == 0u64 { return false }
+    let top = s.offside_stack[active_len - 1u64]
+    match tok.kind {
+        .End => {
+            if top is .CtxtWithAsAugment { .. } { return true }
+        }
+        .Else | .Elif => {
+            if top is .CtxtIf { .. } { return true }
+        }
+        .Done => {
+            if top is .CtxtDo { .. } { return true }
+        }
+        .With => {
+            if top is .CtxtMatch { .. } || top is .CtxtException { .. }
+                || top is .CtxtMemberHead { .. } || top is .CtxtInterfaceHead { .. }
+                || top is .CtxtTry { .. } || top is .CtxtTypeDefns { .. }
+                || top is .CtxtMemberBody { .. }
+            {
+                return true
+            }
+            if top is .CtxtSeqBlock { .. } && active_len >= 2u64 {
+                let b1 = s.offside_stack[active_len - 2u64]
+                if b1 is .CtxtParen { .. } {
+                    let ok = match b1 {
+                        .CtxtParen { kind, .. } => kind is .LBrace || kind is .LBraceBar,
+                        _ => false,
+                    }
+                    if ok { return true }
+                }
+            }
+        }
+        .Finally => {
+            if top is .CtxtTry { .. } { return true }
+        }
+        .In => {
+            if top is .CtxtFor { .. } || top is .CtxtLetDecl { .. } { return true }
+            if s.detect_join_at_len(active_len) { return true }
+        }
+        .SemicolonSemicolon => {
+            if top is .CtxtSeqBlock { .. } && active_len >= 2u64 {
+                let b1 = s.offside_stack[active_len - 2u64]
+                if b1 is .CtxtNamespaceBody { .. } { return true }
+                if b1 is .CtxtModuleBody { .. } {
+                    let whole = match b1 { .CtxtModuleBody { whole_file, .. } => whole_file, _ => false }
+                    if whole { return true }
+                }
+            }
+        }
+        _ => ()
+    }
+    // paren balance with top CtxtParen
+    if top is .CtxtParen { .. } {
+        let (t1k, t1f) = match top {
+            .CtxtParen { kind, flag, .. } => (kind, flag),
+            _ => (TokenKind.Unknown, false),
+        }
+        let t2f = tok_bool(tok)
+        if paren_tokens_balance(t1k, t1f, tok.kind, t2f) { return true }
+    }
+    false
+}
+
+priv fn Filter.token_balances_head_ctx(s: Filter, tok: Token) -> bool {
+    s.token_balances_head_ctx_len(tok, s.offside_stack.len())
+}
+
+priv fn Filter.token_forces_head_context_closure(s: Filter, token_tup: Tup) -> bool {
+    let tok = token_tup.tok
+    if s.offside_stack.len() == 0u64 { return false }
+    match tok.kind {
+        .Eof => true,
+        .SemicolonSemicolon => !s.token_balances_head_ctx(tok),
+        .Else | .Elif | .Done | .In | .With | .Finally
+        | .InterpStringPart | .InterpStringEnd => {
+            if s.token_balances_head_ctx(tok) { return false }
+            let n = s.offside_stack.len()
+            let d = 1u64
+            while d <= n {
+                if s.token_balances_head_ctx_len(tok, n - d) { return true }
+                d += 1u64
+            }
+            false
+        }
+        _ => {
+            if kind_token_r_expr_paren(tok.kind, tok_bool(tok)) {
+                if s.token_balances_head_ctx(tok) { return false }
+                let n = s.offside_stack.len()
+                let d = 1u64
+                while d <= n {
+                    if s.token_balances_head_ctx_len(tok, n - d) { return true }
+                    d += 1u64
+                }
+                false
+            } else {
+                false
+            }
+        }
+    }
+}
+
+priv fn Filter.relax_whitespace2_offside_rule(s: Filter, token_tup: Tup) -> bool {
+    token_tup.is_dummy && tup_r_expr_paren_dummy(token_tup)
+}
+
+// ---------------------------------------------------------------------------
+// Adjacent typar application lookahead (`peekAdjacentTypars`)
+// ---------------------------------------------------------------------------
+
+priv fn payload_for_after(kind: TokenKind, text: str) -> TokenPayload {
+    match kind {
+        .PercentOp | .InfixCompareOperator | .InfixAmpersandOperator | .InfixBarOperator
+        | .PrefixOperator | .InfixAtHatOperator | .PlusMinusOperator
+        | .InfixStarStarOperator | .InfixStarDivideModuloOperator => .Text(text.clone()),
+        .Less | .Greater => .Bool(false),
+        _ => .None,
+    }
+}
+
+priv fn Filter.scan_ahead_typars(
+    mut s: Filter,
+    mut stack: Vec<(Tup, bool)>,
+    n_paren_in: i32,
+    indentation: bool,
+    token_end_pos: SPos,
+) -> bool {
+    let look = s.pop_next_token_tup()
+    let kind = look.tok.kind
+    let flag = tok_bool(look.tok)
+    stack.push((look.clone(), true))
+    let look_start = tup_start_pos(look)
+
+    if kind is .Eof || kind is .SemicolonSemicolon { return false }
+    if indentation && spos_lt(look_start, token_end_pos) { return false }
+
+    if kind is .RParen || kind is .RBrack {
+        let n = n_paren_in - 1i32
+        if n > 0i32 {
+            return s.scan_ahead_typars(mut stack, n, indentation, token_end_pos)
+        }
+        return false
+    }
+
+    if kind is .Greater || kind is .GreaterRBrack || kind is .GreaterBarRBrack || kind is .GreaterBarRBrace {
+        let n = n_paren_in - 1i32
+        let has_after = !(kind is .Greater)
+        if n > 0i32 {
+            let last = stack.len() - 1u64
+            stack[last] = (look.clone(), !has_after)
+            return s.scan_ahead_typars(mut stack, n, indentation, token_end_pos)
+        }
+        if !has_after && s.next_token_is_adjacent_lparen(look) {
+            let dot = s.peek_next_token_tup()
+            let hpa = s.tup_use_location(dot, .HighPrecedenceParenthesisApp, .None)
+            stack.push((hpa, false))
+        }
+        return true
+    }
+
+    if kind is .InfixCompareOperator {
+        let txt = {
+            let t = tok_text(look.tok)
+            if t.len() > 0u64 { t } else { look.tok.text.clone() }
+        }
+        let close = typars_close_op(txt)
+        if close.recognized {
+            let n = n_paren_in - close.angles
+            if n > 0i32 {
+                let last = stack.len() - 1u64
+                stack[last] = (look.clone(), !close.has_after)
+                return s.scan_ahead_typars(mut stack, n, indentation, token_end_pos)
+            }
+            if !close.has_after && s.next_token_is_adjacent_lparen(look) {
+                let dot = s.peek_next_token_tup()
+                let hpa = s.tup_use_location(dot, .HighPrecedenceParenthesisApp, .None)
+                stack.push((hpa, false))
+            }
+            return true
+        }
+    }
+
+    // Opening delimiters / quote operators increase nesting.
+    if kind is .LParen || kind is .Less || kind is .LBrack || kind is .LBrackLess {
+        return s.scan_ahead_typars(mut stack, n_paren_in + 1i32, indentation, token_end_pos)
+    }
+    if kind is .InfixCompareOperator {
+        let txt = {
+            let t = tok_text(look.tok)
+            if t.len() > 0u64 { t } else { look.tok.text.clone() }
+        }
+        if txt == "</" || txt == "<^" {
+            return s.scan_ahead_typars(mut stack, n_paren_in + 1i32, indentation, token_end_pos)
+        }
+    }
+    if kind is .LQuote && !flag {
+        return s.scan_ahead_typars(mut stack, n_paren_in + 1i32, indentation, token_end_pos)
+    }
+
+    // Tokens that can occur in non-parenthesized positions in type grammar.
+    let is_type_token = match kind {
+        .Default | .Colon | .ColonGreater | .Struct | .Null | .Delegate | .And | .When
+        | .Amp | .Bar | .DotDot | .New | .LBraceBar | .Semicolon | .BarRBrace
+        | .Minus | .Global | .Const | .KeywordString
+        | .Int8 | .Int16 | .Int32 | .Int64 | .NativeInt
+        | .UInt8 | .UInt16 | .UInt32 | .UInt64 | .UNativeInt
+        | .Decimal | .BigNumber | .String | .ByteArray | .Char | .True | .False
+        | .Ieee32 | .Ieee64 | .Dot | .Underscore | .Equals | .Identifier
+        | .Comma | .RArrow | .Hash | .Star | .Quote => true,
+        .Unknown => look.tok.text == "__token_BAR_JUST_BEFORE_NULL",
+        .InfixAtHatOperator => {
+            let t = tok_text(look.tok)
+            t == "^" || t == "^-"
+        }
+        .InfixStarDivideModuloOperator => {
+            let t = tok_text(look.tok)
+            t == "/"
+        }
+        _ => false,
+    }
+    if is_type_token {
+        return s.scan_ahead_typars(mut stack, n_paren_in, indentation, token_end_pos)
+    }
+    if n_paren_in > 1i32 {
+        return s.scan_ahead_typars(mut stack, n_paren_in, indentation, token_end_pos)
+    }
+    false
+}
+
+priv fn Filter.peek_adjacent_typars(mut s: Filter, indentation: bool, token_tup: Tup) -> bool {
+    let look = s.peek_next_token_tup()
+    let kind = look.tok.kind
+    let look_text = {
+        let t = tok_text(look.tok)
+        if t.len() > 0u64 { t } else { look.tok.text.clone() }
+    }
+    let trigger = match kind {
+        .InfixCompareOperator => look_text == "</" || look_text == "<^",
+        .LQuote => !tok_bool(look.tok),
+        .Less => true,
+        _ => false,
+    }
+    if !trigger { return false }
+    let token_end_pos = token_tup.end
+    if !is_adjacent(token_tup, look) { return false }
+    let stack = Vec.new<(Tup, bool)>()
+    let res = s.scan_ahead_typars(mut stack, 0i32, indentation, token_end_pos)
+    // Put back newest -> oldest so the delayed stack pops oldest first.
+    let idx = stack.len()
+    let k = idx
+    while k > 0u64 {
+        k -= 1u64
+        let entry = stack[k].clone()
+        let (tt, smash) = entry
+        if smash {
+            let tk = tt.tok.kind
+            let tk_text = {
+                let x = tok_text(tt.tok)
+                if x.len() > 0u64 { x } else { tt.tok.text.clone() }
+            }
+            if tk is .InfixCompareOperator && tk_text == "</" {
+                let slash = s.tup_use_shifted(tt, .InfixStarDivideModuloOperator, .Text("/"), 1i32, 0i32)
+                let less = s.tup_use_shifted(tt, .Less, .Bool(res), 0i32, -1i32)
+                s.delay(slash)
+                s.delay(less)
+            } else if tk is .InfixCompareOperator && tk_text == "<^" {
+                let hat = s.tup_use_shifted(tt, .InfixAtHatOperator, .Text("^"), 1i32, 0i32)
+                let less = s.tup_use_shifted(tt, .Less, .Bool(res), 0i32, -1i32)
+                s.delay(hat)
+                s.delay(less)
+            } else if tk is .InfixCompareOperator && tk_text == ">:" {
+                let colon = s.tup_use_shifted(tt, .Colon, .None, 1i32, 0i32)
+                let greater = s.tup_use_shifted(tt, .Greater, .Bool(res), 0i32, -1i32)
+                s.delay(colon)
+                s.delay(greater)
+            } else if tk is .LQuote && !tok_bool(tt.tok) {
+                let at = s.tup_use_shifted(tt, .InfixAtHatOperator, .Text("@"), 1i32, 0i32)
+                let less = s.tup_use_shifted(tt, .Less, .Bool(res), 0i32, -1i32)
+                s.delay(at)
+                s.delay(less)
+            } else if tk is .GreaterBarRBrace {
+                let bar = s.tup_use_shifted(tt, .BarRBrace, .None, 1i32, 0i32)
+                let greater = s.tup_use_shifted(tt, .Greater, .Bool(res), 0i32, -2i32)
+                s.delay(bar)
+                s.delay(greater)
+            } else if tk is .GreaterBarRBrack {
+                let bar = s.tup_use_shifted(tt, .BarRBrack, .None, 1i32, 0i32)
+                let greater = s.tup_use_shifted(tt, .Greater, .Bool(res), 0i32, -2i32)
+                s.delay(bar)
+                s.delay(greater)
+            } else if tk is .RQuoteBarRBrace {
+                let payload = tt.tok.payload.clone()
+                let bar = s.tup_use_shifted(tt, .BarRBrace, .None, 1i32, 0i32)
+                let rq = s.tup_use_shifted(tt, .RQuote, payload, 0i32, -2i32)
+                s.delay(bar)
+                s.delay(rq)
+            } else if tk is .GreaterRBrack {
+                let rb = s.tup_use_shifted(tt, .RBrack, .None, 1i32, 0i32)
+                let greater = s.tup_use_shifted(tt, .Greater, .Bool(res), 0i32, -1i32)
+                s.delay(rb)
+                s.delay(greater)
+            } else if tk is .Greater {
+                let g = s.tup_use_location(tt, .Greater, .Bool(res))
+                s.delay(g)
+            } else if tk is .InfixCompareOperator {
+                let close = typars_close_op(tk_text)
+                if close.recognized {
+                    if close.has_after {
+                        let after = s.tup_use_shifted(
+                            tt,
+                            close.after_kind,
+                            payload_for_after(close.after_kind, close.after_text),
+                            close.angles,
+                            0i32,
+                        )
+                        s.delay(after)
+                    }
+                    let total_len = tk_text.len().to_i32()
+                    let i = close.angles - 1i32
+                    while i >= 0i32 {
+                        let g = s.tup_use_shifted(
+                            tt,
+                            .Greater,
+                            .Bool(res),
+                            i,
+                            -total_len + i + 1i32,
+                        )
+                        s.delay(g)
+                        i -= 1i32
+                    }
+                } else {
+                    s.delay(tt)
+                }
+            } else {
+                s.delay(tt)
+            }
+        } else {
+            s.delay(tt)
+        }
+    }
+    res
+}
+
+// ---------------------------------------------------------------------------
+// Shared soft-white/hard-white token rules
+// ---------------------------------------------------------------------------
+
+priv fn Filter.insert_high_precedence_app(mut s: Filter, token_tup: Tup) -> bool {
+    let dot = s.peek_next_token_tup()
+    let hpa_kind: TokenKind = if s.nextTokenIsAdjacentLParenHelper(token_tup) {
+        .HighPrecedenceParenthesisApp
+    } else if s.nextTokenIsAdjacentLBrackHelper(token_tup) {
+        .HighPrecedenceBracketApp
+    } else {
+        .HighPrecedenceParenthesisApp
+    }
+    let hpa = s.tup_use_location(dot, hpa_kind, .None)
+    s.delay(hpa)
+    s.delay(token_tup)
+    true
+}
+
+priv fn Filter.nextTokenIsAdjacentLParenHelper(mut s: Filter, t: Tup) -> bool {
+    let look = s.peek_next_token_tup()
+    if look.tok.kind is .LParen { is_adjacent(t, look) } else { false }
+}
+
+priv fn Filter.nextTokenIsAdjacentLBrackHelper(mut s: Filter, t: Tup) -> bool {
+    let look = s.peek_next_token_tup()
+    if look.tok.kind is .LBrack { is_adjacent(t, look) } else { false }
+}
+
+priv fn Filter.rules_for_both(mut s: Filter, token_tup: Tup) -> bool {
+    let tok = token_tup.tok
+    match tok.kind {
+        .HashIdent => {
+            let ident = tok_text(tok)
+            let start = token_tup.start
+            let hash_start = start
+            let hash_end = spos_shift_col(start, 1i32)
+            let ident_start = hash_end
+            let ident_end = token_tup.end
+            let id_tok = s.make_token(.Identifier, .Text(ident), ident_start, ident_end)
+            let id_tup = Tup {
+                tok: id_tok
+                start: ident_start
+                end: ident_end
+                last: token_tup.last
+                past: false
+                is_dummy: false
+                dummy_kind: .Unknown
+                dummy_flag: false
+            }
+            let hash_tok = s.make_token(.Hash, .None, hash_start, hash_end)
+            let hash_tup = Tup {
+                tok: hash_tok
+                start: hash_start
+                end: hash_end
+                last: token_tup.last
+                past: false
+                is_dummy: false
+                dummy_kind: .Unknown
+                dummy_flag: false
+            }
+            s.delay(id_tup)
+            s.delay(hash_tup)
+            true
+        }
+        .Identifier => {
+            let adj_lp = s.nextTokenIsAdjacentLParenHelper(token_tup)
+            if adj_lp {
+                return s.insert_high_precedence_app(token_tup)
+            }
+            let adj_lb = s.nextTokenIsAdjacentLBrackHelper(token_tup)
+            if adj_lb {
+                return s.insert_high_precedence_app(token_tup)
+            }
+            let nap = s.peek_adjacent_typars(false, token_tup)
+            if nap {
+                return s.apply_tyapp_rule(token_tup)
+            }
+            false
+        }
+        .Delegate | .Ieee64 | .Ieee32 | .Decimal | .Int8 | .Int16 | .Int32
+        | .Int64 | .NativeInt | .UInt8 | .UInt16 | .UInt32 | .UInt64
+        | .UNativeInt | .BigNumber => {
+            if s.peek_adjacent_typars(false, token_tup) {
+                s.apply_tyapp_rule(token_tup)
+            } else {
+                false
+            }
+        }
+        .DotDotHat => {
+            let hat_start = spos_shift_col(token_tup.end, -1i32)
+            let hat_tok = s.tup_new_at(
+                .InfixAtHatOperator,
+                .Text("^"),
+                hat_start,
+                token_tup.end,
+                token_tup.last,
+                false,
+            )
+            let dot = s.tup_use_shifted(token_tup, .DotDot, .None, 0i32, -1i32)
+            s.delay(hat_tok)
+            s.delay(dot)
+            true
+        }
+        .Int32DotDot => {
+            let dot_start = spos_shift_col(token_tup.end, -2i32)
+            let dot = s.tup_new_at(.DotDot, .None, dot_start, token_tup.end, token_tup.last, false)
+            let payload = token_tup.tok.payload.clone()
+            let int_tok = s.tup_use_shifted(token_tup, .Int32, payload, 0i32, -2i32)
+            s.delay(dot)
+            s.delay(int_tok)
+            true
+        }
+        .RQuoteDot => {
+            let dot_start = spos_shift_col(token_tup.end, -1i32)
+            let dot = s.tup_new_at(.Dot, .None, dot_start, token_tup.end, token_tup.last, false)
+            let payload = token_tup.tok.payload.clone()
+            let rq = s.tup_use_shifted(token_tup, .RQuote, payload, 0i32, -1i32)
+            s.delay(dot)
+            s.delay(rq)
+            true
+        }
+        .Minus | .PlusMinusOperator | .PercentOp | .Amp | .AmpAmp => {
+            let text = {
+                let t = tok_text(tok)
+                if t.len() > 0u64 { t } else { tok.text.clone() }
+            }
+            let eligible = match tok.kind {
+                .PlusMinusOperator => text == "+" || text == "+." || text == "-.",
+                .PercentOp => text == "%" || text == "%%",
+                _ => true,
+            }
+            if eligible && s.nextTokenIsAdjacentHelper(token_tup) &&
+                !(s.prev_was_atomic_end && token_tup.last == tup_start_pos(token_tup))
+            {
+                s.apply_prefix_operator_rule(token_tup)
+                true
+            } else {
+                false
+            }
+        }
+        .RQuoteBarRBrace => {
+            let payload = tok.payload.clone()
+            let bar = s.tup_use_shifted(token_tup, .BarRBrace, .None, 1i32, 0i32)
+            let rq = s.tup_use_shifted(token_tup, .RQuote, payload, 0i32, -2i32)
+            s.delay(bar)
+            s.delay(rq)
+            true
+        }
+        _ => false,
+    }
+}
+
+priv fn Filter.nextTokenIsAdjacentHelper(mut s: Filter, t: Tup) -> bool {
+    let look = s.peek_next_token_tup()
+    is_adjacent(t, look)
+}
+
+priv fn Filter.apply_tyapp_rule(mut s: Filter, token_tup: Tup) -> bool {
+    let less_tup = s.pop_next_token_tup()
+    let less_true = s.tup_use_location(less_tup, .Less, .Bool(true))
+    let hpa = s.tup_use_location(less_tup, .HighPrecedenceTypeApp, .None)
+    s.delay(less_true)
+    s.delay(hpa)
+    s.delay(token_tup)
+    true
+}
+
+@overflow(wrap)
+priv fn neg_i8(v: i8) -> i8 { -v }
+@overflow(wrap)
+priv fn neg_i16(v: i16) -> i16 { -v }
+@overflow(wrap)
+priv fn neg_i32(v: i32) -> i32 { -v }
+@overflow(wrap)
+priv fn neg_i64(v: i64) -> i64 { -v }
+
+priv fn Filter.apply_prefix_operator_rule(mut s: Filter, token_tup: Tup) -> () {
+    let tok = token_tup.tok
+    let text = {
+        let t = tok_text(tok)
+        if t.len() > 0u64 { t } else { tok.text.clone() }
+    }
+    let plus = tok.kind is .PlusMinusOperator && text == "+"
+    let plus_or_minus = (tok.kind is .PlusMinusOperator && text == "+") || tok.kind is .Minus
+    let next_tup = s.pop_next_token_tup()
+
+    if plus_or_minus {
+        let nt = next_tup.tok
+        match nt.kind {
+            .Int8 => {
+                match nt.payload {
+                    .Int8 { value, bad_max } => {
+                        let nv = if plus { value } else { neg_i8(value) }
+                        let nb = plus && bad_max
+                        s.delay_prefix_merged(token_tup, next_tup, .Int8, .Int8 { value: nv, bad_max: nb })
+                    }
+                    _ => s.prefix_no_merge(token_tup, next_tup, text),
+                }
+            }
+            .Int16 => {
+                match nt.payload {
+                    .Int16 { value, bad_max } => {
+                        let nv = if plus { value } else { neg_i16(value) }
+                        let nb = plus && bad_max
+                        s.delay_prefix_merged(token_tup, next_tup, .Int16, .Int16 { value: nv, bad_max: nb })
+                    }
+                    _ => s.prefix_no_merge(token_tup, next_tup, text),
+                }
+            }
+            .Int32 => {
+                match nt.payload {
+                    .Int32 { value, bad_max } => {
+                        let nv = if plus { value } else { neg_i32(value) }
+                        let nb = plus && bad_max
+                        s.delay_prefix_merged(token_tup, next_tup, .Int32, .Int32 { value: nv, bad_max: nb })
+                    }
+                    _ => s.prefix_no_merge(token_tup, next_tup, text),
+                }
+            }
+            .Int32DotDot => {
+                match nt.payload {
+                    .Int32 { value, bad_max } => {
+                        let nv = if plus { value } else { neg_i32(value) }
+                        let nb = plus && bad_max
+                        s.delay_prefix_merged(token_tup, next_tup, .Int32DotDot, .Int32 { value: nv, bad_max: nb })
+                    }
+                    _ => s.prefix_no_merge(token_tup, next_tup, text),
+                }
+            }
+            .Int64 => {
+                match nt.payload {
+                    .Int64 { value, bad_max } => {
+                        let nv = if plus { value } else { neg_i64(value) }
+                        let nb = plus && bad_max
+                        s.delay_prefix_merged(token_tup, next_tup, .Int64, .Int64 { value: nv, bad_max: nb })
+                    }
+                    _ => s.prefix_no_merge(token_tup, next_tup, text),
+                }
+            }
+            .NativeInt => {
+                match nt.payload {
+                    .NativeInt { value, bad_max } => {
+                        let nv = if plus { value } else { neg_i64(value) }
+                        let nb = plus && bad_max
+                        s.delay_prefix_merged(token_tup, next_tup, .NativeInt, .NativeInt { value: nv, bad_max: nb })
+                    }
+                    _ => s.prefix_no_merge(token_tup, next_tup, text),
+                }
+            }
+            .Ieee32 => {
+                match nt.payload {
+                    .Ieee32(bits) => {
+                        let nb = if plus { bits } else { bits ^ 0x8000_0000u32 }
+                        s.delay_prefix_merged(token_tup, next_tup, .Ieee32, .Ieee32(nb))
+                    }
+                    _ => s.prefix_no_merge(token_tup, next_tup, text),
+                }
+            }
+            .Ieee64 => {
+                match nt.payload {
+                    .Ieee64(bits) => {
+                        let nb = if plus { bits } else { bits ^ 0x8000_0000_0000_0000u64 }
+                        s.delay_prefix_merged(token_tup, next_tup, .Ieee64, .Ieee64(nb))
+                    }
+                    _ => s.prefix_no_merge(token_tup, next_tup, text),
+                }
+            }
+            .Decimal => {
+                match nt.payload {
+                    .Decimal(d) => {
+                        let nd = if plus {
+                            d
+                        } else {
+                            let b = d.bits()
+                            let flags = b.flags ^ 0x8000_0000u32
+                            util.Decimal.from_bits(b.lo, b.mid, b.hi, flags) ?? d
+                        }
+                        s.delay_prefix_merged(token_tup, next_tup, .Decimal, .Decimal(nd))
+                    }
+                    _ => s.prefix_no_merge(token_tup, next_tup, text),
+                }
+            }
+            .BigNumber => {
+                match nt.payload {
+                    .BigNum { digits, suffix } => {
+                        let d = if plus {
+                            digits.clone()
+                        } else {
+                            let out = "-"
+                            out.push(digits)
+                            out
+                        }
+                        s.delay_prefix_merged(token_tup, next_tup, .BigNumber, .BigNum { digits: d, suffix: suffix.clone() })
+                    }
+                    _ => s.prefix_no_merge(token_tup, next_tup, text),
+                }
+            }
+            _ => s.prefix_no_merge(token_tup, next_tup, text),
+        }
+    } else {
+        s.prefix_no_merge(token_tup, next_tup, text)
+    }
+}
+
+priv fn Filter.delay_prefix_merged(
+    mut s: Filter,
+    token_tup: Tup,
+    next_tup: Tup,
+    kind: TokenKind,
+    payload: TokenPayload,
+) {
+    let merged = s.tup_new_at(kind, payload, token_tup.start, next_tup.end, token_tup.last, next_tup.past)
+    s.delay(merged)
+}
+
+priv fn Filter.prefix_no_merge(mut s: Filter, token_tup: Tup, next_tup: Tup, text: str) {
+    let token_name = match token_tup.tok.kind {
+        .PlusMinusOperator | .PercentOp => {
+            if text.len() > 0u64 { text } else { token_tup.tok.text.clone() }
+        }
+        .Amp => "&",
+        .AmpAmp => "&&",
+        .Minus => "-",
+        _ => "-",
+    }
+    let prefix = s.tup_use_location(token_tup, .AdjacentPrefixOperator, .Text(token_name))
+    s.delay(next_tup)
+    s.delay(prefix)
+}
+
+// ---------------------------------------------------------------------------
+// Token return and insertion helpers
+// ---------------------------------------------------------------------------
+
+priv fn Filter.mark_return(mut s: Filter, tok: Token) -> Token {
+    s.prev_was_atomic_end = is_atomic_expr_end_token(tok)
+    tok.clone()
+}
+
+priv fn Filter.ret_range(mut s: Filter, tok: Token, start: SPos, end: SPos) -> Token {
+    let t = tok.clone()
+    t.range = range_of_spos(s.file_index, start, end)
+    if s.has_source {
+        t.text = s.slice_range(start, end)
+    }
+    s.mark_return(t)
+}
+
+priv fn Filter.ret_tup(mut s: Filter, tup: Tup, tok: Token) -> Token {
+    s.ret_range(tok, tup.start, tup.end)
+}
+
+priv fn Filter.ret_preserve_text(mut s: Filter, tup: Tup, tok: Token) -> Token {
+    let t = tok.clone()
+    t.range = range_of_spos(s.file_index, tup.start, tup.end)
+    s.mark_return(t)
+}
+
+priv fn Filter.insert_token_at(mut s: Filter, token_tup: Tup, kind: TokenKind, payload: TokenPayload) -> Token {
+    s.delay(token_tup)
+    let start = tup_start_pos(token_tup)
+    let end = token_tup.end
+    let tok = s.make_token(kind, payload, start, end)
+    s.mark_return(tok)
+}
+
+priv fn Filter.insert_token_prev_to_current(mut s: Filter, token_tup: Tup, kind: TokenKind, payload: TokenPayload) -> Token {
+    s.delay(token_tup)
+    let start = spos_shift_col(token_tup.last, 1i32)
+    let end = token_tup.start
+    let tok = s.make_token(kind, payload, start, end)
+    s.mark_return(tok)
+}
+
+priv fn Filter.reprocess(mut s: Filter, token_tup: Tup, use_block_rule: bool) -> Token {
+    s.delay(token_tup)
+    s.hw_token_fetch(use_block_rule)
+}
+
+priv fn Filter.add_marker_tup(mut s: Filter, base: Tup, marker: str) -> Tup {
+    let tok = s.make_token(.Unknown, .None, base.start, base.end)
+    tok.text = marker.clone()
+    Tup {
+        tok
+        start: base.start
+        end: base.end
+        last: base.last
+        past: false
+        is_dummy: false
+        dummy_kind: .Unknown
+        dummy_flag: false
+    }
+}
+
+priv fn Filter.next_outer_most_interesting(s: Filter) -> bool {
+    // Recursive pattern over the stack list whose head is the stack top.
+    let len = s.offside_stack.len()
+    if len == 0u64 { return false }
+    let i = len
+    while true {
+        if i >= 2u64 {
+            let b1 = s.offside_stack[i - 2u64]
+            if b1 is .CtxtNamespaceBody { .. } || b1 is .CtxtModuleBody { .. } {
+                return true
+            }
+            if i >= 3u64 {
+                let b2 = s.offside_stack[i - 3u64]
+                if b1 is .CtxtParen { .. } && b2 is .CtxtSeqBlock { .. } {
+                    let kind_ok = match b1 {
+                        .CtxtParen { kind, .. } => kind is .Begin || kind is .Struct,
+                        _ => false,
+                    }
+                    if kind_ok {
+                        i -= 2u64
+                        continue
+                    }
+                }
+            }
+        }
+        if i == 1u64 { return true }
+        return false
+    }
+    false
+}
+
+priv fn Filter.insert_coming_soon_tokens(
+    mut s: Filter,
+    keyword_name: str,
+    coming_marker: str,
+    is_here_marker: str,
+    token_tup: Tup,
+) {
+    let effects = Vec.new<TokenKind>()
+    if !s.compiling_fsharp_core {
+        // Close expression contexts to aid parser recovery for TYPE/MODULE in expressions.
+        let keep_going = true
+        while s.offside_stack.len() > 0u64 && !s.next_outer_most_interesting() && keep_going {
+            let top = s.offside_stack[s.offside_stack.len() - 1u64]
+            let is_interesting = match top {
+                .CtxtParen { kind, flag, .. } => kind_token_l_expr_paren(kind, flag),
+                .CtxtSeqBlock { .. } => true,
+                .CtxtVanilla { .. } => true,
+                _ => false,
+            }
+            if !is_interesting { break }
+            match top {
+                .CtxtParen { .. } => s.pop_ctxt(),
+                .CtxtSeqBlock { add_block_end, .. } => {
+                    s.pop_ctxt()
+                    if add_block_end is .AddBlockEnd {
+                        effects.push(.OffsideBlockEnd)
+                    } else if add_block_end is .AddOneSidedBlockEnd {
+                        effects.push(.OffsideRightBlockEnd)
+                    }
+                }
+                .CtxtVanilla { .. } => s.pop_ctxt(),
+                _ => (),
+            }
+        }
+    }
+    let is_here = s.add_marker_tup(token_tup, is_here_marker)
+    s.delay_no_processing(is_here)
+    let i: i32 = 0
+    while i < 6 {
+        let coming = s.add_marker_tup(token_tup, coming_marker)
+        s.delay_no_processing(coming)
+        i += 1
+    }
+    for effect in effects {
+        let r = last_token_end_range(s.file_index, token_tup.last)
+        let payload = if effect is .OffsideBlockEnd || effect is .OffsideRightBlockEnd {
+            make_range_payload("__range", r)
+        } else {
+            TokenPayload.None
+        }
+        let eff = s.tup_use_location(token_tup, effect, payload)
+        s.delay_no_processing(eff)
+    }
+}
+
+priv fn Filter.has_paren_context(s: Filter) -> bool {
+    let i = s.offside_stack.len()
+    while i > 0u64 {
+        let c = s.offside_stack[i - 1u64]
+        if c is .CtxtParen { .. } { return true }
+        if c is .CtxtSeqBlock { .. } || c is .CtxtVanilla { .. } {
+            i -= 1u64
+            continue
+        }
+        return false
+    }
+    false
+}
+
+priv fn Filter.is_in_member_context(s: Filter) -> bool {
+    let i = s.offside_stack.len()
+    while i > 0u64 {
+        let c = s.offside_stack[i - 1u64]
+        if c is .CtxtMemberHead { .. } || c is .CtxtMemberBody { .. } || c is .CtxtWithAsAugment { .. } {
+            return true
+        }
+        if c is .CtxtSeqBlock { .. } || c is .CtxtVanilla { .. } {
+            i -= 1u64
+            continue
+        }
+        return false
+    }
+    false
+}
+
+priv fn Filter.check_nesting_in_type(s: Filter, token_start: SPos) -> bool {
+    let i = s.offside_stack.len()
+    let seen = false
+    while i > 0u64 {
+        let c = s.offside_stack[i - 1u64]
+        if c is .CtxtModuleBody { .. } || c is .CtxtNamespaceBody { .. } {
+            return false
+        }
+        if c is .CtxtTypeDefns { pos, .. } {
+            if token_start.line > pos.line && token_start.col > pos.col {
+                return !s.is_in_member_context()
+            }
+            seen = true
+            i -= 1u64
+            continue
+        }
+        if c is .CtxtMemberHead { .. } || c is .CtxtMemberBody { .. } {
+            if seen { return false }
+            i -= 1u64
+            continue
+        }
+        if c is .CtxtSeqBlock { .. } || c is .CtxtVanilla { .. } || c is .CtxtParen { .. } {
+            i -= 1u64
+            continue
+        }
+        i -= 1u64
+    }
+    false
+}
+
+priv fn Filter.check_for_invalid_decls(mut s: Filter, keyword: str, token_tup: Tup, token_start: SPos) {
+    if !s.supports_invalid_decls_error() { return }
+    if s.has_paren_context() { return }
+    if !s.check_nesting_in_type(token_start) { return }
+    let msg = if keyword == "TYPE" {
+        util.fscomp.lexflt_invalid_nested_type_definition()
+    } else if keyword == "MODULE" {
+        util.fscomp.lexflt_invalid_nested_module()
+    } else if keyword == "EXCEPTION" {
+        util.fscomp.lexflt_invalid_nested_exception_definition()
+    } else if keyword == "OPEN" {
+        util.fscomp.lexflt_invalid_nested_open_declaration()
+    } else {
+        util.fscomp.lexflt_invalid_nested_construct(keyword)
+    }
+    let (start, end) = tup_pos_of(token_tup)
+    s.report_error_at(start, end, msg, 58u32, .Error)
+}
+
+priv fn Filter.there_is_member_body_on_stack_to_pop(s: Filter) -> bool {
+    let n = s.offside_stack.len()
+    let has_body = false
+    let has_lbrace = false
+    let lparen_count = 0u64
+    let i = 0u64
+    while i < n {
+        let c = s.offside_stack[i]
+        if c is .CtxtMemberBody { .. } { has_body = true }
+        if c is .CtxtParen { .. } {
+            let (k, _) = match c {
+                .CtxtParen { kind, flag, .. } => (kind, flag),
+                _ => (TokenKind.Unknown, false),
+            }
+            if k is .LBrace { has_lbrace = true }
+            if k is .LParen { lparen_count += 1u64 }
+        }
+        i += 1u64
+    }
+    if !has_body { return false }
+    if has_lbrace { return false }
+    if lparen_count >= 2u64 { return false }
+    true
+}
+
+priv fn Filter.push_member_body_pop_if_needed(mut s: Filter, token_tup: Tup, use_block_rule: bool) -> Token {
+    s.delay_no_processing(token_tup)
+    let stop = false
+    while !stop && s.offside_stack.len() > 0u64 {
+        let top = s.offside_stack[s.offside_stack.len() - 1u64]
+        if top is .CtxtMemberBody { .. } { break }
+        match s.end_token_for_ctxt(top, token_tup.last) {
+            .Some((kind, payload)) => {
+                s.pop_ctxt()
+                let eff = s.tup_use_location(token_tup, kind, payload)
+                s.delay_no_processing(eff)
+            }
+            .None => s.pop_ctxt(),
+        }
+    }
+    // pop CtxtMemberBody
+    s.pop_ctxt()
+    s.hw_token_fetch(use_block_rule)
+}
+
+// ---------------------------------------------------------------------------
+// Stack inspection helpers
+// ---------------------------------------------------------------------------
+
+priv fn Filter.top_ctxt(s: Filter) -> Option<Context> {
+    let n = s.offside_stack.len()
+    if n == 0u64 { .None } else { .Some(s.offside_stack[n - 1u64]) }
+}
+
+priv fn Filter.ctxt_at_depth(s: Filter, depth: u64) -> Option<Context> {
+    let n = s.offside_stack.len()
+    if n > depth { .Some(s.offside_stack[n - 1u64 - depth]) } else { .None }
+}
+
+priv fn Filter.warn_at(mut s: Filter, token_tup: Tup, msg: str) {
+    let (start, end) = tup_pos_of(token_tup)
+    s.report_error_at(start, end, msg, 58u32, .Warning)
+}
+
+// ---------------------------------------------------------------------------
+// The main token fetch state machine (port of `hwTokenFetch`)
+// ---------------------------------------------------------------------------
+
+priv fn Filter.hw_token_fetch(mut s: Filter, use_block_rule: bool) -> Token {
+    let token_tup = s.pop_next_token_tup()
+    let replaced = s.rules_for_both(token_tup)
+    if replaced {
+        return s.hw_token_fetch(use_block_rule)
+    }
+    let token = token_tup.tok.clone()
+    let token_start_pos = tup_start_pos(token_tup)
+    let token_start_col = token_start_pos.col
+    let kind = token.kind
+    let tflag = tok_bool(token)
+    let is_semi_semi = kind is .SemicolonSemicolon
+    let relax = s.relax_whitespace2_offside_rule(token_tup)
+
+    // Inserted faux tokens need no other processing.
+    if s.no_processing > 0i32 {
+        s.no_processing -= 1i32
+        return s.ret_preserve_text(token_tup, token)
+    }
+
+    if s.token_forces_head_context_closure(token_tup) {
+        let n = s.offside_stack.len()
+        if n > 0u64 {
+            let ctxt = s.offside_stack[n - 1u64]
+            s.pop_ctxt()
+            match s.end_token_for_ctxt(ctxt, token_tup.last) {
+                .Some((k, p)) => return s.insert_token_at(token_tup, k, p),
+                .None => return s.reprocess(token_tup, use_block_rule),
+            }
+        }
+    }
+
+    // reset on ';;'
+    if is_semi_semi && s.offside_stack.len() == 0u64 {
+        let reset = s.tup_use_location(token_tup, .OffsideReset, .None)
+        s.delay(reset)
+        return s.ret_tup(token_tup, token)
+    }
+    if kind is .OffsideReset && s.offside_stack.len() == 0u64 {
+        let _ = s.peek_initial()
+        return s.hw_token_fetch(true)
+    }
+
+    // join in query comprehension
+    if kind is .In && s.detect_join_in_ctxt() {
+        return s.ret_tup(token_tup, with_kind(token, .JoinIn))
+    }
+
+    // 'in' balances with a let
+    if kind is .In {
+        if s.top_ctxt() is .Some(top) {
+            match top {
+                .CtxtLetDecl { block_let, pos: offside_pos } => {
+                    if token_start_col < offside_pos.col {
+                        let msg = util.fscomp.lexflt_incorrent_indentation_of_in()
+                        s.warn_at(token_tup, msg)
+                    }
+                    s.pop_ctxt()
+                    let dummy = s.tup_dummy(token_tup, .In, tflag)
+                    s.delay(dummy)
+                    if block_let {
+                        return s.ret_tup(token_tup, with_kind_bool(token, .OffsideDeclEnd, true))
+                    }
+                    return s.ret_tup(token_tup, token)
+                }
+                _ => ()
+            }
+        }
+    }
+
+    // 'done' balances with a do
+    if kind is .Done {
+        if s.top_ctxt() is .Some(top) {
+            if top is .CtxtDo { .. } {
+                s.pop_ctxt()
+                let decl = s.tup_use_location(
+                    token_tup,
+                    .OffsideDeclEnd,
+                    .RangeBool { range: token_tup.tok.range, flag: false },
+                )
+                s.delay(decl)
+                return s.hw_token_fetch(use_block_rule)
+            }
+        }
+    }
+
+    // closing paren balances CtxtParen
+    if kind_token_r_expr_paren(kind, tflag)
+        || kind is .InterpStringEnd
+        || kind is .InterpStringPart
+    {
+        if s.top_ctxt() is .Some(top) {
+            match top {
+                .CtxtParen { kind: t1k, flag: t1f, .. } => {
+                    if paren_tokens_balance(t1k, t1f, kind, tflag) {
+                        s.pop_ctxt()
+                        if kind is .InterpStringPart {
+                            let new_ctxt = Context.CtxtParen { kind, flag: tflag, pos: token_tup.end }
+                            s.push_ctxt(token_tup, new_ctxt)
+                            s.push_ctxt_seq_block(token_tup, .NoAddBlockEnd)
+                        } else if kind is .InterpStringEnd {
+                            // nothing
+                        } else {
+                            let dummy = s.tup_dummy(token_tup, kind, tflag)
+                            s.delay(dummy)
+                        }
+                        return s.ret_tup(token_tup, token)
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+
+    // 'end' balancing a with-augment block (non-offside)
+    if kind is .End {
+        if s.top_ctxt() is .Some(top) {
+            match top {
+                .CtxtWithAsAugment { pos: offside_pos } => {
+                    if !(token_start_col + 1i32 <= offside_pos.col) {
+                        s.pop_ctxt()
+                        let dummy = s.tup_dummy(token_tup, .End, tflag)
+                        s.delay(dummy)
+                        return s.ret_tup(token_tup, with_kind(token, .OffsideEnd))
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+
+    // transition rule: CtxtNamespaceHead
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtNamespaceHead { pos: ns_pos, prev_kind, .. } => {
+                let cont = ns_pos.col < token_start_col
+                if cont && (prev_kind is .Namespace || prev_kind is .Dot || prev_kind is .Rec || prev_kind is .Global)
+                    && (kind is .Rec || kind is .Identifier || kind is .Global)
+                {
+                    s.replace_ctxt(token_tup, .CtxtNamespaceHead { pos: ns_pos, prev_kind: kind, prev_flag: tflag })
+                    return s.ret_tup(token_tup, token)
+                }
+                if cont && prev_kind is .Identifier && kind is .Dot {
+                    s.replace_ctxt(token_tup, .CtxtNamespaceHead { pos: ns_pos, prev_kind: kind, prev_flag: tflag })
+                    return s.ret_tup(token_tup, token)
+                }
+                s.pop_ctxt()
+                if kind is .Eof {
+                    return s.ret_tup(token_tup, token)
+                }
+                s.delay(token_tup)
+                s.push_ctxt(token_tup, .CtxtNamespaceBody { pos: ns_pos })
+                s.push_ctxt_seq_block_at(false, false, token_tup, token_tup, .AddBlockEnd)
+                return s.hw_token_fetch(false)
+            }
+            _ => ()
+        }
+    }
+
+    // transition rule: CtxtModuleHead
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtModuleHead { pos: module_pos, prev_kind, lexing_attrs, is_nested } => {
+                let rest_is_single_seqblock = match s.ctxt_at_depth(1u64) {
+                    .Some(c) => c is .CtxtSeqBlock { .. } && s.offside_stack.len() == 2u64,
+                    .None => false,
+                }
+                let col_ok = module_pos.col < token_start_col
+                if lexing_attrs && kind is .GreaterRBrack && col_ok {
+                    s.replace_ctxt(
+                        token_tup,
+                        .CtxtModuleHead {
+                            pos: module_pos
+                            prev_kind
+                            prev_flag: false
+                            lexing_attrs: false
+                            is_nested
+                        },
+                    )
+                    return s.ret_tup(token_tup, token)
+                }
+                if lexing_attrs && col_ok {
+                    return s.ret_tup(token_tup, token)
+                }
+                if prev_kind is .Module
+                    && (kind is .Public || kind is .Private || kind is .Internal)
+                    && col_ok
+                {
+                    return s.ret_tup(token_tup, token)
+                }
+                let ident_cont = col_ok && (
+                    (prev_kind is .Module && kind is .Global)
+                    || ((prev_kind is .Module || prev_kind is .Rec || prev_kind is .Dot)
+                        && (kind is .Rec || kind is .Identifier))
+                    || (prev_kind is .Identifier && kind is .Dot)
+                )
+                if ident_cont {
+                    s.replace_ctxt(
+                        token_tup,
+                        .CtxtModuleHead {
+                            pos: module_pos
+                            prev_kind: kind
+                            prev_flag: tflag
+                            lexing_attrs: false
+                            is_nested
+                        },
+                    )
+                    return s.ret_tup(token_tup, token)
+                }
+                if prev_kind is .Module && kind is .LBrackLess && col_ok {
+                    s.replace_ctxt(
+                        token_tup,
+                        .CtxtModuleHead {
+                            pos: module_pos
+                            prev_kind
+                            prev_flag: false
+                            lexing_attrs: true
+                            is_nested
+                        },
+                    )
+                    return s.ret_tup(token_tup, token)
+                }
+                if kind is .Equals || kind is .Colon {
+                    s.pop_ctxt()
+                    s.push_ctxt(token_tup, .CtxtModuleBody { pos: module_pos, whole_file: false })
+                    s.push_ctxt_seq_block(token_tup, .AddBlockEnd)
+                    return s.ret_tup(token_tup, token)
+                }
+                if rest_is_single_seqblock {
+                    s.pop_ctxt()
+                    if kind is .Eof {
+                        return s.ret_tup(token_tup, token)
+                    }
+                    s.delay(token_tup)
+                    s.push_ctxt(token_tup, .CtxtModuleBody { pos: module_pos, whole_file: true })
+                    s.push_ctxt_seq_block(token_tup, .AddBlockEnd)
+                    return s.hw_token_fetch(false)
+                } else {
+                    s.pop_ctxt()
+                    let sep = s.insert_token_prev_to_current(token_tup, .OffsideBlockSep, .None)
+                    return sep
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtSeqBlock (dedent / ;;)
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtSeqBlock { pos: offside_pos, add_block_end, .. } => {
+                let rest_top = s.ctxt_at_depth(1u64)
+                let rest_is_ns_or_module_file = match rest_top {
+                    .Some(c) => c is .CtxtNamespaceBody { .. }
+                        || (c is .CtxtModuleBody { .. } && match c {
+                            .CtxtModuleBody { whole_file, .. } => whole_file,
+                            _ => false,
+                        }),
+                    .None => false,
+                }
+                let semi_triggers = is_semi_semi && !rest_is_ns_or_module_file
+                let grace = if kind is .Bar && match rest_top {
+                    .Some(c) => c is .CtxtTypeDefns { .. },
+                    .None => false,
+                } {
+                    2i32
+                } else if match rest_top {
+                    .Some(c) => match c {
+                        .CtxtTypeDefns { pos: pos_type, .. } => offside_pos.col == pos_type.col && !tup_is_type_seq_elem_cont(token_tup),
+                        _ => false,
+                    },
+                    .None => false,
+                } {
+                    -1i32
+                } else if match rest_top {
+                    .Some(c) => match c {
+                        .CtxtNamespaceBody { pos: pos_ns } => offside_pos.col == pos_ns.col && kind is .Namespace,
+                        _ => false,
+                    },
+                    .None => false,
+                } {
+                    -1i32
+                } else if tup_is_infix(token_tup) {
+                    infix_token_length(token) + 1i32
+                } else {
+                    0i32
+                }
+                if semi_triggers || token_start_col + grace < offside_pos.col {
+                    s.pop_ctxt()
+                    if add_block_end is .AddBlockEnd {
+                        let r = last_token_end_range(s.file_index, token_tup.last)
+                        return s.insert_token_at(token_tup, .OffsideBlockEnd, make_range_payload("__range", r))
+                    } else if add_block_end is .AddOneSidedBlockEnd {
+                        let r = last_token_end_range(s.file_index, token_tup.last)
+                        return s.insert_token_at(token_tup, .OffsideRightBlockEnd, make_range_payload("__range", r))
+                    } else {
+                        return s.reprocess(token_tup, use_block_rule)
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtVanilla
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtVanilla { pos: offside_pos, .. } => {
+                if is_semi_semi || token_start_col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // SeqBlock special: [< ... >] then decl
+    if kind is .GreaterRBrack {
+        if s.top_ctxt() is .Some(top) {
+            match top {
+                .CtxtSeqBlock { first, pos: offside_pos, add_block_end } => {
+                    if first is .NotFirstInSeqBlock {
+                        s.replace_ctxt(
+                            token_tup,
+                            .CtxtSeqBlock { first: .FirstInSeqBlock, pos: offside_pos, add_block_end },
+                        )
+                        return s.reprocess(token_tup, false)
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+
+    // SeqBlock first item
+    if use_block_rule {
+        if s.top_ctxt() is .Some(top) {
+            match top {
+                .CtxtSeqBlock { first, pos: offside_pos, add_block_end } => {
+                    if first is .FirstInSeqBlock {
+                        s.replace_ctxt(
+                            token_tup,
+                            .CtxtSeqBlock { first: .NotFirstInSeqBlock, pos: offside_pos, add_block_end },
+                        )
+                        return s.reprocess(token_tup, false)
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+
+    // SeqBlock subsequent item: insert OBLOCKSEP on exact alignment
+    if use_block_rule {
+        if s.top_ctxt() is .Some(top) {
+            match top {
+                .CtxtSeqBlock { first, pos: offside_pos, add_block_end } => {
+                    if first is .NotFirstInSeqBlock {
+                        let rest_top = s.ctxt_at_depth(1u64)
+                        let is_type_ctxt = match rest_top {
+                            .Some(c) => c is .CtxtTypeDefns { .. },
+                            .None => false,
+                        }
+                        let is_ns_ctxt = match rest_top {
+                            .Some(c) => c is .CtxtNamespaceBody { .. },
+                            .None => false,
+                        }
+                        let skip = if is_ns_ctxt {
+                            kind is .Namespace
+                        } else if is_type_ctxt {
+                            tup_is_type_seq_elem_cont(token_tup)
+                        } else {
+                            tup_is_seq_elem_cont(token_tup)
+                        }
+                        if !skip && token_start_col == offside_pos.col
+                            && token_start_pos.line != offside_pos.line
+                        {
+                            s.replace_ctxt(
+                                token_tup,
+                                .CtxtSeqBlock { first: .FirstInSeqBlock, pos: offside_pos, add_block_end },
+                            )
+                            return s.insert_token_prev_to_current(token_tup, .OffsideBlockSep, .None)
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+
+    // Offside rule for CtxtLetDecl(true)
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtLetDecl { block_let, pos: offside_pos } => {
+                if block_let {
+                    let col = if relax || tup_is_let_cont(token_tup) {
+                        token_start_col + 1i32
+                    } else {
+                        token_start_col
+                    }
+                    if is_semi_semi || col <= offside_pos.col {
+                        s.pop_ctxt()
+                        return s.insert_token_at(token_tup, .OffsideDeclEnd, .RangeBool { range: last_token_end_range(s.file_index, token_tup.last), flag: false })
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtDo
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtDo { pos: offside_pos } => {
+                let col = if tup_is_do_cont(token_tup) { token_start_col + 1i32 } else { token_start_col }
+                if is_semi_semi || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.insert_token_at(token_tup, .OffsideDeclEnd, .RangeBool { range: last_token_end_range(s.file_index, token_tup.last), flag: false })
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtInterfaceHead
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtInterfaceHead { pos: offside_pos } => {
+                let col = if relax || tup_is_interface_cont(token_tup) {
+                    token_start_col + 1i32
+                } else {
+                    token_start_col
+                }
+                if is_semi_semi || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtTypeDefns
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtTypeDefns { pos: offside_pos, .. } => {
+                let col = if relax || tup_is_type_cont(token_tup) {
+                    token_start_col + 1i32
+                } else {
+                    token_start_col
+                }
+                if is_semi_semi || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtModuleBody
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtModuleBody { pos: offside_pos, whole_file } => {
+                let col = if relax { token_start_col + 1i32 } else { token_start_col }
+                if (is_semi_semi && !whole_file) || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtNamespaceBody
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtNamespaceBody { pos: offside_pos } => {
+                let col = if relax || tup_is_namespace_cont(token_tup) {
+                    token_start_col + 1i32
+                } else {
+                    token_start_col
+                }
+                if col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtException
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtException { pos: offside_pos } => {
+                let col = if relax { token_start_col + 1i32 } else { token_start_col }
+                if is_semi_semi || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtMemberBody
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtMemberBody { pos: offside_pos } => {
+                if is_semi_semi || token_start_col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.insert_token_at(token_tup, .OffsideDeclEnd, .RangeBool { range: last_token_end_range(s.file_index, token_tup.last), flag: false })
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtMemberHead
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtMemberHead { pos: offside_pos } => {
+                let col = if relax { token_start_col + 1i32 } else { token_start_col }
+                if is_semi_semi || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtIf
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtIf { pos: offside_pos } => {
+                let col = if relax || tup_is_if_cont(token_tup) {
+                    token_start_col + 1i32
+                } else {
+                    token_start_col
+                }
+                if is_semi_semi || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtWithAsLet
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtWithAsLet { pos: offside_pos } => {
+                let col = if relax || tup_is_let_cont(token_tup) {
+                    token_start_col + 1i32
+                } else {
+                    token_start_col
+                }
+                if is_semi_semi || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.insert_token_at(token_tup, .OffsideEnd, .None)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtWithAsAugment
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtWithAsAugment { pos: offside_pos } => {
+                let col = if relax || tup_is_with_augment_cont(token_tup) {
+                    token_start_col + 1i32
+                } else {
+                    token_start_col
+                }
+                if is_semi_semi || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.insert_token_at(token_tup, .OffsideDeclEnd, .RangeBool { range: last_token_end_range(s.file_index, token_tup.last), flag: false })
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtMatch
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtMatch { pos: offside_pos } => {
+                let col = if relax || tup_is_match_cont(token_tup) {
+                    token_start_col + 1i32
+                } else {
+                    token_start_col
+                }
+                if is_semi_semi || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtFor
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtFor { pos: offside_pos } => {
+                let col = if relax || tup_is_for_cont(token_tup) {
+                    token_start_col + 1i32
+                } else {
+                    token_start_col
+                }
+                if is_semi_semi || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtWhile
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtWhile { pos: offside_pos } => {
+                let col = if relax || tup_is_while_cont(token_tup) {
+                    token_start_col + 1i32
+                } else {
+                    token_start_col
+                }
+                if is_semi_semi || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtWhen
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtWhen { pos: offside_pos } => {
+                let col = if relax { token_start_col + 1i32 } else { token_start_col }
+                if is_semi_semi || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtFun
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtFun { pos: offside_pos } => {
+                if is_semi_semi || token_start_col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.insert_token_at(token_tup, .OffsideEnd, .None)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtFunction
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtFunction { pos: offside_pos } => {
+                if is_semi_semi || token_start_col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtTry
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtTry { pos: offside_pos } => {
+                let col = if relax || tup_is_try_cont(token_tup) {
+                    token_start_col + 1i32
+                } else {
+                    token_start_col
+                }
+                if is_semi_semi || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtThen
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtThen { pos: offside_pos } => {
+                let col = if relax || tup_is_then_cont(token_tup) {
+                    token_start_col + 1i32
+                } else {
+                    token_start_col
+                }
+                if is_semi_semi || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtElse
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtElse { pos: offside_pos } => {
+                let col = if relax { token_start_col + 1i32 } else { token_start_col }
+                if is_semi_semi || col <= offside_pos.col {
+                    s.pop_ctxt()
+                    return s.reprocess(token_tup, use_block_rule)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // Offside rule for CtxtMatchClauses
+    if s.top_ctxt() is .Some(top) {
+        match top {
+            .CtxtMatchClauses { leading_bar, pos: offside_pos } => {
+                let cond = if is_semi_semi {
+                    true
+                } else if kind is .Bar {
+                    let cond1 = token_start_col + (if leading_bar { 0i32 } else { 2i32 }) < offside_pos.col
+                    let cond2 = token_start_col + (if leading_bar { 1i32 } else { 2i32 }) < offside_pos.col
+                    if cond1 != cond2 {
+                        let msg = util.fscomp.lexflt_separator_tokens_of_pattern_match_misaligned()
+                        let (st, en) = tup_pos_of(token_tup)
+                        s.report_error_at(st, en, msg, 58u32, .Error)
+                    }
+                    cond1
+                } else {
+                    let adj = if leading_bar { -1i32 } else { 1i32 }
+                    token_start_col + adj < offside_pos.col
+                }
+                if cond {
+                    s.pop_ctxt()
+                    return s.insert_token_at(token_tup, .OffsideEnd, .None)
+                }
+            }
+            _ => ()
+        }
+    }
+
+    // NAMESPACE ... ~~~> CtxtNamespaceHead
+    if kind is .Namespace && s.offside_stack.len() > 0u64 {
+        s.push_ctxt(token_tup, .CtxtNamespaceHead { pos: token_start_pos, prev_kind: kind, prev_flag: tflag })
+        return s.ret_tup(token_tup, token)
+    }
+
+    // MODULE ... ~~~> CtxtModuleHead
+    if kind is .Module && s.offside_stack.len() > 0u64 {
+        s.check_for_invalid_decls("MODULE", token_tup, token_start_pos)
+        s.insert_coming_soon_tokens(
+            "MODULE",
+            "__token_MODULE_COMING_SOON",
+            "__token_MODULE_IS_HERE",
+            token_tup,
+        )
+        let is_nested = s.offside_stack.len() != 1u64
+        s.push_ctxt(
+            token_tup,
+            .CtxtModuleHead {
+                pos: token_start_pos
+                prev_kind: kind
+                prev_flag: tflag
+                lexing_attrs: false
+                is_nested
+            },
+        )
+        return s.hw_token_fetch(use_block_rule)
+    }
+
+    // EXCEPTION ... ~~~> CtxtException
+    if kind is .Exception && s.offside_stack.len() > 0u64 {
+        s.check_for_invalid_decls("EXCEPTION", token_tup, token_start_pos)
+        s.push_ctxt(token_tup, .CtxtException { pos: token_start_pos })
+        return s.ret_tup(token_tup, token)
+    }
+
+    // LET in a member head
+    if kind is .Let && s.offside_stack.len() > 0u64 {
+        let top_opt = s.top_ctxt()
+        match top_opt {
+            .Some(top) => {
+                match top {
+                    .CtxtMemberHead { pos: member_pos } => {
+                        let is_use = tflag
+                        s.pop_ctxt()
+                        s.push_ctxt(token_tup, .CtxtLetDecl { block_let: true, pos: member_pos })
+                        return s.ret_tup(token_tup, with_kind_bool(token, .OffsideLet, is_use))
+                    }
+                    _ => {
+                        let block_let = top is .CtxtSeqBlock { .. } || top is .CtxtMatchClauses { .. }
+                        let is_use = tflag
+                        s.push_ctxt(token_tup, .CtxtLetDecl { block_let, pos: token_start_pos })
+                        if block_let {
+                            return s.ret_tup(token_tup, with_kind_bool(token, .OffsideLet, is_use))
+                        }
+                        return s.ret_tup(token_tup, token)
+                    }
+                }
+            }
+            .None => ()
+        }
+    }
+
+    // BINDER (let!/use!/...)
+    if kind is .Binder && s.offside_stack.len() > 0u64 {
+        if s.top_ctxt() is .Some(top) {
+            let block_let = top is .CtxtSeqBlock { .. }
+            let binder_text = tok_text(token)
+            s.push_ctxt(token_tup, .CtxtLetDecl { block_let, pos: token_start_pos })
+            if block_let {
+                return s.ret_tup(token_tup, with_kind_text(token, .OffsideBinder, binder_text))
+            }
+            return s.ret_tup(token_tup, token)
+        }
+    }
+
+    // AND_BANG
+    if kind is .AndBang && s.offside_stack.len() > 0u64 {
+        if s.top_ctxt() is .Some(top) {
+            let block_let = top is .CtxtSeqBlock { .. }
+            let is_use = tflag
+            s.push_ctxt(token_tup, .CtxtLetDecl { block_let, pos: token_start_pos })
+            if block_let {
+                return s.ret_tup(token_tup, with_kind_bool(token, .OAndBang, is_use))
+            }
+            return s.ret_tup(token_tup, token)
+        }
+    }
+
+    // member/val/... closing an existing member body before starting a new member
+    if (kind is .Val || kind is .Static || kind is .Abstract || kind is .Member
+        || kind is .Override || kind is .Default)
+        && s.there_is_member_body_on_stack_to_pop()
+    {
+        return s.push_member_body_pop_if_needed(token_tup, use_block_rule)
+    }
+
+    // static member / val / ... heading a member
+    if kind is .Val || kind is .Static || kind is .Abstract || kind is .Member
+        || kind is .Override || kind is .Default
+    {
+        if s.offside_stack.len() > 0u64 {
+            if s.top_ctxt() is .Some(top) {
+                if !(top is .CtxtMemberHead { .. }) {
+                    s.push_ctxt(token_tup, .CtxtMemberHead { pos: token_start_pos })
+                    return s.ret_tup(token_tup, token)
+                }
+            }
+        }
+    }
+
+    // public/private/internal new
+    if kind is .Public || kind is .Private || kind is .Internal {
+        if s.offside_stack.len() > 0u64 {
+            let look = s.peek_next_token_tup()
+            if look.tok.kind is .New {
+                s.push_ctxt(token_tup, .CtxtMemberHead { pos: token_start_pos })
+                return s.ret_tup(token_tup, token)
+            }
+        }
+    }
+
+    // new(
+    if kind is .New && s.offside_stack.len() > 0u64 {
+        let look = s.peek_next_token_tup()
+        if look.tok.kind is .LParen {
+            if s.top_ctxt() is .Some(top) {
+                if !(top is .CtxtMemberHead { .. }) {
+                    s.push_ctxt(token_tup, .CtxtMemberHead { pos: token_start_pos })
+                    return s.ret_tup(token_tup, token)
+                }
+            }
+        }
+    }
+
+    // '=' after let
+    if kind is .Equals {
+        if s.top_ctxt() is .Some(top) {
+            match top {
+                .CtxtLetDecl { .. } => {
+                    s.push_ctxt_seq_block(token_tup, .AddBlockEnd)
+                    return s.ret_tup(token_tup, token)
+                }
+                .CtxtTypeDefns { pos: type_pos, .. } => {
+                    s.replace_ctxt_ignore_indent(
+                        token_tup,
+                        .CtxtTypeDefns { pos: type_pos, equals_end: .Some(token_tup.end) },
+                    )
+                    s.push_ctxt_seq_block(token_tup, .AddBlockEnd)
+                    return s.ret_tup(token_tup, token)
+                }
+                _ => ()
+            }
+        }
+    }
+
+    // lazy / assert
+    if kind is .Lazy || kind is .Assert {
+        if s.is_control_flow_or_not_same_line(token_tup) {
+            s.push_ctxt_seq_block(token_tup, .AddBlockEnd)
+            let k: TokenKind = if kind is .Lazy { .OffsideLazy } else { .OffsideAssert }
+            return s.ret_tup(token_tup, with_kind(token, k))
+        }
+        return s.ret_tup(token_tup, token)
+    }
+
+    // record/object 'with' or '{ x = ... }'
+    if kind is .Equals {
+        let matches = if s.top_ctxt() is .Some(top) && top is .CtxtWithAsLet { .. } {
+            true
+        } else {
+            match s.ctxt_at_depth(0u64) {
+                .Some(.CtxtVanilla { is_long_ident_equals: true, .. }) => match s.ctxt_at_depth(1u64) {
+                    .Some(.CtxtSeqBlock { .. }) => match s.ctxt_at_depth(2u64) {
+                        .Some(c) => c is .CtxtWithAsLet { .. } || match c {
+                            .CtxtParen { kind, .. } => kind is .LBrace || kind is .LBraceBar,
+                            _ => false,
+                        },
+                        .None => false,
+                    },
+                    _ => false,
+                },
+                _ => false,
+            }
+        }
+        if matches {
+            if s.is_control_flow_or_not_same_line(token_tup) {
+                s.push_ctxt_seq_block(token_tup, .AddBlockEnd)
+            } else {
+                s.push_ctxt_seq_block(token_tup, .NoAddBlockEnd)
+            }
+            return s.ret_tup(token_tup, token)
+        }
+    }
+
+    // member = ... -> member body
+    if kind is .Equals {
+        if s.top_ctxt() is .Some(top) {
+            match top {
+                .CtxtMemberHead { pos: offside_pos } => {
+                    s.replace_ctxt(token_tup, .CtxtMemberBody { pos: offside_pos })
+                    s.push_ctxt_seq_block(token_tup, .AddBlockEnd)
+                    return s.ret_tup(token_tup, token)
+                }
+                _ => ()
+            }
+        }
+    }
+
+    // opening parens / sig / interpolated string begin
+    let is_l_expr_paren = kind_token_l_expr_paren(kind, tflag)
+    if is_l_expr_paren || kind is .Sig || kind is .InterpStringBeginPart {
+        let pos = if kind is .InterpStringBeginPart { token_tup.end } else { token_start_pos }
+        s.push_ctxt(token_tup, .CtxtParen { kind, flag: tflag, pos })
+        s.push_ctxt_seq_block(token_tup, .NoAddBlockEnd)
+        return s.ret_tup(token_tup, token)
+    }
+
+    // struct in module/type definition
+    if kind is .Struct {
+        let matches = match s.ctxt_at_depth(0u64) {
+            .Some(.CtxtSeqBlock { .. }) => match s.ctxt_at_depth(1u64) {
+                .Some(c) => c is .CtxtModuleBody { .. } || c is .CtxtTypeDefns { .. },
+                .None => false,
+            },
+            _ => false,
+        }
+        if matches {
+            s.push_ctxt(token_tup, .CtxtParen { kind, flag: tflag, pos: token_start_pos })
+            s.push_ctxt_seq_block(token_tup, .NoAddBlockEnd)
+            return s.ret_tup(token_tup, token)
+        }
+    }
+
+    // arrow '->' starts a one-sided block
+    if kind is .RArrow {
+        let matches = match s.ctxt_at_depth(0u64) {
+            .Some(top) => {
+                if top is .CtxtWhile { .. } || top is .CtxtFor { .. } || top is .CtxtWhen { .. }
+                    || top is .CtxtMatchClauses { .. } || top is .CtxtFun { .. }
+                {
+                    true
+                } else if top is .CtxtSeqBlock { .. } {
+                    match s.ctxt_at_depth(1u64) {
+                        .Some(c) => {
+                            if c is .CtxtParen { .. } {
+                                match c {
+                                    .CtxtParen { kind: pk, .. } => pk is .LBrack || pk is .LBrace
+                                        || pk is .LBraceBar || pk is .LBrackBar,
+                                    _ => false,
+                                }
+                            } else {
+                                c is .CtxtDo { .. } || c is .CtxtWhile { .. } || c is .CtxtFor { .. }
+                                    || c is .CtxtWhen { .. } || c is .CtxtMatchClauses { .. }
+                                    || c is .CtxtTry { .. } || c is .CtxtThen { .. } || c is .CtxtElse { .. }
+                            }
+                        }
+                        .None => false,
+                    }
+                } else {
+                    false
+                }
+            }
+            .None => false,
+        }
+        if matches {
+            s.push_ctxt_seq_block(token_tup, .AddOneSidedBlockEnd)
+            return s.ret_tup(token_tup, token)
+        }
+    }
+
+    // '<-' starts a block when control flow or not same line
+    if kind is .LArrow {
+        if s.is_control_flow_or_not_same_line(token_tup) {
+            s.push_ctxt_seq_block(token_tup, .AddBlockEnd)
+            return s.ret_tup(token_tup, token)
+        }
+    }
+
+    // do / do!
+    if kind is .Do || kind is .DoBang {
+        s.push_ctxt(token_tup, .CtxtDo { pos: token_start_pos })
+        s.try_push_ctxt_seq_block(token_tup, .AddBlockEnd)
+        let k: TokenKind = if kind is .Do { .OffsideDo } else { .OffsideDoBang }
+        return s.ret_tup(token_tup, with_kind(token, k))
+    }
+
+    // infix operator at end of line starts a new block
+    if tup_is_infix(token_tup) && !s.is_same_line(token_tup) {
+        let top_is_match_clauses = match s.top_ctxt() {
+            .Some(c) => c is .CtxtMatchClauses { .. },
+            .None => false,
+        }
+        if !top_is_match_clauses {
+            s.push_ctxt_seq_block(token_tup, .NoAddBlockEnd)
+            return s.ret_tup(token_tup, token)
+        }
+    }
+
+    // with in try/match
+    if kind is .With {
+        let top_try_or_match = match s.top_ctxt() {
+            .Some(c) => c is .CtxtTry { .. } || c is .CtxtMatch { .. },
+            .None => false,
+        }
+        if top_try_or_match {
+            let look = s.peek_next_token_tup()
+            let look_start = tup_start_pos(look)
+            let leading_bar = look.tok.kind is .Bar
+            let _ = s.try_push_ctxt(
+                true,
+                false,
+                look,
+                .CtxtMatchClauses { leading_bar, pos: look_start },
+            )
+            return s.ret_tup(token_tup, with_kind(token, .OffsideWith))
+        }
+    }
+
+    // finally in try
+    if kind is .Finally {
+        let top_try = match s.top_ctxt() {
+            .Some(c) => c is .CtxtTry { .. },
+            .None => false,
+        }
+        if top_try {
+            s.push_ctxt_seq_block(token_tup, .AddBlockEnd)
+            return s.ret_tup(token_tup, token)
+        }
+    }
+
+    // with for exception/type/interface/member augmentation
+    if kind is .With {
+        let lim_opt: Option<Context> = {
+            let r: Option<Context> = .None
+            match s.top_ctxt() {
+                .Some(top) => {
+                    if top is .CtxtException { .. } || top is .CtxtTypeDefns { .. }
+                        || top is .CtxtMemberHead { .. } || top is .CtxtInterfaceHead { .. }
+                        || top is .CtxtMemberBody { .. }
+                    {
+                        r = .Some(top)
+                    } else if top is .CtxtSeqBlock { .. } {
+                        match s.ctxt_at_depth(1u64) {
+                            .Some(c) => match c {
+                                .CtxtParen { kind: pk, .. } => {
+                                    if pk is .LBrace || pk is .LBraceBar { r = .Some(top) }
+                                }
+                                _ => ()
+                            },
+                            .None => ()
+                        }
+                    }
+                }
+                .None => ()
+            }
+            r
+        }
+        if lim_opt is .Some(limCtxt) {
+            let look = s.peek_next_token_tup()
+            let look_start = tup_start_pos(look)
+            let lk = look.tok.kind
+            let special = lk is .RBrace || lk is .Identifier || lk is .DotDotDot
+                || lk is .Public || lk is .Private || lk is .Internal || lk is .Inline
+            if special {
+                let offside_pos = if look_start.col > token_tup.end.col {
+                    token_start_pos
+                } else {
+                    ctxt_start_pos(limCtxt)
+                }
+                s.push_ctxt(token_tup, .CtxtWithAsLet { pos: offside_pos })
+                let next_tup = s.pop_next_token_tup()
+                let is_followed = s.is_long_ident_equals(next_tup.tok.kind)
+                    || next_tup.tok.kind is .DotDotDot
+                s.delay(next_tup)
+                if is_followed {
+                    s.push_ctxt_seq_block(token_tup, .NoAddBlockEnd)
+                }
+                return s.ret_tup(token_tup, with_kind(token, .OffsideWith))
+            }
+            if lk is .LBrackLess && look_start.line == token_tup.start.line {
+                s.push_ctxt(token_tup, .CtxtWithAsLet { pos: token_start_pos })
+                return s.ret_tup(token_tup, with_kind(token, .OffsideWith))
+            }
+            if look_start.col <= ctxt_start_pos(limCtxt).col && limCtxt is .CtxtInterfaceHead { .. } {
+                return s.ret_tup(token_tup, token)
+            }
+            let offside_pos = ctxt_start_pos(limCtxt)
+            s.push_ctxt(token_tup, .CtxtWithAsAugment { pos: offside_pos })
+            s.push_ctxt_seq_block(token_tup, .AddBlockEnd)
+            return s.ret_tup(token_tup, token)
+        }
+    }
+
+    // default WITH (type augmentation)
+    if kind is .With {
+        s.push_ctxt(token_tup, .CtxtWithAsAugment { pos: token_start_pos })
+        s.try_push_ctxt_seq_block(token_tup, .AddBlockEnd)
+        return s.ret_tup(token_tup, token)
+    }
+
+    // FUNCTION
+    if kind is .Function {
+        let look = s.peek_next_token_tup()
+        let look_start = tup_start_pos(look)
+        let leading_bar = look.tok.kind is .Bar
+        s.push_ctxt(token_tup, .CtxtFunction { pos: token_start_pos })
+        s.push_ctxt(look, .CtxtMatchClauses { leading_bar, pos: look_start })
+        return s.ret_tup(token_tup, with_kind(token, .OffsideFunction))
+    }
+
+    // THEN
+    if kind is .Then {
+        s.push_ctxt(token_tup, .CtxtThen { pos: token_start_pos })
+        s.push_ctxt_seq_block(token_tup, .AddBlockEnd)
+        return s.ret_tup(token_tup, with_kind(token, .OffsideThen))
+    }
+
+    // ELSE (and ELSE IF -> ELIF)
+    if kind is .Else {
+        let look = s.peek_next_token_tup()
+        let (look_start, look_end) = tup_pos_of(look)
+        if look.tok.kind is .If && s.is_same_line(token_tup) {
+            let _ = s.pop_next_token_tup()
+            s.push_ctxt(token_tup, .CtxtIf { pos: token_start_pos })
+            let elif_tok = with_kind(token, .Elif)
+            return s.ret_range(elif_tok, token_start_pos, look_end)
+        }
+        s.push_ctxt(token_tup, .CtxtElse { pos: token_start_pos })
+        s.push_ctxt_seq_block(token_tup, .AddBlockEnd)
+        return s.ret_tup(token_tup, with_kind(token, .OffsideElse))
+    }
+
+    // IF / ELIF
+    if kind is .If || kind is .Elif {
+        s.push_ctxt(token_tup, .CtxtIf { pos: token_start_pos })
+        return s.ret_tup(token_tup, token)
+    }
+
+    // MATCH / MATCH!
+    if kind is .Match || kind is .MatchBang {
+        s.push_ctxt(token_tup, .CtxtMatch { pos: token_start_pos })
+        return s.ret_tup(token_tup, token)
+    }
+
+    // FOR
+    if kind is .For {
+        s.push_ctxt(token_tup, .CtxtFor { pos: token_start_pos })
+        return s.ret_tup(token_tup, token)
+    }
+
+    // WHILE / WHILE!
+    if kind is .While || kind is .WhileBang {
+        s.push_ctxt(token_tup, .CtxtWhile { pos: token_start_pos })
+        return s.ret_tup(token_tup, token)
+    }
+
+    // WHEN in a sequence block
+    if kind is .When {
+        let in_seq = match s.top_ctxt() {
+            .Some(c) => c is .CtxtSeqBlock { .. },
+            .None => false,
+        }
+        if in_seq {
+            s.push_ctxt(token_tup, .CtxtWhen { pos: token_start_pos })
+            return s.ret_tup(token_tup, token)
+        }
+    }
+
+    // FUN
+    if kind is .Fun {
+        s.push_ctxt(token_tup, .CtxtFun { pos: token_start_pos })
+        return s.ret_tup(token_tup, with_kind(token, .OffsideFun))
+    }
+
+    // type I = interface .... end
+    if kind is .Interface {
+        let mut_handled = false
+        match s.ctxt_at_depth(0u64) {
+            .Some(.CtxtSeqBlock { .. }) => {
+                match s.ctxt_at_depth(1u64) {
+                    .Some(.CtxtTypeDefns { pos: type_pos, equals_end: .Some(equals_end) }) => {
+                        if token_tup.last == equals_end {
+                            let allow_deindent = token_tup.end.line == equals_end.line
+                            let look = s.peek_next_token_tup()
+                            let look_start = tup_start_pos(look)
+                            let lk = look.tok.kind
+                            let ok = if lk is .End {
+                                look_start.col >= type_pos.col
+                            } else if lk is .Default || lk is .Override || lk is .Interface
+                                || lk is .New || lk is .Type || lk is .Static || lk is .Member
+                                || lk is .Abstract || lk is .Inherit || lk is .LBrackLess
+                            {
+                                let limit_pos = if allow_deindent { type_pos } else { token_start_pos }
+                                look_start.col >= limit_pos.col + 1i32
+                            } else {
+                                false
+                            }
+                            if ok {
+                                s.push_ctxt(token_tup, .CtxtParen { kind, flag: tflag, pos: token_start_pos })
+                                s.push_ctxt_seq_block(token_tup, .AddBlockEnd)
+                                return s.ret_tup(token_tup, token)
+                            }
+                        }
+                    }
+                    _ => ()
+                }
+            }
+            _ => ()
+        }
+        if !mut_handled {
+            s.push_ctxt(token_tup, .CtxtInterfaceHead { pos: token_start_pos })
+            return s.ret_tup(token_tup, with_kind(token, .OffsideInterfaceMember))
+        }
+    }
+
+    // CLASS
+    if kind is .Class {
+        s.push_ctxt(token_tup, .CtxtParen { kind, flag: tflag, pos: token_start_pos })
+        s.push_ctxt_seq_block(token_tup, .AddBlockEnd)
+        return s.ret_tup(token_tup, token)
+    }
+
+    // TYPE
+    if kind is .Type {
+        s.check_for_invalid_decls("TYPE", token_tup, token_start_pos)
+        s.insert_coming_soon_tokens("TYPE", "__token_TYPE_COMING_SOON", "__token_TYPE_IS_HERE", token_tup)
+        s.push_ctxt(token_tup, .CtxtTypeDefns { pos: token_start_pos, equals_end: .None })
+        return s.hw_token_fetch(use_block_rule)
+    }
+
+    // TRY
+    if kind is .Try {
+        s.push_ctxt(token_tup, .CtxtTry { pos: token_start_pos })
+        s.push_ctxt_seq_block(token_tup, .AddOneSidedBlockEnd)
+        return s.ret_tup(token_tup, token)
+    }
+
+    // OBLOCKBEGIN
+    if kind is .OffsideBlockBegin {
+        return s.ret_tup(token_tup, token)
+    }
+
+    // OPEN
+    if kind is .Open && s.offside_stack.len() > 0u64 {
+        s.check_for_invalid_decls("OPEN", token_tup, token_start_pos)
+        return s.ret_tup(token_tup, token)
+    }
+
+    // ODUMMY internal marker
+    if token_tup.is_dummy {
+        return s.hw_token_fetch(use_block_rule)
+    }
+
+    // BAR before NULL under nullness checking
+    if kind is .Bar && s.supports_nullness() {
+        let look = s.peek_next_token_tup()
+        if look.tok.kind is .Null {
+            let mk = s.make_token(.Unknown, .None, token_tup.start, token_tup.end)
+            mk.text = "__token_BAR_JUST_BEFORE_NULL"
+            s.prev_was_atomic_end = false
+            return mk
+        }
+    }
+
+    // Ordinary tokens start a vanilla block
+    let in_seq_block = match s.top_ctxt() {
+        .Some(c) => c is .CtxtSeqBlock { .. },
+        .None => false,
+    }
+    if in_seq_block {
+        let is_long_eq = s.is_long_ident_equals(kind)
+        s.push_ctxt(token_tup, .CtxtVanilla { pos: token_start_pos, is_long_ident_equals: is_long_eq })
+        return s.ret_tup(token_tup, token)
+    }
+
+    s.ret_tup(token_tup, token)
+}
+
+priv fn Filter.peek_initial(mut s: Filter) -> Tup {
+    let initial = s.pop_next_token_tup()
+    s.delay(initial)
+    s.initialized = true
+    let pos = tup_start_pos(initial)
+    s.offside_stack.push(.CtxtSeqBlock { first: .FirstInSeqBlock, pos, add_block_end: .NoAddBlockEnd })
+    initial
+}
+
+priv fn Filter.outer_pop_token(mut s: Filter) -> Token {
+    if s.outer_delayed.len() > 0u64 {
+        let n = s.outer_delayed.len() - 1u64
+        let t = s.outer_delayed[n].clone()
+        s.outer_delayed.truncate(n)
+        return t
+    }
+    s.hw_token_fetch(true)
+}
+
+priv fn Filter.get_token(mut s: Filter) -> Token {
+    if !s.initialized {
+        let _ = s.peek_initial()
+    }
+    let stop = false
+    while !stop {
+        let tok = s.outer_pop_token()
+        let special: Option<(str, str)> = match tok.kind {
+            .RBrace => .Some(("__token_RBRACE_COMING_SOON", "__token_RBRACE_IS_HERE")),
+            .RParen => .Some(("__token_RPAREN_COMING_SOON", "__token_RPAREN_IS_HERE")),
+            .OffsideBlockEnd => .Some(("__token_OBLOCKEND_COMING_SOON", "__token_OBLOCKEND_IS_HERE")),
+            _ => .None,
+        }
+        match special {
+            .Some((coming, is_here)) => {
+                let is_here_tok = s.make_token_like(tok, .Unknown, .None, spos_of_util(tok.range.start()), spos_of_util(tok.range.end()))
+                is_here_tok.text = is_here.clone()
+                s.outer_delayed.push(is_here_tok)
+                let i: i32 = 0
+                while i < 6 {
+                    let c = s.make_token_like(tok, .Unknown, .None, spos_of_util(tok.range.start()), spos_of_util(tok.range.end()))
+                    c.text = coming.clone()
+                    s.outer_delayed.push(c)
+                    i += 1
+                }
+                // The original closing token is dropped by the outer wrapper; fetch
+                // the next outer token (the first coming-soon marker).
+                continue
+            }
+            .None => return tok,
+        }
+    }
+    s.make_token(.Eof, .None, s.last_raw_end, s.last_raw_end)
+}
+
+pub struct FilteredTokenGroups {
+    pub tokens: Vec<Token>,
+    pub token_diags: Vec<Vec<LexDiagnostic>>,
+}
+
+/// Filter tokens while recording which lexer/filter diagnostics were emitted
+/// while producing each filtered token (reference lazy-lexer ordering).
+pub fn filter_tokens_with_token_diags(
+    tokens: Vec<Token>,
+    move raw_diags: Vec<Vec<LexDiagnostic>>,
+    opts: FilterOptions,
+) -> FilteredTokenGroups {
+    let s = Filter.new_with_raw_diags(tokens, move raw_diags, opts)
+    let out = Vec.new<Token>()
+    let groups = Vec.new<Vec<LexDiagnostic>>()
+    let done = false
+    while !done {
+        let start = s.diagnostics.len()
+        let t = s.get_token()
+        let ds = Vec.new<LexDiagnostic>()
+        let i = start
+        while i < s.diagnostics.len() {
+            ds.push(s.diagnostics[i].clone())
+            i += 1u64
+        }
+        let is_eof = t.kind is .Eof
+        out.push(t)
+        groups.push(ds)
+        if is_eof { break }
+    }
+    FilteredTokenGroups { tokens: out, token_diags: groups }
+}
+
+/// Filter an existing raw token list (typically from `tokenize` with
+/// `skip_trivia = false`, though skipped-trivia streams are accepted too).
+/// Set `FilterOptions.source` to the original source text to reproduce oracle
+/// synthetic token text/ranges.
+pub fn filter_tokens(tokens: Vec<Token>, opts: FilterOptions) -> LexResult {
+    let s = Filter.new(tokens, opts)
+    let out = Vec.new<Token>()
+    let done = false
+    while !done {
+        let t = s.get_token()
+        let finished = t.kind is .Eof
+        out.push(t)
+        if finished { break }
+    }
+    LexResult { tokens: out, diagnostics: s.diagnostics.clone() }
+}
+
+/// Tokenize and apply the offside/block-token transform (equivalent to the
+/// reference `FSharpLexer.Tokenize` with `UseLexFilter`). `opts.skip_trivia`
+/// is honoured for the underlying lexer pass.
+pub fn tokenize_filtered(source: str, opts: LexOptions) -> LexResult {
+    let raw = tokenize(source, opts)
+    let fopts = FilterOptions.default()
+    fopts.source = source.clone()
+    fopts.lang_version = opts.lang_version.clone()
+    fopts.compiling_fsharp_core = false
+    let filtered = filter_tokens(raw.tokens, fopts)
+    let diags = raw.diagnostics.clone()
+    for d in filtered.diagnostics.clone() {
+        diags.push(d.clone())
+    }
+    LexResult { tokens: filtered.tokens.clone(), diagnostics: diags }
+}

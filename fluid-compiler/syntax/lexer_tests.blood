@@ -1,0 +1,5346 @@
+/// Tests for the F# lexer port. Oracle-vector tests compare token dumps against
+/// `oracle tokens` (raw default mode, `--skip-trivia`, and selected `--define`
+/// combinations). Additional tests cover literal payloads, continuation/nesting
+/// state, lexer options, diagnostics and invalid input.
+namespace syntax
+
+priv fn hex_digit_lower(x: u32) -> str {
+    let digits = "0123456789abcdef"
+    digits[x.to_u64()..x.to_u64() + 1u64].clone()
+}
+
+priv fn escape_token_text(s: str) -> str {
+    let out = ""
+    for c: u32 in s.chars() {
+        if c == 92u32 { out.push("\\\\") }
+        else if c == 10u32 { out.push("\\n") }
+        else if c == 13u32 { out.push("\\r") }
+        else if c == 9u32 { out.push("\\t") }
+        else if c < 32u32 || c == 127u32 {
+            out.push("\\u")
+            out.push(hex_digit_lower((c >> 12u32) & 15u32))
+            out.push(hex_digit_lower((c >> 8u32) & 15u32))
+            out.push(hex_digit_lower((c >> 4u32) & 15u32))
+            out.push(hex_digit_lower(c & 15u32))
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+priv fn dump_token_line(t: Token) -> str {
+    let out = ""
+    let r = t.range
+    std.text.push_i64(mut out, r.start_line().to_i64())
+    out.push(":")
+    std.text.push_i64(mut out, (r.start_column() + 1i32).to_i64())
+    out.push("-")
+    std.text.push_i64(mut out, r.end_line().to_i64())
+    out.push(":")
+    std.text.push_i64(mut out, (r.end_column() + 1i32).to_i64())
+    out.push("\t")
+    out.push(token_kind_name(t.kind))
+    out.push("\t")
+    out.push(escape_token_text(t.text))
+    out
+}
+
+priv fn dump_tokens(source: str, skip_trivia: bool, defines: Vec<str>, lang_version: str) -> str {
+    let opts = LexOptions.default()
+    opts.skip_trivia = skip_trivia
+    opts.defines = defines.clone()
+    opts.lang_version = lang_version.clone()
+    let res = tokenize(source, opts)
+    let out = ""
+    let first = true
+    for t: Token in res.tokens {
+        let name = token_kind_name(t.kind)
+        if name != "None" {
+            if !first { out.push("\n") }
+            first = false
+            out.push(dump_token_line(t))
+        }
+    }
+    out
+}
+
+priv fn check_dump(label: str, source: str, skip_trivia: bool, defines: Vec<str>, lang_version: str, expected: str) {
+    let got = dump_tokens(source, skip_trivia, defines, lang_version)
+    let ok = got == expected
+    if !ok {
+        let _ = label
+    }
+    assert ok
+}
+
+priv fn lex_skip(src: str) -> LexResult {
+    let opts = LexOptions.default()
+    opts.skip_trivia = true
+    tokenize(src, opts)
+}
+
+priv fn lex_raw(src: str) -> LexResult {
+    let opts = LexOptions.default()
+    tokenize(src, opts)
+}
+
+priv fn has_diag(rs: LexResult, number: u32, severity: LexSeverity) -> bool {
+    let found = false
+    for d: LexDiagnostic in rs.diagnostics {
+        if d.number == number && d.severity == severity { found = true }
+    }
+    found
+}
+
+priv fn has_diag_msg(rs: LexResult, message: str, severity: LexSeverity) -> bool {
+    let found = false
+    for d: LexDiagnostic in rs.diagnostics {
+        if d.message == message && d.severity == severity { found = true }
+    }
+    found
+}
+
+priv fn has_token_text(rs: LexResult, text: str) -> bool {
+    let found = false
+    for t: Token in rs.tokens {
+        if t.text == text { found = true }
+    }
+    found
+}
+
+priv fn string_tokens(res: LexResult) -> Vec<Token> {
+    let out = Vec.new<Token>()
+    for t: Token in res.tokens {
+        let k = token_kind_name(t.kind)
+        if k == "String" || k == "ByteArray" { out.push(t.clone()) }
+    }
+    out
+}
+test "oracle 1: ops.fs raw" {
+    let src = r#"a ++ b ** c *** d /. e % f @@ g ^ h |> i || j && k != l <= m >= n = o $
+!x ~y +z .<< .+ .- .* .$ .? .. ... :> :?> :? := :::<
+<@ <@@ @> @@> @>|}
+"#
+    let expected = r#"1:1-1:2	Identifier	a
+1:2-1:3	WhitespaceTrivia	 
+1:3-1:5	PlusMinusOperator	++
+1:5-1:6	WhitespaceTrivia	 
+1:6-1:7	Identifier	b
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:10	InfixStarStarOperator	**
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:12	Identifier	c
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:16	InfixStarStarOperator	***
+1:16-1:17	WhitespaceTrivia	 
+1:17-1:18	Identifier	d
+1:18-1:19	WhitespaceTrivia	 
+1:19-1:21	InfixStarDivideModuloOperator	/.
+1:21-1:22	WhitespaceTrivia	 
+1:22-1:23	Identifier	e
+1:23-1:24	WhitespaceTrivia	 
+1:24-1:25	PercentOperator	%
+1:25-1:26	WhitespaceTrivia	 
+1:26-1:27	Identifier	f
+1:27-1:28	WhitespaceTrivia	 
+1:28-1:30	InfixAtHatOperator	@@
+1:30-1:31	WhitespaceTrivia	 
+1:31-1:32	Identifier	g
+1:32-1:33	WhitespaceTrivia	 
+1:33-1:34	InfixAtHatOperator	^
+1:34-1:35	WhitespaceTrivia	 
+1:35-1:36	Identifier	h
+1:36-1:37	WhitespaceTrivia	 
+1:37-1:39	InfixBarOperator	|>
+1:39-1:40	WhitespaceTrivia	 
+1:40-1:41	Identifier	i
+1:41-1:42	WhitespaceTrivia	 
+1:42-1:44	BarBar	||
+1:44-1:45	WhitespaceTrivia	 
+1:45-1:46	Identifier	j
+1:46-1:47	WhitespaceTrivia	 
+1:47-1:49	AmpersandAmpersand	&&
+1:49-1:50	WhitespaceTrivia	 
+1:50-1:51	Identifier	k
+1:51-1:52	WhitespaceTrivia	 
+1:52-1:54	InfixCompareOperator	!=
+1:54-1:55	WhitespaceTrivia	 
+1:55-1:56	Identifier	l
+1:56-1:57	WhitespaceTrivia	 
+1:57-1:59	InfixCompareOperator	<=
+1:59-1:60	WhitespaceTrivia	 
+1:60-1:61	Identifier	m
+1:61-1:62	WhitespaceTrivia	 
+1:62-1:64	InfixCompareOperator	>=
+1:64-1:65	WhitespaceTrivia	 
+1:65-1:66	Identifier	n
+1:66-1:67	WhitespaceTrivia	 
+1:67-1:68	Equals	=
+1:68-1:69	WhitespaceTrivia	 
+1:69-1:70	Identifier	o
+1:70-1:71	WhitespaceTrivia	 
+1:71-1:72	Dollar	$
+1:72-2:1	WhitespaceTrivia	\n
+2:1-2:2	PrefixOperator	!
+2:2-2:3	Identifier	x
+2:3-2:4	WhitespaceTrivia	 
+2:4-2:5	Reserved	~
+2:5-2:6	Identifier	y
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	PlusMinusOperator	+
+2:8-2:9	Identifier	z
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:13	InfixCompareOperator	.<<
+2:13-2:14	WhitespaceTrivia	 
+2:14-2:16	PlusMinusOperator	.+
+2:16-2:17	WhitespaceTrivia	 
+2:17-2:19	PlusMinusOperator	.-
+2:19-2:20	WhitespaceTrivia	 
+2:20-2:22	InfixStarDivideModuloOperator	.*
+2:22-2:23	WhitespaceTrivia	 
+2:23-2:25	InfixCompareOperator	.$
+2:25-2:26	WhitespaceTrivia	 
+2:26-2:27	Dot	.
+2:27-2:28	QuestionMark	?
+2:28-2:29	WhitespaceTrivia	 
+2:29-2:31	DotDot	..
+2:31-2:32	WhitespaceTrivia	 
+2:32-2:35	DotDotDot	...
+2:35-2:36	WhitespaceTrivia	 
+2:36-2:38	ColonGreater	:>
+2:38-2:39	WhitespaceTrivia	 
+2:39-2:42	ColonQuestionMarkGreater	:?>
+2:42-2:43	WhitespaceTrivia	 
+2:43-2:45	ColonQuestionMark	:?
+2:45-2:46	WhitespaceTrivia	 
+2:46-2:48	ColonEquals	:=
+2:48-2:49	WhitespaceTrivia	 
+2:49-2:51	ColonColon	::
+2:51-2:52	Colon	:
+2:52-2:53	Less	<
+2:53-3:1	WhitespaceTrivia	\n
+3:1-3:3	LeftQuote	<@
+3:3-3:4	WhitespaceTrivia	 
+3:4-3:7	LeftQuote	<@@
+3:7-3:8	WhitespaceTrivia	 
+3:8-3:10	RightQuote	@>
+3:10-3:11	WhitespaceTrivia	 
+3:11-3:14	RightQuote	@@>
+3:14-3:15	WhitespaceTrivia	 
+3:15-3:19	RQuoteBarRightBrace	@>|}
+3:19-4:1	WhitespaceTrivia	\n"#
+    check_dump(r#"ops.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 2: punct.fs raw" {
+    let src = r#"( ) [ ] { } [| |] {| |} [< >] < > >] >|} >|] |] |} ; ;; , . .. ... .[] .() .[]<- .()<- .[,] .[,,] .[..] ->
+<- = == <> & && || ! ~ ? ?? * ** + - / % :: : :> :?> :? := # $ %% ;;; ' " ...
+"#
+    let expected = r#"1:1-1:2	LeftParenthesis	(
+1:2-1:3	WhitespaceTrivia	 
+1:3-1:4	RightParenthesis	)
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	LeftBracket	[
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	RightBracket	]
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	LeftBrace	{
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:12	RightBrace	}
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:15	LeftBracketBar	[|
+1:15-1:16	WhitespaceTrivia	 
+1:16-1:18	BarRightBracket	|]
+1:18-1:19	WhitespaceTrivia	 
+1:19-1:21	LeftBraceBar	{|
+1:21-1:22	WhitespaceTrivia	 
+1:22-1:24	BarRightBrace	|}
+1:24-1:25	WhitespaceTrivia	 
+1:25-1:27	LeftBracketLess	[<
+1:27-1:28	WhitespaceTrivia	 
+1:28-1:30	GreaterRightBracket	>]
+1:30-1:31	WhitespaceTrivia	 
+1:31-1:32	Less	<
+1:32-1:33	WhitespaceTrivia	 
+1:33-1:34	Greater	>
+1:34-1:35	WhitespaceTrivia	 
+1:35-1:37	GreaterRightBracket	>]
+1:37-1:38	WhitespaceTrivia	 
+1:38-1:41	GreaterBarRightBrace	>|}
+1:41-1:42	WhitespaceTrivia	 
+1:42-1:45	GreaterBarRightBracket	>|]
+1:45-1:46	WhitespaceTrivia	 
+1:46-1:48	BarRightBracket	|]
+1:48-1:49	WhitespaceTrivia	 
+1:49-1:51	BarRightBrace	|}
+1:51-1:52	WhitespaceTrivia	 
+1:52-1:53	Semicolon	;
+1:53-1:54	WhitespaceTrivia	 
+1:54-1:56	SemicolonSemicolon	;;
+1:56-1:57	WhitespaceTrivia	 
+1:57-1:58	Comma	,
+1:58-1:59	WhitespaceTrivia	 
+1:59-1:60	Dot	.
+1:60-1:61	WhitespaceTrivia	 
+1:61-1:63	DotDot	..
+1:63-1:64	WhitespaceTrivia	 
+1:64-1:67	DotDotDot	...
+1:67-1:68	WhitespaceTrivia	 
+1:68-1:71	FunkyOperatorName	.[]
+1:71-1:72	WhitespaceTrivia	 
+1:72-1:75	FunkyOperatorName	.()
+1:75-1:76	WhitespaceTrivia	 
+1:76-1:81	FunkyOperatorName	.[]<-
+1:81-1:82	WhitespaceTrivia	 
+1:82-1:87	FunkyOperatorName	.()<-
+1:87-1:88	WhitespaceTrivia	 
+1:88-1:92	FunkyOperatorName	.[,]
+1:92-1:93	WhitespaceTrivia	 
+1:93-1:98	FunkyOperatorName	.[,,]
+1:98-1:99	WhitespaceTrivia	 
+1:99-1:104	FunkyOperatorName	.[..]
+1:104-1:105	WhitespaceTrivia	 
+1:105-1:107	RightArrow	->
+1:107-2:1	WhitespaceTrivia	\n
+2:1-2:3	LeftArrow	<-
+2:3-2:4	WhitespaceTrivia	 
+2:4-2:5	Equals	=
+2:5-2:6	WhitespaceTrivia	 
+2:6-2:8	InfixCompareOperator	==
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:11	InfixCompareOperator	<>
+2:11-2:12	WhitespaceTrivia	 
+2:12-2:13	Ampersand	&
+2:13-2:14	WhitespaceTrivia	 
+2:14-2:16	AmpersandAmpersand	&&
+2:16-2:17	WhitespaceTrivia	 
+2:17-2:19	BarBar	||
+2:19-2:20	WhitespaceTrivia	 
+2:20-2:21	PrefixOperator	!
+2:21-2:22	WhitespaceTrivia	 
+2:22-2:23	Reserved	~
+2:23-2:24	WhitespaceTrivia	 
+2:24-2:25	QuestionMark	?
+2:25-2:26	WhitespaceTrivia	 
+2:26-2:28	QuestionMarkQuestionMark	??
+2:28-2:29	WhitespaceTrivia	 
+2:29-2:30	Star	*
+2:30-2:31	WhitespaceTrivia	 
+2:31-2:33	InfixStarStarOperator	**
+2:33-2:34	WhitespaceTrivia	 
+2:34-2:35	PlusMinusOperator	+
+2:35-2:36	WhitespaceTrivia	 
+2:36-2:37	Minus	-
+2:37-2:38	WhitespaceTrivia	 
+2:38-2:39	InfixStarDivideModuloOperator	/
+2:39-2:40	WhitespaceTrivia	 
+2:40-2:41	PercentOperator	%
+2:41-2:42	WhitespaceTrivia	 
+2:42-2:44	ColonColon	::
+2:44-2:45	WhitespaceTrivia	 
+2:45-2:46	Colon	:
+2:46-2:47	WhitespaceTrivia	 
+2:47-2:49	ColonGreater	:>
+2:49-2:50	WhitespaceTrivia	 
+2:50-2:53	ColonQuestionMarkGreater	:?>
+2:53-2:54	WhitespaceTrivia	 
+2:54-2:56	ColonQuestionMark	:?
+2:56-2:57	WhitespaceTrivia	 
+2:57-2:59	ColonEquals	:=
+2:59-2:60	WhitespaceTrivia	 
+2:60-2:61	Hash	#
+2:61-2:62	WhitespaceTrivia	 
+2:62-2:63	Dollar	$
+2:63-2:64	WhitespaceTrivia	 
+2:64-2:66	PercentOperator	%%
+2:66-2:67	WhitespaceTrivia	 
+2:67-2:69	SemicolonSemicolon	;;
+2:69-2:70	Semicolon	;
+2:70-2:71	WhitespaceTrivia	 
+2:71-2:72	RightQuote	'
+2:72-2:73	WhitespaceTrivia	 
+2:73-2:74	StringText	"
+2:74-2:75	WhitespaceTrivia	 
+2:75-2:78	DotDotDot	...
+2:78-3:1	WhitespaceTrivia	\n"#
+    check_dump(r#"punct.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 3: strings.fs raw" {
+    let src = r#"let a = "hello world"
+let b = "a\nb\tc\x41\u0042\U0001F600\065\\z"
+let c = @"line1
+line2 ""quoted"" \n"
+let d = """triple " quotes
+and newlines"""
+let e = $"x {1 + 2} y {{z}}"
+let f = $@"a {1} ""q"""
+let g = $$"""outer {{1 + 2}} inner {x}"""
+let h = b"byte\n\xFF"B
+let i = """unicode 😀 end"""
+"#
+    let expected = r#"1:1-1:4	Let	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	a
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	StringText	"
+1:10-1:15	Identifier	hello
+1:15-1:16	WhitespaceTrivia	 
+1:16-1:21	Identifier	world
+1:21-1:22	StringText	"
+1:22-2:1	WhitespaceTrivia	\n
+2:1-2:4	Let	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	b
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	StringText	"
+2:10-2:11	Identifier	a
+2:12-2:14	Identifier	nb
+2:15-2:17	Identifier	tc
+2:18-2:21	Identifier	x41
+2:22-2:27	Identifier	u0042
+2:28-2:37	Identifier	U0001F600
+2:38-2:41	Int32	065
+2:43-2:44	Identifier	z
+2:44-2:45	StringText	"
+2:45-3:1	WhitespaceTrivia	\n
+3:1-3:4	Let	let
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Identifier	c
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:8	Equals	=
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:11	StringText	@"
+3:11-3:16	Identifier	line1
+3:16-4:1	WhitespaceTrivia	\n
+4:1-4:6	Identifier	line2
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:8	StringText	"
+4:8-4:9	StringText	"
+4:9-4:15	Identifier	quoted
+4:15-4:16	StringText	"
+4:16-4:17	StringText	"
+4:17-4:18	WhitespaceTrivia	 
+4:19-4:20	Identifier	n
+4:20-4:21	StringText	"
+4:21-5:1	WhitespaceTrivia	\n
+5:1-5:4	Let	let
+5:4-5:5	WhitespaceTrivia	 
+5:5-5:6	Identifier	d
+5:6-5:7	WhitespaceTrivia	 
+5:7-5:8	Equals	=
+5:8-5:9	WhitespaceTrivia	 
+5:9-5:12	StringText	"""
+5:12-5:18	Identifier	triple
+5:18-5:19	WhitespaceTrivia	 
+5:19-5:20	StringText	"
+5:20-5:21	WhitespaceTrivia	 
+5:21-5:27	Identifier	quotes
+5:27-6:1	WhitespaceTrivia	\n
+6:1-6:4	And	and
+6:4-6:5	WhitespaceTrivia	 
+6:5-6:13	Identifier	newlines
+6:13-6:16	StringText	"""
+6:16-7:1	WhitespaceTrivia	\n
+7:1-7:4	Let	let
+7:4-7:5	WhitespaceTrivia	 
+7:5-7:6	Identifier	e
+7:6-7:7	WhitespaceTrivia	 
+7:7-7:8	Equals	=
+7:8-7:9	WhitespaceTrivia	 
+7:9-7:11	StringText	$"
+7:11-7:12	Identifier	x
+7:12-7:13	WhitespaceTrivia	 
+7:13-7:14	LeftBrace	{
+7:14-7:15	Int32	1
+7:15-7:16	WhitespaceTrivia	 
+7:16-7:17	PlusMinusOperator	+
+7:17-7:18	WhitespaceTrivia	 
+7:18-7:19	Int32	2
+7:19-7:20	RightBrace	}
+7:20-7:21	WhitespaceTrivia	 
+7:21-7:22	Identifier	y
+7:22-7:23	WhitespaceTrivia	 
+7:23-7:24	LeftBrace	{
+7:24-7:25	LeftBrace	{
+7:25-7:26	Identifier	z
+7:26-7:27	RightBrace	}
+7:27-7:28	RightBrace	}
+7:28-7:29	StringText	"
+7:29-8:1	WhitespaceTrivia	\n
+8:1-8:4	Let	let
+8:4-8:5	WhitespaceTrivia	 
+8:5-8:6	Identifier	f
+8:6-8:7	WhitespaceTrivia	 
+8:7-8:8	Equals	=
+8:8-8:9	WhitespaceTrivia	 
+8:9-8:12	StringText	$@"
+8:12-8:13	Identifier	a
+8:13-8:14	WhitespaceTrivia	 
+8:14-8:15	LeftBrace	{
+8:15-8:16	Int32	1
+8:16-8:17	RightBrace	}
+8:17-8:18	WhitespaceTrivia	 
+8:18-8:19	StringText	"
+8:19-8:20	StringText	"
+8:20-8:21	Identifier	q
+8:21-8:24	StringText	"""
+8:24-9:1	WhitespaceTrivia	\n
+9:1-9:4	Let	let
+9:4-9:5	WhitespaceTrivia	 
+9:5-9:6	Identifier	g
+9:6-9:7	WhitespaceTrivia	 
+9:7-9:8	Equals	=
+9:8-9:9	WhitespaceTrivia	 
+9:9-9:14	StringText	$$"""
+9:14-9:19	Identifier	outer
+9:19-9:20	WhitespaceTrivia	 
+9:20-9:21	LeftBrace	{
+9:21-9:22	LeftBrace	{
+9:22-9:23	Int32	1
+9:23-9:24	WhitespaceTrivia	 
+9:24-9:25	PlusMinusOperator	+
+9:25-9:26	WhitespaceTrivia	 
+9:26-9:27	Int32	2
+9:27-9:28	RightBrace	}
+9:28-9:29	RightBrace	}
+9:29-9:30	WhitespaceTrivia	 
+9:30-9:35	Identifier	inner
+9:35-9:36	WhitespaceTrivia	 
+9:36-9:37	LeftBrace	{
+9:37-9:38	Identifier	x
+9:38-9:39	RightBrace	}
+9:39-9:42	StringText	"""
+9:42-10:1	WhitespaceTrivia	\n
+10:1-10:4	Let	let
+10:4-10:5	WhitespaceTrivia	 
+10:5-10:6	Identifier	h
+10:6-10:7	WhitespaceTrivia	 
+10:7-10:8	Equals	=
+10:8-10:9	WhitespaceTrivia	 
+10:9-10:10	Identifier	b
+10:10-10:11	StringText	"
+10:11-10:15	Identifier	byte
+10:16-10:17	Identifier	n
+10:18-10:21	Identifier	xFF
+10:21-10:22	StringText	"
+10:22-10:23	Identifier	B
+10:23-11:1	WhitespaceTrivia	\n
+11:1-11:4	Let	let
+11:4-11:5	WhitespaceTrivia	 
+11:5-11:6	Identifier	i
+11:6-11:7	WhitespaceTrivia	 
+11:7-11:8	Equals	=
+11:8-11:9	WhitespaceTrivia	 
+11:9-11:12	StringText	"""
+11:12-11:19	Identifier	unicode
+11:19-11:20	WhitespaceTrivia	 
+11:22-11:23	WhitespaceTrivia	 
+11:23-11:26	End	end
+11:26-11:29	StringText	"""
+11:29-12:1	WhitespaceTrivia	\n"#
+    check_dump(r#"strings.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 4: strings.fs skip" {
+    let src = r#"let a = "hello world"
+let b = "a\nb\tc\x41\u0042\U0001F600\065\\z"
+let c = @"line1
+line2 ""quoted"" \n"
+let d = """triple " quotes
+and newlines"""
+let e = $"x {1 + 2} y {{z}}"
+let f = $@"a {1} ""q"""
+let g = $$"""outer {{1 + 2}} inner {x}"""
+let h = b"byte\n\xFF"B
+let i = """unicode 😀 end"""
+"#
+    let expected = r#"1:1-1:4	Let	let
+1:5-1:6	Identifier	a
+1:7-1:8	Equals	=
+1:9-1:22	String	"hello world"
+2:1-2:4	Let	let
+2:5-2:6	Identifier	b
+2:7-2:8	Equals	=
+2:9-2:45	String	"a\\nb\\tc\\x41\\u0042\\U0001F600\\065\\\\z"
+3:1-3:4	Let	let
+3:5-3:6	Identifier	c
+3:7-3:8	Equals	=
+3:9-4:21	String	@"line1\nline2 ""quoted"" \\n"
+5:1-5:4	Let	let
+5:5-5:6	Identifier	d
+5:7-5:8	Equals	=
+5:9-6:16	String	"""triple " quotes\nand newlines"""
+7:1-7:4	Let	let
+7:5-7:6	Identifier	e
+7:7-7:8	Equals	=
+7:9-7:14	String	$"x {
+7:14-7:15	Int32	1
+7:16-7:17	PlusMinusOperator	+
+7:18-7:19	Int32	2
+7:19-7:29	String	} y {{z}}"
+8:1-8:4	Let	let
+8:5-8:6	Identifier	f
+8:7-8:8	Equals	=
+8:9-8:15	String	$@"a {
+8:15-8:16	Int32	1
+8:16-8:24	String	} ""q"""
+9:1-9:4	Let	let
+9:5-9:6	Identifier	g
+9:7-9:8	Equals	=
+9:9-9:22	String	$$"""outer {{
+9:22-9:23	Int32	1
+9:24-9:25	PlusMinusOperator	+
+9:26-9:27	Int32	2
+9:27-9:42	String	}} inner {x}"""
+10:1-10:4	Let	let
+10:5-10:6	Identifier	h
+10:7-10:8	Equals	=
+10:9-10:10	Identifier	b
+10:10-10:23	ByteArray	"byte\\n\\xFF"B
+11:1-11:4	Let	let
+11:5-11:6	Identifier	i
+11:7-11:8	Equals	=
+11:9-11:29	String	"""unicode 😀 end""""#
+    check_dump(r#"strings.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 5: comments.fs raw" {
+    let src = r#"// line comment
+/// xml doc
+//// four slash
+(* block (* nested *) "str" 'c' (* deeper *) end *)
+(*)"x" @"
+"#
+    let expected = r#"1:1-1:3	LineCommentTrivia	//
+1:3-1:4	WhitespaceTrivia	 
+1:4-1:8	Identifier	line
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:16	Identifier	comment
+1:16-2:1	WhitespaceTrivia	\n
+2:1-2:4	LineCommentTrivia	///
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:8	Identifier	xml
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:12	Identifier	doc
+2:12-3:1	WhitespaceTrivia	\n
+3:1-3:5	LineCommentTrivia	////
+3:5-3:6	WhitespaceTrivia	 
+3:6-3:10	Identifier	four
+3:10-3:11	WhitespaceTrivia	 
+3:11-3:16	Identifier	slash
+3:16-4:1	WhitespaceTrivia	\n
+4:1-4:3	CommentTrivia	(*
+4:3-4:4	WhitespaceTrivia	 
+4:4-4:9	Identifier	block
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:12	CommentTrivia	(*
+4:12-4:13	WhitespaceTrivia	 
+4:13-4:19	Identifier	nested
+4:19-4:20	WhitespaceTrivia	 
+4:20-4:21	Star	*
+4:21-4:22	RightParenthesis	)
+4:22-4:23	WhitespaceTrivia	 
+4:23-4:24	StringText	"
+4:24-4:27	Identifier	str
+4:27-4:28	StringText	"
+4:28-4:29	WhitespaceTrivia	 
+4:29-4:32	Char	'c'
+4:32-4:33	WhitespaceTrivia	 
+4:33-4:35	CommentTrivia	(*
+4:35-4:36	WhitespaceTrivia	 
+4:36-4:42	Identifier	deeper
+4:42-4:43	WhitespaceTrivia	 
+4:43-4:44	Star	*
+4:44-4:45	RightParenthesis	)
+4:45-4:46	WhitespaceTrivia	 
+4:46-4:49	End	end
+4:49-4:50	WhitespaceTrivia	 
+4:50-4:51	Star	*
+4:51-4:52	RightParenthesis	)
+4:52-5:1	WhitespaceTrivia	\n
+5:1-5:4	LeftParenthesisStarRightParenthesis	(*)
+5:4-5:5	StringText	"
+5:5-5:6	Identifier	x
+5:6-5:7	StringText	"
+5:7-5:8	WhitespaceTrivia	 
+5:8-5:10	StringText	@"
+5:10-6:1	WhitespaceTrivia	\n"#
+    check_dump(r#"comments.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 6: comments.fs skip" {
+    let src = r#"// line comment
+/// xml doc
+//// four slash
+(* block (* nested *) "str" 'c' (* deeper *) end *)
+(*)"x" @"
+"#
+    let expected = r#"5:1-5:4	LeftParenthesisStarRightParenthesis	(*)
+5:4-5:7	String	"x""#
+    check_dump(r#"comments.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 7: idents.fs raw" {
+    let src = r#"let foo_bar' = 1
+let _x = 2
+let ``hello world`` = 3
+let ``a`b`` = 4
+let ``unterminated = 5
+let `x`y = 6
+let foo' = 7
+let x# = 8
+let y! = 9
+let let! = 10
+let do! = 11
+let yield! = 12
+let return! = 13
+let match! = 14
+let and! = 15
+let while! = 16
+let αβγ = 17
+let a_b = 18
+"#
+    let expected = r#"1:1-1:4	Let	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:13	Identifier	foo_bar'
+1:13-1:14	WhitespaceTrivia	 
+1:14-1:15	Equals	=
+1:15-1:16	WhitespaceTrivia	 
+1:16-1:17	Int32	1
+1:17-2:1	WhitespaceTrivia	\n
+2:1-2:4	Let	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:7	Identifier	_x
+2:7-2:8	WhitespaceTrivia	 
+2:8-2:9	Equals	=
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	Int32	2
+2:11-3:1	WhitespaceTrivia	\n
+3:1-3:4	Let	let
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:20	Identifier	``hello world``
+3:20-3:21	WhitespaceTrivia	 
+3:21-3:22	Equals	=
+3:22-3:23	WhitespaceTrivia	 
+3:23-3:24	Int32	3
+3:24-4:1	WhitespaceTrivia	\n
+4:1-4:4	Let	let
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:12	Identifier	``a`b``
+4:12-4:13	WhitespaceTrivia	 
+4:13-4:14	Equals	=
+4:14-4:15	WhitespaceTrivia	 
+4:15-4:16	Int32	4
+4:16-5:1	WhitespaceTrivia	\n
+5:1-5:4	Let	let
+5:4-5:5	WhitespaceTrivia	 
+5:5-5:23	Identifier	``unterminated = 5
+5:23-6:1	WhitespaceTrivia	\n
+6:1-6:4	Let	let
+6:4-6:5	WhitespaceTrivia	 
+6:5-6:6	Identifier	`
+6:6-6:7	Identifier	x
+6:7-6:8	Identifier	`
+6:8-6:9	Identifier	y
+6:9-6:10	WhitespaceTrivia	 
+6:10-6:11	Equals	=
+6:11-6:12	WhitespaceTrivia	 
+6:12-6:13	Int32	6
+6:13-7:1	WhitespaceTrivia	\n
+7:1-7:4	Let	let
+7:4-7:5	WhitespaceTrivia	 
+7:5-7:9	Identifier	foo'
+7:9-7:10	WhitespaceTrivia	 
+7:10-7:11	Equals	=
+7:11-7:12	WhitespaceTrivia	 
+7:12-7:13	Int32	7
+7:13-8:1	WhitespaceTrivia	\n
+8:1-8:4	Let	let
+8:4-8:5	WhitespaceTrivia	 
+8:5-8:7	Identifier	x#
+8:7-8:8	WhitespaceTrivia	 
+8:8-8:9	Equals	=
+8:9-8:10	WhitespaceTrivia	 
+8:10-8:11	Int32	8
+8:11-9:1	WhitespaceTrivia	\n
+9:1-9:4	Let	let
+9:4-9:5	WhitespaceTrivia	 
+9:5-9:7	Identifier	y!
+9:7-9:8	WhitespaceTrivia	 
+9:8-9:9	Equals	=
+9:9-9:10	WhitespaceTrivia	 
+9:10-9:11	Int32	9
+9:11-10:1	WhitespaceTrivia	\n
+10:1-10:4	Let	let
+10:4-10:5	WhitespaceTrivia	 
+10:5-10:9	Binder	let!
+10:9-10:10	WhitespaceTrivia	 
+10:10-10:11	Equals	=
+10:11-10:12	WhitespaceTrivia	 
+10:12-10:14	Int32	10
+10:14-11:1	WhitespaceTrivia	\n
+11:1-11:4	Let	let
+11:4-11:5	WhitespaceTrivia	 
+11:5-11:8	DoBang	do!
+11:8-11:9	WhitespaceTrivia	 
+11:9-11:10	Equals	=
+11:10-11:11	WhitespaceTrivia	 
+11:11-11:13	Int32	11
+11:13-12:1	WhitespaceTrivia	\n
+12:1-12:4	Let	let
+12:4-12:5	WhitespaceTrivia	 
+12:5-12:11	YieldBang	yield!
+12:11-12:12	WhitespaceTrivia	 
+12:12-12:13	Equals	=
+12:13-12:14	WhitespaceTrivia	 
+12:14-12:16	Int32	12
+12:16-13:1	WhitespaceTrivia	\n
+13:1-13:4	Let	let
+13:4-13:5	WhitespaceTrivia	 
+13:5-13:12	YieldBang	return!
+13:12-13:13	WhitespaceTrivia	 
+13:13-13:14	Equals	=
+13:14-13:15	WhitespaceTrivia	 
+13:15-13:17	Int32	13
+13:17-14:1	WhitespaceTrivia	\n
+14:1-14:4	Let	let
+14:4-14:5	WhitespaceTrivia	 
+14:5-14:11	MatchBang	match!
+14:11-14:12	WhitespaceTrivia	 
+14:12-14:13	Equals	=
+14:13-14:14	WhitespaceTrivia	 
+14:14-14:16	Int32	14
+14:16-15:1	WhitespaceTrivia	\n
+15:1-15:4	Let	let
+15:4-15:5	WhitespaceTrivia	 
+15:9-15:10	WhitespaceTrivia	 
+15:10-15:11	Equals	=
+15:11-15:12	WhitespaceTrivia	 
+15:12-15:14	Int32	15
+15:14-16:1	WhitespaceTrivia	\n
+16:1-16:4	Let	let
+16:4-16:5	WhitespaceTrivia	 
+16:5-16:11	WhileBang	while!
+16:11-16:12	WhitespaceTrivia	 
+16:12-16:13	Equals	=
+16:13-16:14	WhitespaceTrivia	 
+16:14-16:16	Int32	16
+16:16-17:1	WhitespaceTrivia	\n
+17:1-17:4	Let	let
+17:4-17:5	WhitespaceTrivia	 
+17:5-17:8	Identifier	αβγ
+17:8-17:9	WhitespaceTrivia	 
+17:9-17:10	Equals	=
+17:10-17:11	WhitespaceTrivia	 
+17:11-17:13	Int32	17
+17:13-18:1	WhitespaceTrivia	\n
+18:1-18:4	Let	let
+18:4-18:5	WhitespaceTrivia	 
+18:5-18:8	Identifier	a_b
+18:8-18:9	WhitespaceTrivia	 
+18:9-18:10	Equals	=
+18:10-18:11	WhitespaceTrivia	 
+18:11-18:13	Int32	18
+18:13-19:1	WhitespaceTrivia	\n"#
+    check_dump(r#"idents.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 8: nums.fs raw" {
+    let src = r#"0 1_000 0xFF_FF 0o77 0b1010 0X1a 0O7 0B1
+1y 0xFFy 1s 0xFFs 1l 0xFFl 1n 0xFFn 1L 0xFFL 1u 0xFFu 1uy 0xFFuy 1us 0xFFus 1ul 0xFFul 1n 1un 1uL 1UL 1un
+1.0 1. 1.e3 1e3 1E-3 1.5e+2 1_0.2_5e1_0 1f 1F 1.0f 0xFFlf 0xFFLF 0xFFLF 1m 1.0m 1M 1I 1N 1Z 1Q 1R 1G 1_0I
+123abc 1.2x 1e 1e+ 0xFFz 1.. 1... 1..2
+.5 1_ 0x 0b2
+"#
+    let expected = r#"1:1-1:2	Int32	0
+1:2-1:3	WhitespaceTrivia	 
+1:3-1:8	Int32	1_000
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:16	Int32	0xFF_FF
+1:16-1:17	WhitespaceTrivia	 
+1:17-1:21	Int32	0o77
+1:21-1:22	WhitespaceTrivia	 
+1:22-1:28	Int32	0b1010
+1:28-1:29	WhitespaceTrivia	 
+1:29-1:33	Int32	0X1a
+1:33-1:34	WhitespaceTrivia	 
+1:34-1:37	Int32	0O7
+1:37-1:38	WhitespaceTrivia	 
+1:38-1:41	Int32	0B1
+1:41-2:1	WhitespaceTrivia	\n
+2:1-2:3	Int8	1y
+2:3-2:4	WhitespaceTrivia	 
+2:4-2:9	Int8	0xFFy
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:12	Int16	1s
+2:12-2:13	WhitespaceTrivia	 
+2:13-2:18	Int16	0xFFs
+2:18-2:19	WhitespaceTrivia	 
+2:19-2:21	Int32	1l
+2:21-2:22	WhitespaceTrivia	 
+2:22-2:27	Int32	0xFFl
+2:27-2:28	WhitespaceTrivia	 
+2:28-2:30	NativeInt	1n
+2:30-2:31	WhitespaceTrivia	 
+2:31-2:36	NativeInt	0xFFn
+2:36-2:37	WhitespaceTrivia	 
+2:37-2:39	UInt64	1L
+2:39-2:40	WhitespaceTrivia	 
+2:40-2:45	UInt64	0xFFL
+2:45-2:46	WhitespaceTrivia	 
+2:46-2:48	UInt32	1u
+2:48-2:49	WhitespaceTrivia	 
+2:49-2:54	UInt32	0xFFu
+2:54-2:55	WhitespaceTrivia	 
+2:55-2:58	UInt8	1uy
+2:58-2:59	WhitespaceTrivia	 
+2:59-2:65	UInt8	0xFFuy
+2:65-2:66	WhitespaceTrivia	 
+2:66-2:69	UInt16	1us
+2:69-2:70	WhitespaceTrivia	 
+2:70-2:76	UInt16	0xFFus
+2:76-2:77	WhitespaceTrivia	 
+2:77-2:80	UInt32	1ul
+2:80-2:81	WhitespaceTrivia	 
+2:81-2:87	UInt32	0xFFul
+2:87-2:88	WhitespaceTrivia	 
+2:88-2:90	NativeInt	1n
+2:90-2:91	WhitespaceTrivia	 
+2:91-2:94	UNativeInt	1un
+2:94-2:95	WhitespaceTrivia	 
+2:95-2:98	UInt64	1uL
+2:98-2:99	WhitespaceTrivia	 
+2:99-2:102	UInt64	1UL
+2:102-2:103	WhitespaceTrivia	 
+2:103-2:106	UNativeInt	1un
+2:106-3:1	WhitespaceTrivia	\n
+3:1-3:4	Ieee64	1.0
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:7	Ieee64	1.
+3:7-3:8	WhitespaceTrivia	 
+3:8-3:12	Ieee64	1.e3
+3:12-3:13	WhitespaceTrivia	 
+3:13-3:16	Ieee64	1e3
+3:16-3:17	WhitespaceTrivia	 
+3:17-3:21	Ieee64	1E-3
+3:21-3:22	WhitespaceTrivia	 
+3:22-3:28	Ieee64	1.5e+2
+3:28-3:29	WhitespaceTrivia	 
+3:29-3:40	Ieee64	1_0.2_5e1_0
+3:40-3:41	WhitespaceTrivia	 
+3:41-3:43	Ieee32	1f
+3:43-3:44	WhitespaceTrivia	 
+3:44-3:46	Ieee32	1F
+3:46-3:47	WhitespaceTrivia	 
+3:47-3:51	Ieee32	1.0f
+3:51-3:52	WhitespaceTrivia	 
+3:52-3:58	Ieee32	0xFFlf
+3:58-3:59	WhitespaceTrivia	 
+3:59-3:65	Ieee64	0xFFLF
+3:65-3:66	WhitespaceTrivia	 
+3:66-3:72	Ieee64	0xFFLF
+3:72-3:73	WhitespaceTrivia	 
+3:73-3:75	Decimal	1m
+3:75-3:76	WhitespaceTrivia	 
+3:76-3:80	Decimal	1.0m
+3:80-3:81	WhitespaceTrivia	 
+3:81-3:83	Decimal	1M
+3:83-3:84	WhitespaceTrivia	 
+3:84-3:86	BigNumber	1I
+3:86-3:87	WhitespaceTrivia	 
+3:87-3:89	BigNumber	1N
+3:89-3:90	WhitespaceTrivia	 
+3:90-3:92	BigNumber	1Z
+3:92-3:93	WhitespaceTrivia	 
+3:93-3:95	BigNumber	1Q
+3:95-3:96	WhitespaceTrivia	 
+3:96-3:98	BigNumber	1R
+3:98-3:99	WhitespaceTrivia	 
+3:99-3:101	BigNumber	1G
+3:101-3:102	WhitespaceTrivia	 
+3:102-3:106	BigNumber	1_0I
+3:106-4:1	WhitespaceTrivia	\n
+4:1-4:7	Int32	123abc
+4:7-4:8	WhitespaceTrivia	 
+4:8-4:12	Int32	1.2x
+4:12-4:13	WhitespaceTrivia	 
+4:13-4:15	Int32	1e
+4:15-4:16	WhitespaceTrivia	 
+4:16-4:18	Int32	1e
+4:18-4:19	PlusMinusOperator	+
+4:19-4:20	WhitespaceTrivia	 
+4:20-4:25	Int32	0xFFz
+4:25-4:26	WhitespaceTrivia	 
+4:26-4:29	Int32DotDot	1..
+4:29-4:30	WhitespaceTrivia	 
+4:30-4:33	Int32DotDot	1..
+4:33-4:34	Dot	.
+4:34-4:35	WhitespaceTrivia	 
+4:35-4:38	Int32DotDot	1..
+4:38-4:39	Int32	2
+4:39-5:1	WhitespaceTrivia	\n
+5:1-5:2	Dot	.
+5:2-5:3	Int32	5
+5:3-5:4	WhitespaceTrivia	 
+5:4-5:6	Int32	1_
+5:6-5:7	WhitespaceTrivia	 
+5:7-5:9	Int32	0x
+5:9-5:10	WhitespaceTrivia	 
+5:10-5:13	Int32	0b2
+5:13-6:1	WhitespaceTrivia	\n"#
+    check_dump(r#"nums.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 9: nums.fs skip" {
+    let src = r#"0 1_000 0xFF_FF 0o77 0b1010 0X1a 0O7 0B1
+1y 0xFFy 1s 0xFFs 1l 0xFFl 1n 0xFFn 1L 0xFFL 1u 0xFFu 1uy 0xFFuy 1us 0xFFus 1ul 0xFFul 1n 1un 1uL 1UL 1un
+1.0 1. 1.e3 1e3 1E-3 1.5e+2 1_0.2_5e1_0 1f 1F 1.0f 0xFFlf 0xFFLF 0xFFLF 1m 1.0m 1M 1I 1N 1Z 1Q 1R 1G 1_0I
+123abc 1.2x 1e 1e+ 0xFFz 1.. 1... 1..2
+.5 1_ 0x 0b2
+"#
+    let expected = r#"1:1-1:2	Int32	0
+1:3-1:8	Int32	1_000
+1:9-1:16	Int32	0xFF_FF
+1:17-1:21	Int32	0o77
+1:22-1:28	Int32	0b1010
+1:29-1:33	Int32	0X1a
+1:34-1:37	Int32	0O7
+1:38-1:41	Int32	0B1
+2:1-2:3	Int8	1y
+2:4-2:9	Int8	0xFFy
+2:10-2:12	Int16	1s
+2:13-2:18	Int16	0xFFs
+2:19-2:21	Int32	1l
+2:22-2:27	Int32	0xFFl
+2:28-2:30	NativeInt	1n
+2:31-2:36	NativeInt	0xFFn
+2:37-2:39	UInt64	1L
+2:40-2:45	UInt64	0xFFL
+2:46-2:48	UInt32	1u
+2:49-2:54	UInt32	0xFFu
+2:55-2:58	UInt8	1uy
+2:59-2:65	UInt8	0xFFuy
+2:66-2:69	UInt16	1us
+2:70-2:76	UInt16	0xFFus
+2:77-2:80	UInt32	1ul
+2:81-2:87	UInt32	0xFFul
+2:88-2:90	NativeInt	1n
+2:91-2:94	UNativeInt	1un
+2:95-2:98	UInt64	1uL
+2:99-2:102	UInt64	1UL
+2:103-2:106	UNativeInt	1un
+3:1-3:4	Ieee64	1.0
+3:5-3:7	Ieee64	1.
+3:8-3:12	Ieee64	1.e3
+3:13-3:16	Ieee64	1e3
+3:17-3:21	Ieee64	1E-3
+3:22-3:28	Ieee64	1.5e+2
+3:29-3:40	Ieee64	1_0.2_5e1_0
+3:41-3:43	Ieee32	1f
+3:44-3:46	Ieee32	1F
+3:47-3:51	Ieee32	1.0f
+3:52-3:58	Ieee32	0xFFlf
+3:59-3:65	Ieee64	0xFFLF
+3:66-3:72	Ieee64	0xFFLF
+3:73-3:75	Decimal	1m
+3:76-3:80	Decimal	1.0m
+3:81-3:83	Decimal	1M
+3:84-3:86	BigNumber	1I
+3:87-3:89	BigNumber	1N
+3:90-3:92	BigNumber	1Z
+3:93-3:95	BigNumber	1Q
+3:96-3:98	BigNumber	1R
+3:99-3:101	BigNumber	1G
+3:102-3:106	BigNumber	1_0I
+4:1-4:7	Int32	123abc
+4:8-4:12	Int32	1.2x
+4:13-4:15	Int32	1e
+4:16-4:18	Int32	1e
+4:18-4:19	PlusMinusOperator	+
+4:20-4:25	Int32	0xFFz
+4:26-4:29	Int32DotDot	1..
+4:30-4:33	Int32DotDot	1..
+4:33-4:34	Dot	.
+4:35-4:38	Int32DotDot	1..
+4:38-4:39	Int32	2
+5:1-5:2	Dot	.
+5:2-5:3	Int32	5
+5:4-5:6	Int32	1_
+5:7-5:9	Int32	0x
+5:10-5:13	Int32	0b2"#
+    check_dump(r#"nums.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 10: chars.fs raw" {
+    let src = r#"'a' 'b'B '\n' '\n'B '\065' '\065'B '\x41' '\x41'B '\u0041' '\u0041'B '\U00000041' '\U00000041'B '\U0001F600' '\255'B '\256' 'ab' 'a
+"#
+    let expected = r#"1:1-1:4	Char	'a'
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:9	UInt8	'b'B
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:14	Char	'\\n'
+1:14-1:15	WhitespaceTrivia	 
+1:15-1:20	UInt8	'\\n'B
+1:20-1:21	WhitespaceTrivia	 
+1:21-1:27	Char	'\\065'
+1:27-1:28	WhitespaceTrivia	 
+1:28-1:35	UInt8	'\\065'B
+1:35-1:36	WhitespaceTrivia	 
+1:36-1:42	Char	'\\x41'
+1:42-1:43	WhitespaceTrivia	 
+1:43-1:50	UInt8	'\\x41'B
+1:50-1:51	WhitespaceTrivia	 
+1:51-1:59	Char	'\\u0041'
+1:59-1:60	WhitespaceTrivia	 
+1:60-1:69	UInt8	'\\u0041'B
+1:69-1:70	WhitespaceTrivia	 
+1:70-1:82	Char	'\\U00000041'
+1:82-1:83	WhitespaceTrivia	 
+1:83-1:96	UInt8	'\\U00000041'B
+1:96-1:97	WhitespaceTrivia	 
+1:97-1:109	Char	'\\U0001F600'
+1:109-1:110	WhitespaceTrivia	 
+1:110-1:117	UInt8	'\\255'B
+1:117-1:118	WhitespaceTrivia	 
+1:118-1:124	Char	'\\256'
+1:124-1:125	WhitespaceTrivia	 
+1:125-1:126	RightQuote	'
+1:126-1:129	Identifier	ab'
+1:129-1:130	WhitespaceTrivia	 
+1:130-1:131	RightQuote	'
+1:131-1:132	Identifier	a
+1:132-2:1	WhitespaceTrivia	\n"#
+    check_dump(r#"chars.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 11: chars.fs skip" {
+    let src = r#"'a' 'b'B '\n' '\n'B '\065' '\065'B '\x41' '\x41'B '\u0041' '\u0041'B '\U00000041' '\U00000041'B '\U0001F600' '\255'B '\256' 'ab' 'a
+"#
+    let expected = r#"1:1-1:4	Char	'a'
+1:5-1:9	UInt8	'b'B
+1:10-1:14	Char	'\\n'
+1:15-1:20	UInt8	'\\n'B
+1:21-1:27	Char	'\\065'
+1:28-1:35	UInt8	'\\065'B
+1:36-1:42	Char	'\\x41'
+1:43-1:50	UInt8	'\\x41'B
+1:51-1:59	Char	'\\u0041'
+1:60-1:69	UInt8	'\\u0041'B
+1:70-1:82	Char	'\\U00000041'
+1:83-1:96	UInt8	'\\U00000041'B
+1:97-1:109	Char	'\\U0001F600'
+1:110-1:117	UInt8	'\\255'B
+1:118-1:124	Char	'\\256'
+1:125-1:126	RightQuote	'
+1:126-1:129	Identifier	ab'
+1:130-1:131	RightQuote	'
+1:131-1:132	Identifier	a"#
+    check_dump(r#"chars.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 12: kw.fs raw" {
+    let src = r#"let __LINE__ = 1
+__SOURCE_FILE__
+__SOURCE_DIRECTORY__
+break checked component constraint continue fori include mixin parallel params process protected pure sealed trait tailcall virtual
+abstract and as assert base begin class const default delegate do done downcast downto elif else end exception extern false finally fixed for fun function global if in inherit inline interface internal lazy let match member mod module mutable namespace new null of open or override private public rec return sig static struct then to true try type upcast use val void when while with yield _
+do! yield! return! match! and! while!
+let! use!
+"#
+    let expected = r#"1:1-1:4	Let	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:13	KeywordString	__LINE__
+1:13-1:14	WhitespaceTrivia	 
+1:14-1:15	Equals	=
+1:15-1:16	WhitespaceTrivia	 
+1:16-1:17	Int32	1
+1:17-2:1	WhitespaceTrivia	\n
+2:1-2:16	KeywordString	__SOURCE_FILE__
+2:16-3:1	WhitespaceTrivia	\n
+3:1-3:21	KeywordString	__SOURCE_DIRECTORY__
+3:21-4:1	WhitespaceTrivia	\n
+4:1-4:6	Identifier	break
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:14	Identifier	checked
+4:14-4:15	WhitespaceTrivia	 
+4:15-4:24	Identifier	component
+4:24-4:25	WhitespaceTrivia	 
+4:25-4:35	Identifier	constraint
+4:35-4:36	WhitespaceTrivia	 
+4:36-4:44	Identifier	continue
+4:44-4:45	WhitespaceTrivia	 
+4:45-4:49	Identifier	fori
+4:49-4:50	WhitespaceTrivia	 
+4:50-4:57	Identifier	include
+4:57-4:58	WhitespaceTrivia	 
+4:58-4:63	Identifier	mixin
+4:63-4:64	WhitespaceTrivia	 
+4:64-4:72	Identifier	parallel
+4:72-4:73	WhitespaceTrivia	 
+4:73-4:79	Identifier	params
+4:79-4:80	WhitespaceTrivia	 
+4:80-4:87	Identifier	process
+4:87-4:88	WhitespaceTrivia	 
+4:88-4:97	Identifier	protected
+4:97-4:98	WhitespaceTrivia	 
+4:98-4:102	Identifier	pure
+4:102-4:103	WhitespaceTrivia	 
+4:103-4:109	Identifier	sealed
+4:109-4:110	WhitespaceTrivia	 
+4:110-4:115	Identifier	trait
+4:115-4:116	WhitespaceTrivia	 
+4:116-4:124	Identifier	tailcall
+4:124-4:125	WhitespaceTrivia	 
+4:125-4:132	Identifier	virtual
+4:132-5:1	WhitespaceTrivia	\n
+5:1-5:9	Abstract	abstract
+5:9-5:10	WhitespaceTrivia	 
+5:10-5:13	And	and
+5:13-5:14	WhitespaceTrivia	 
+5:14-5:16	As	as
+5:16-5:17	WhitespaceTrivia	 
+5:17-5:23	Assert	assert
+5:23-5:24	WhitespaceTrivia	 
+5:24-5:28	Base	base
+5:28-5:29	WhitespaceTrivia	 
+5:29-5:34	Begin	begin
+5:34-5:35	WhitespaceTrivia	 
+5:35-5:40	Class	class
+5:40-5:41	WhitespaceTrivia	 
+5:41-5:46	Const	const
+5:46-5:47	WhitespaceTrivia	 
+5:47-5:54	Default	default
+5:54-5:55	WhitespaceTrivia	 
+5:55-5:63	Delegate	delegate
+5:63-5:64	WhitespaceTrivia	 
+5:64-5:66	Do	do
+5:66-5:67	WhitespaceTrivia	 
+5:67-5:71	Done	done
+5:71-5:72	WhitespaceTrivia	 
+5:72-5:80	Downcast	downcast
+5:80-5:81	WhitespaceTrivia	 
+5:81-5:87	DownTo	downto
+5:87-5:88	WhitespaceTrivia	 
+5:88-5:92	Elif	elif
+5:92-5:93	WhitespaceTrivia	 
+5:93-5:97	Else	else
+5:97-5:98	WhitespaceTrivia	 
+5:98-5:101	End	end
+5:101-5:102	WhitespaceTrivia	 
+5:102-5:111	Exception	exception
+5:111-5:112	WhitespaceTrivia	 
+5:112-5:118	Extern	extern
+5:118-5:119	WhitespaceTrivia	 
+5:119-5:124	False	false
+5:124-5:125	WhitespaceTrivia	 
+5:125-5:132	Finally	finally
+5:132-5:133	WhitespaceTrivia	 
+5:133-5:138	Fixed	fixed
+5:138-5:139	WhitespaceTrivia	 
+5:139-5:142	For	for
+5:142-5:143	WhitespaceTrivia	 
+5:143-5:146	Fun	fun
+5:146-5:147	WhitespaceTrivia	 
+5:147-5:155	Function	function
+5:155-5:156	WhitespaceTrivia	 
+5:156-5:162	Global	global
+5:162-5:163	WhitespaceTrivia	 
+5:163-5:165	If	if
+5:165-5:166	WhitespaceTrivia	 
+5:166-5:168	In	in
+5:168-5:169	WhitespaceTrivia	 
+5:169-5:176	Inherit	inherit
+5:176-5:177	WhitespaceTrivia	 
+5:177-5:183	Inline	inline
+5:183-5:184	WhitespaceTrivia	 
+5:184-5:193	Interface	interface
+5:193-5:194	WhitespaceTrivia	 
+5:194-5:202	Internal	internal
+5:202-5:203	WhitespaceTrivia	 
+5:203-5:207	Lazy	lazy
+5:207-5:208	WhitespaceTrivia	 
+5:208-5:211	Let	let
+5:211-5:212	WhitespaceTrivia	 
+5:212-5:217	Match	match
+5:217-5:218	WhitespaceTrivia	 
+5:218-5:224	Member	member
+5:224-5:225	WhitespaceTrivia	 
+5:225-5:228	InfixMod	mod
+5:228-5:229	WhitespaceTrivia	 
+5:229-5:235	Module	module
+5:235-5:236	WhitespaceTrivia	 
+5:236-5:243	Mutable	mutable
+5:243-5:244	WhitespaceTrivia	 
+5:244-5:253	Namespace	namespace
+5:253-5:254	WhitespaceTrivia	 
+5:254-5:257	New	new
+5:257-5:258	WhitespaceTrivia	 
+5:258-5:262	Null	null
+5:262-5:263	WhitespaceTrivia	 
+5:263-5:265	Of	of
+5:265-5:266	WhitespaceTrivia	 
+5:266-5:270	Open	open
+5:270-5:271	WhitespaceTrivia	 
+5:271-5:273	Or	or
+5:273-5:274	WhitespaceTrivia	 
+5:274-5:282	Override	override
+5:282-5:283	WhitespaceTrivia	 
+5:283-5:290	Private	private
+5:290-5:291	WhitespaceTrivia	 
+5:291-5:297	Public	public
+5:297-5:298	WhitespaceTrivia	 
+5:298-5:301	Rec	rec
+5:301-5:302	WhitespaceTrivia	 
+5:302-5:308	Yield	return
+5:308-5:309	WhitespaceTrivia	 
+5:309-5:312	Sig	sig
+5:312-5:313	WhitespaceTrivia	 
+5:313-5:319	Static	static
+5:319-5:320	WhitespaceTrivia	 
+5:320-5:326	Struct	struct
+5:326-5:327	WhitespaceTrivia	 
+5:327-5:331	Then	then
+5:331-5:332	WhitespaceTrivia	 
+5:332-5:334	To	to
+5:334-5:335	WhitespaceTrivia	 
+5:335-5:339	True	true
+5:339-5:340	WhitespaceTrivia	 
+5:340-5:343	Try	try
+5:343-5:344	WhitespaceTrivia	 
+5:344-5:348	Type	type
+5:348-5:349	WhitespaceTrivia	 
+5:349-5:355	Upcast	upcast
+5:355-5:356	WhitespaceTrivia	 
+5:356-5:359	Let	use
+5:359-5:360	WhitespaceTrivia	 
+5:360-5:363	Val	val
+5:363-5:364	WhitespaceTrivia	 
+5:364-5:368	Void	void
+5:368-5:369	WhitespaceTrivia	 
+5:369-5:373	When	when
+5:373-5:374	WhitespaceTrivia	 
+5:374-5:379	While	while
+5:379-5:380	WhitespaceTrivia	 
+5:380-5:384	With	with
+5:384-5:385	WhitespaceTrivia	 
+5:385-5:390	Yield	yield
+5:390-5:391	WhitespaceTrivia	 
+5:391-5:392	Underscore	_
+5:392-6:1	WhitespaceTrivia	\n
+6:1-6:4	DoBang	do!
+6:4-6:5	WhitespaceTrivia	 
+6:5-6:11	YieldBang	yield!
+6:11-6:12	WhitespaceTrivia	 
+6:12-6:19	YieldBang	return!
+6:19-6:20	WhitespaceTrivia	 
+6:20-6:26	MatchBang	match!
+6:26-6:27	WhitespaceTrivia	 
+6:31-6:32	WhitespaceTrivia	 
+6:32-6:38	WhileBang	while!
+6:38-7:1	WhitespaceTrivia	\n
+7:1-7:5	Binder	let!
+7:5-7:6	WhitespaceTrivia	 
+7:6-7:10	Binder	use!
+7:10-8:1	WhitespaceTrivia	\n"#
+    check_dump(r#"kw.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 13: kw.fs skip" {
+    let src = r#"let __LINE__ = 1
+__SOURCE_FILE__
+__SOURCE_DIRECTORY__
+break checked component constraint continue fori include mixin parallel params process protected pure sealed trait tailcall virtual
+abstract and as assert base begin class const default delegate do done downcast downto elif else end exception extern false finally fixed for fun function global if in inherit inline interface internal lazy let match member mod module mutable namespace new null of open or override private public rec return sig static struct then to true try type upcast use val void when while with yield _
+do! yield! return! match! and! while!
+let! use!
+"#
+    let expected = r#"1:1-1:4	Let	let
+1:5-1:13	KeywordString	__LINE__
+1:14-1:15	Equals	=
+1:16-1:17	Int32	1
+2:1-2:16	KeywordString	__SOURCE_FILE__
+3:1-3:21	KeywordString	__SOURCE_DIRECTORY__
+4:1-4:6	Identifier	break
+4:7-4:14	Identifier	checked
+4:15-4:24	Identifier	component
+4:25-4:35	Identifier	constraint
+4:36-4:44	Identifier	continue
+4:45-4:49	Identifier	fori
+4:50-4:57	Identifier	include
+4:58-4:63	Identifier	mixin
+4:64-4:72	Identifier	parallel
+4:73-4:79	Identifier	params
+4:80-4:87	Identifier	process
+4:88-4:97	Identifier	protected
+4:98-4:102	Identifier	pure
+4:103-4:109	Identifier	sealed
+4:110-4:115	Identifier	trait
+4:116-4:124	Identifier	tailcall
+4:125-4:132	Identifier	virtual
+5:1-5:9	Abstract	abstract
+5:10-5:13	And	and
+5:14-5:16	As	as
+5:17-5:23	Assert	assert
+5:24-5:28	Base	base
+5:29-5:34	Begin	begin
+5:35-5:40	Class	class
+5:41-5:46	Const	const
+5:47-5:54	Default	default
+5:55-5:63	Delegate	delegate
+5:64-5:66	Do	do
+5:67-5:71	Done	done
+5:72-5:80	Downcast	downcast
+5:81-5:87	DownTo	downto
+5:88-5:92	Elif	elif
+5:93-5:97	Else	else
+5:98-5:101	End	end
+5:102-5:111	Exception	exception
+5:112-5:118	Extern	extern
+5:119-5:124	False	false
+5:125-5:132	Finally	finally
+5:133-5:138	Fixed	fixed
+5:139-5:142	For	for
+5:143-5:146	Fun	fun
+5:147-5:155	Function	function
+5:156-5:162	Global	global
+5:163-5:165	If	if
+5:166-5:168	In	in
+5:169-5:176	Inherit	inherit
+5:177-5:183	Inline	inline
+5:184-5:193	Interface	interface
+5:194-5:202	Internal	internal
+5:203-5:207	Lazy	lazy
+5:208-5:211	Let	let
+5:212-5:217	Match	match
+5:218-5:224	Member	member
+5:225-5:228	InfixMod	mod
+5:229-5:235	Module	module
+5:236-5:243	Mutable	mutable
+5:244-5:253	Namespace	namespace
+5:254-5:257	New	new
+5:258-5:262	Null	null
+5:263-5:265	Of	of
+5:266-5:270	Open	open
+5:271-5:273	Or	or
+5:274-5:282	Override	override
+5:283-5:290	Private	private
+5:291-5:297	Public	public
+5:298-5:301	Rec	rec
+5:302-5:308	Yield	return
+5:309-5:312	Sig	sig
+5:313-5:319	Static	static
+5:320-5:326	Struct	struct
+5:327-5:331	Then	then
+5:332-5:334	To	to
+5:335-5:339	True	true
+5:340-5:343	Try	try
+5:344-5:348	Type	type
+5:349-5:355	Upcast	upcast
+5:356-5:359	Let	use
+5:360-5:363	Val	val
+5:364-5:368	Void	void
+5:369-5:373	When	when
+5:374-5:379	While	while
+5:380-5:384	With	with
+5:385-5:390	Yield	yield
+5:391-5:392	Underscore	_
+6:1-6:4	DoBang	do!
+6:5-6:11	YieldBang	yield!
+6:12-6:19	YieldBang	return!
+6:20-6:26	MatchBang	match!
+6:32-6:38	WhileBang	while!
+7:1-7:5	Binder	let!
+7:6-7:10	Binder	use!"#
+    check_dump(r#"kw.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 14: errors.fs raw" {
+    let src = r#"let a = 0x100000000
+let b = 1.0
+let c = 'ab'
+let d = "unterminated
+let e = `bad
+let f = @
+let g = $$$
+let h = "a\q"
+"#
+    let expected = r#"1:1-1:4	Let	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	a
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:20	Int32	0x100000000
+1:20-2:1	WhitespaceTrivia	\n
+2:1-2:4	Let	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	b
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:12	Ieee64	1.0
+2:12-3:1	WhitespaceTrivia	\n
+3:1-3:4	Let	let
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Identifier	c
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:8	Equals	=
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:10	RightQuote	'
+3:10-3:13	Identifier	ab'
+3:13-4:1	WhitespaceTrivia	\n
+4:1-4:4	Let	let
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:6	Identifier	d
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:8	Equals	=
+4:8-4:9	WhitespaceTrivia	 
+4:9-4:10	StringText	"
+4:10-4:22	Identifier	unterminated
+4:22-5:1	WhitespaceTrivia	\n
+5:1-5:4	Let	let
+5:4-5:5	WhitespaceTrivia	 
+5:5-5:6	Identifier	e
+5:6-5:7	WhitespaceTrivia	 
+5:7-5:8	Equals	=
+5:8-5:9	WhitespaceTrivia	 
+5:9-5:10	Identifier	`
+5:10-5:13	Identifier	bad
+5:13-6:1	WhitespaceTrivia	\n
+6:1-6:4	Let	let
+6:4-6:5	WhitespaceTrivia	 
+6:5-6:6	Identifier	f
+6:6-6:7	WhitespaceTrivia	 
+6:7-6:8	Equals	=
+6:8-6:9	WhitespaceTrivia	 
+6:9-6:10	InfixAtHatOperator	@
+6:10-7:1	WhitespaceTrivia	\n
+7:1-7:4	Let	let
+7:4-7:5	WhitespaceTrivia	 
+7:5-7:6	Identifier	g
+7:6-7:7	WhitespaceTrivia	 
+7:7-7:8	Equals	=
+7:8-7:9	WhitespaceTrivia	 
+7:9-7:12	InfixCompareOperator	$$$
+7:12-8:1	WhitespaceTrivia	\n
+8:1-8:4	Let	let
+8:4-8:5	WhitespaceTrivia	 
+8:5-8:6	Identifier	h
+8:6-8:7	WhitespaceTrivia	 
+8:7-8:8	Equals	=
+8:8-8:9	WhitespaceTrivia	 
+8:9-8:10	StringText	"
+8:10-8:11	Identifier	a
+8:12-8:13	Identifier	q
+8:13-8:14	StringText	"
+8:14-9:1	WhitespaceTrivia	\n"#
+    check_dump(r#"errors.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 15: errors.fs skip" {
+    let src = r#"let a = 0x100000000
+let b = 1.0
+let c = 'ab'
+let d = "unterminated
+let e = `bad
+let f = @
+let g = $$$
+let h = "a\q"
+"#
+    let expected = r#"1:1-1:4	Let	let
+1:5-1:6	Identifier	a
+1:7-1:8	Equals	=
+1:9-1:20	Int32	0x100000000
+2:1-2:4	Let	let
+2:5-2:6	Identifier	b
+2:7-2:8	Equals	=
+2:9-2:12	Ieee64	1.0
+3:1-3:4	Let	let
+3:5-3:6	Identifier	c
+3:7-3:8	Equals	=
+3:9-3:10	RightQuote	'
+3:10-3:13	Identifier	ab'
+4:1-4:4	Let	let
+4:5-4:6	Identifier	d
+4:7-4:8	Equals	=
+4:9-8:10	String	"unterminated\nlet e = `bad\nlet f = @\nlet g = $$$\nlet h = "
+8:10-8:11	Identifier	a
+8:12-8:13	Identifier	q"#
+    check_dump(r#"errors.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 16: uni.fs raw" {
+    let src = r#"x = "hié"
+let α = 😀
+"#
+    let expected = r#"1:1-1:2	Identifier	x
+1:2-1:3	WhitespaceTrivia	 
+1:3-1:4	Equals	=
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	StringText	"
+1:6-1:9	Identifier	hié
+1:9-1:10	StringText	"
+1:10-2:1	WhitespaceTrivia	\n
+2:1-2:4	Let	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	α
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	WhitespaceTrivia	 
+2:11-3:1	WhitespaceTrivia	\n"#
+    check_dump(r#"uni.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 17: uni.fs skip" {
+    let src = r#"x = "hié"
+let α = 😀
+"#
+    let expected = r#"1:1-1:2	Identifier	x
+1:3-1:4	Equals	=
+1:5-1:10	String	"hié"
+2:1-2:4	Let	let
+2:5-2:6	Identifier	α
+2:7-2:8	Equals	="#
+    check_dump(r#"uni.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 18: newlines.fs raw" {
+    let src = r#"let a = 1
+
+let b = 2
+"#
+    let expected = r#"1:1-1:4	Let	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	a
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:10	Int32	1
+1:10-2:1	WhitespaceTrivia	\n
+2:1-3:1	WhitespaceTrivia	\n
+3:1-3:4	Let	let
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Identifier	b
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:8	Equals	=
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:10	Int32	2
+3:10-4:1	WhitespaceTrivia	\n"#
+    check_dump(r#"newlines.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 19: quotechars.fs raw" {
+    let src = r#"'' ''' '''' ''''' 'a' ' ' '\'' 
+"#
+    let expected = r#"1:1-1:2	RightQuote	'
+1:2-1:5	Char	' '
+1:5-1:6	RightQuote	'
+1:6-1:9	Char	' '
+1:9-1:12	Char	'''
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:16	Char	'''
+1:16-1:17	RightQuote	'
+1:17-1:20	Char	' '
+1:20-1:22	Identifier	a'
+1:22-1:23	WhitespaceTrivia	 
+1:23-1:26	Char	' '
+1:26-1:27	WhitespaceTrivia	 
+1:27-1:31	Char	'\\''
+1:31-1:32	WhitespaceTrivia	 
+1:32-2:1	WhitespaceTrivia	\n"#
+    check_dump(r#"quotechars.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 20: quotechars.fs skip" {
+    let src = r#"'' ''' '''' ''''' 'a' ' ' '\'' 
+"#
+    let expected = r#"1:1-1:2	RightQuote	'
+1:2-1:5	Char	' '
+1:5-1:6	RightQuote	'
+1:6-1:9	Char	' '
+1:9-1:12	Char	'''
+1:13-1:16	Char	'''
+1:16-1:17	RightQuote	'
+1:17-1:20	Char	' '
+1:20-1:22	Identifier	a'
+1:23-1:26	Char	' '
+1:27-1:31	Char	'\\''"#
+    check_dump(r#"quotechars.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 21: dirs.fs raw" {
+    let src = r#"#!/usr/bin/env fsi
+#light
+#indent "on"
+#line 100 "foo.fs"
+  #line 200 @"bar.fs"
+#nowarn "1" // comment
+#warnon "2"
+#if DEBUG && !RELEASE
+let a = 1
+#elif FOO || (BAR && !BAZ)
+let b = 2
+#else // else comment
+let c = 3
+#endif
+#: foo
+#r "x.dll"
+  #if FOO
+#else
+#endif
+#if
+#else junk
+#elif X
+#endif junk
+"#
+    let expected = r#"1:1-1:4	LineCommentTrivia	#!/
+1:4-1:7	Identifier	usr
+1:7-1:8	InfixStarDivideModuloOperator	/
+1:8-1:11	Identifier	bin
+1:11-1:12	InfixStarDivideModuloOperator	/
+1:12-1:15	Identifier	env
+1:15-1:16	WhitespaceTrivia	 
+1:16-1:19	Identifier	fsi
+1:19-2:1	WhitespaceTrivia	\n
+3:13-4:1	WhitespaceTrivia	\n
+4:1-5:1	HashLine	#line 100 "foo.fs"\n
+5:1-5:3	WhitespaceTrivia	  
+5:3-6:1	HashLine	#line 200 @"bar.fs"\n
+6:1-6:23	WarnDirective	#nowarn "1" // comment
+6:23-7:1	WhitespaceTrivia	\n
+7:1-7:12	WarnDirective	#warnon "2"
+7:12-8:1	WhitespaceTrivia	\n
+8:1-8:22	HashIf	#if DEBUG && !RELEASE
+8:22-9:1	WhitespaceTrivia	\n
+9:1-9:4	Let	let
+9:4-9:5	WhitespaceTrivia	 
+9:5-9:6	Identifier	a
+9:6-9:7	WhitespaceTrivia	 
+9:7-9:8	Equals	=
+9:8-9:9	WhitespaceTrivia	 
+9:9-9:10	Int32	1
+9:10-10:1	WhitespaceTrivia	\n
+10:1-10:27	HashElif	#elif FOO || (BAR && !BAZ)
+10:27-11:1	WhitespaceTrivia	\n
+11:1-11:4	Let	let
+11:4-11:5	WhitespaceTrivia	 
+11:5-11:6	Identifier	b
+11:6-11:7	WhitespaceTrivia	 
+11:7-11:8	Equals	=
+11:8-11:9	WhitespaceTrivia	 
+11:9-11:10	Int32	2
+11:10-12:1	WhitespaceTrivia	\n
+12:1-12:22	HashElse	#else // else comment
+12:22-13:1	WhitespaceTrivia	\n
+13:1-13:4	Let	let
+13:4-13:5	WhitespaceTrivia	 
+13:5-13:6	Identifier	c
+13:6-13:7	WhitespaceTrivia	 
+13:7-13:8	Equals	=
+13:8-13:9	WhitespaceTrivia	 
+13:9-13:10	Int32	3
+13:10-14:1	WhitespaceTrivia	\n
+14:1-14:7	HashEndIf	#endif
+14:7-15:1	WhitespaceTrivia	\n
+15:1-15:7	WhitespaceTrivia	#: foo
+15:7-16:1	WhitespaceTrivia	\n
+16:1-16:2	Hash	#
+16:2-16:3	Identifier	r
+16:3-16:4	WhitespaceTrivia	 
+16:4-16:5	StringText	"
+16:5-16:6	Identifier	x
+16:6-16:7	Dot	.
+16:7-16:10	Identifier	dll
+16:10-16:11	StringText	"
+16:11-17:1	WhitespaceTrivia	\n
+17:1-17:10	HashIf	  #if FOO
+17:10-18:1	WhitespaceTrivia	\n
+18:1-18:6	HashElse	#else
+18:6-19:1	WhitespaceTrivia	\n
+19:1-19:7	HashEndIf	#endif
+19:7-20:1	WhitespaceTrivia	\n
+20:1-20:4	WhitespaceTrivia	#if
+20:4-21:1	WhitespaceTrivia	\n
+21:7-21:11	Identifier	junk
+21:11-22:1	WhitespaceTrivia	\n
+22:8-23:1	WhitespaceTrivia	\n
+23:8-23:12	Identifier	junk
+23:12-24:1	WhitespaceTrivia	\n"#
+    check_dump(r#"dirs.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 22: dirs.fs skip" {
+    let src = r#"#!/usr/bin/env fsi
+#light
+#indent "on"
+#line 100 "foo.fs"
+  #line 200 @"bar.fs"
+#nowarn "1" // comment
+#warnon "2"
+#if DEBUG && !RELEASE
+let a = 1
+#elif FOO || (BAR && !BAZ)
+let b = 2
+#else // else comment
+let c = 3
+#endif
+#: foo
+#r "x.dll"
+  #if FOO
+#else
+#endif
+#if
+#else junk
+#elif X
+#endif junk
+"#
+    let expected = r#"13:1-13:4	Let	let
+13:5-13:6	Identifier	c
+13:7-13:8	Equals	=
+13:9-13:10	Int32	3
+16:1-16:2	Hash	#
+16:2-16:3	Identifier	r
+16:4-16:11	String	"x.dll"
+21:7-21:11	Identifier	junk
+23:8-23:12	Identifier	junk"#
+    check_dump(r#"dirs.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 23: dirs.fs skip" {
+    let src = r#"#!/usr/bin/env fsi
+#light
+#indent "on"
+#line 100 "foo.fs"
+  #line 200 @"bar.fs"
+#nowarn "1" // comment
+#warnon "2"
+#if DEBUG && !RELEASE
+let a = 1
+#elif FOO || (BAR && !BAZ)
+let b = 2
+#else // else comment
+let c = 3
+#endif
+#: foo
+#r "x.dll"
+  #if FOO
+#else
+#endif
+#if
+#else junk
+#elif X
+#endif junk
+"#
+    let expected = r#"11:1-11:4	Let	let
+11:5-11:6	Identifier	b
+11:7-11:8	Equals	=
+11:9-11:10	Int32	2
+16:1-16:2	Hash	#
+16:2-16:3	Identifier	r
+16:4-16:11	String	"x.dll"
+21:7-21:11	Identifier	junk
+23:8-23:12	Identifier	junk"#
+    check_dump(r#"dirs.fs skip"#, src, true, [ r#"FOO"# ], r#"dirs.fs skip FOO"#, expected)
+}
+
+test "oracle 24: dirs2.fs raw" {
+    let src = r#"# 123
+#42
+#line 7
+#line 8 "x.fs"
+#line 9 @"y.fs"
+#line 10 'z'
+#light
+#light "on"
+#light "off"
+#indent "on"
+#indent "off"
+#if A//comment
+#if B //
+#if C
+#elif D
+#endif
+#ifx
+#elsex
+#endifx
+#elifx
+#nowarn 40
+#warnon 40 // hi
+#:
+"#
+    let expected = r#"1:1-2:1	HashLine	# 123\n
+2:1-3:1	HashLine	#42\n
+3:1-4:1	HashLine	#line 7\n
+4:1-5:1	HashLine	#line 8 "x.fs"\n
+5:1-6:1	HashLine	#line 9 @"y.fs"\n
+6:1-6:2	Hash	#
+6:2-6:6	Identifier	line
+6:6-6:7	WhitespaceTrivia	 
+6:7-6:9	Int32	10
+6:9-6:10	WhitespaceTrivia	 
+6:10-6:13	Char	'z'
+6:13-7:1	WhitespaceTrivia	\n
+8:12-9:1	WhitespaceTrivia	\n
+9:13-10:1	WhitespaceTrivia	\n
+10:13-11:1	WhitespaceTrivia	\n
+11:14-12:1	WhitespaceTrivia	\n
+12:1-12:15	HashIf	#if A//comment
+12:15-13:1	WhitespaceTrivia	\n
+13:1-13:9	HashIf	#if B //
+13:9-14:1	WhitespaceTrivia	\n
+14:1-14:6	HashIf	#if C
+14:6-15:1	WhitespaceTrivia	\n
+15:1-15:8	HashElif	#elif D
+15:8-16:1	WhitespaceTrivia	\n
+16:1-16:7	HashEndIf	#endif
+16:7-17:1	WhitespaceTrivia	\n
+17:5-18:1	WhitespaceTrivia	\n
+18:7-19:1	WhitespaceTrivia	\n
+19:8-20:1	WhitespaceTrivia	\n
+20:7-21:1	WhitespaceTrivia	\n
+21:1-21:11	WarnDirective	#nowarn 40
+21:11-22:1	WhitespaceTrivia	\n
+22:1-22:17	WarnDirective	#warnon 40 // hi
+22:17-23:1	WhitespaceTrivia	\n
+23:1-23:3	WhitespaceTrivia	#:
+23:3-24:1	WhitespaceTrivia	\n"#
+    check_dump(r#"dirs2.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 25: dirs2.fs skip" {
+    let src = r#"# 123
+#42
+#line 7
+#line 8 "x.fs"
+#line 9 @"y.fs"
+#line 10 'z'
+#light
+#light "on"
+#light "off"
+#indent "on"
+#indent "off"
+#if A//comment
+#if B //
+#if C
+#elif D
+#endif
+#ifx
+#elsex
+#endifx
+#elifx
+#nowarn 40
+#warnon 40 // hi
+#:
+"#
+    let expected = r#"6:1-6:2	Hash	#
+6:2-6:6	Identifier	line
+6:7-6:9	Int32	10
+6:10-6:13	Char	'z'"#
+    check_dump(r#"dirs2.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 26: edge_strings.fs raw" {
+    let src = r#"let s1 = "simple"
+let s2 = "esc \a\b\f\n\r\t\v\\\"\'\065\x41\u0041\U00000041\U0001F600"
+let s3 = "unknown \q\z"
+let s4 = "brace {{ }} { }"
+let s5 = @"verb "" quote { } {{ }} \n no escape"
+let s6 = """triple " " "" quote { } {{ }} \n"""
+let s7 = "byte\xFF\u00E9é"B
+let s8 = @"byte""é"B
+let s9 = """byte"B"""
+let s10 = $"int {1 + 2} end"
+let s11 = $"brace {{ lit"
+let s12 = $"nested { [1;2] |> List.map (fun x -> {| a = x |}) } done"
+let s13 = $@"verb {1} ""q"" {{x}}"
+let s14 = @$"verb2 {2}"
+let s15 = $$"""ext {{1 + 2}} lit {x} %d %%3d"""
+let s16 = $$$"""big {{{ 3 }}} {{ }} %d"""
+let s17 = $"""triple interp " {4} end"""
+let s18 = "multi
+line
+string"
+let s19 = @"verb
+multi"
+let s20 = """triple
+multi " quote"""
+let s21 = "line\
+    continuation"
+let s22 = "line\
+continued"
+let s23 = "bad \U00110000 end"
+let s24 = "surrogate \U0000D800 end"
+"#
+    let expected = r#"1:1-1:4	Let	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:7	Identifier	s1
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:9	Equals	=
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	StringText	"
+1:11-1:17	Identifier	simple
+1:17-1:18	StringText	"
+1:18-2:1	WhitespaceTrivia	\n
+2:1-2:4	Let	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:7	Identifier	s2
+2:7-2:8	WhitespaceTrivia	 
+2:8-2:9	Equals	=
+2:9-2:10	WhitespaceTrivia	 
+2:10-2:11	StringText	"
+2:11-2:14	Identifier	esc
+2:14-2:15	WhitespaceTrivia	 
+2:16-2:17	Identifier	a
+2:18-2:19	Identifier	b
+2:20-2:21	Identifier	f
+2:22-2:23	Identifier	n
+2:24-2:25	Identifier	r
+2:26-2:27	Identifier	t
+2:28-2:29	Identifier	v
+2:32-2:33	StringText	"
+2:34-2:35	RightQuote	'
+2:36-2:39	Int32	065
+2:40-2:43	Identifier	x41
+2:44-2:49	Identifier	u0041
+2:50-2:59	Identifier	U00000041
+2:60-2:69	Identifier	U0001F600
+2:69-2:70	StringText	"
+2:70-3:1	WhitespaceTrivia	\n
+3:1-3:4	Let	let
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:7	Identifier	s3
+3:7-3:8	WhitespaceTrivia	 
+3:8-3:9	Equals	=
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	StringText	"
+3:11-3:18	Identifier	unknown
+3:18-3:19	WhitespaceTrivia	 
+3:20-3:21	Identifier	q
+3:22-3:23	Identifier	z
+3:23-3:24	StringText	"
+3:24-4:1	WhitespaceTrivia	\n
+4:1-4:4	Let	let
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:7	Identifier	s4
+4:7-4:8	WhitespaceTrivia	 
+4:8-4:9	Equals	=
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:11	StringText	"
+4:11-4:16	Identifier	brace
+4:16-4:17	WhitespaceTrivia	 
+4:17-4:18	LeftBrace	{
+4:18-4:19	LeftBrace	{
+4:19-4:20	WhitespaceTrivia	 
+4:20-4:21	RightBrace	}
+4:21-4:22	RightBrace	}
+4:22-4:23	WhitespaceTrivia	 
+4:23-4:24	LeftBrace	{
+4:24-4:25	WhitespaceTrivia	 
+4:25-4:26	RightBrace	}
+4:26-4:27	StringText	"
+4:27-5:1	WhitespaceTrivia	\n
+5:1-5:4	Let	let
+5:4-5:5	WhitespaceTrivia	 
+5:5-5:7	Identifier	s5
+5:7-5:8	WhitespaceTrivia	 
+5:8-5:9	Equals	=
+5:9-5:10	WhitespaceTrivia	 
+5:10-5:12	StringText	@"
+5:12-5:16	Identifier	verb
+5:16-5:17	WhitespaceTrivia	 
+5:17-5:18	StringText	"
+5:18-5:19	StringText	"
+5:19-5:20	WhitespaceTrivia	 
+5:20-5:25	Identifier	quote
+5:25-5:26	WhitespaceTrivia	 
+5:26-5:27	LeftBrace	{
+5:27-5:28	WhitespaceTrivia	 
+5:28-5:29	RightBrace	}
+5:29-5:30	WhitespaceTrivia	 
+5:30-5:31	LeftBrace	{
+5:31-5:32	LeftBrace	{
+5:32-5:33	WhitespaceTrivia	 
+5:33-5:34	RightBrace	}
+5:34-5:35	RightBrace	}
+5:35-5:36	WhitespaceTrivia	 
+5:37-5:38	Identifier	n
+5:38-5:39	WhitespaceTrivia	 
+5:39-5:41	Identifier	no
+5:41-5:42	WhitespaceTrivia	 
+5:42-5:48	Identifier	escape
+5:48-5:49	StringText	"
+5:49-6:1	WhitespaceTrivia	\n
+6:1-6:4	Let	let
+6:4-6:5	WhitespaceTrivia	 
+6:5-6:7	Identifier	s6
+6:7-6:8	WhitespaceTrivia	 
+6:8-6:9	Equals	=
+6:9-6:10	WhitespaceTrivia	 
+6:10-6:13	StringText	"""
+6:13-6:19	Identifier	triple
+6:19-6:20	WhitespaceTrivia	 
+6:20-6:21	StringText	"
+6:21-6:22	WhitespaceTrivia	 
+6:22-6:23	StringText	"
+6:23-6:24	WhitespaceTrivia	 
+6:24-6:25	StringText	"
+6:25-6:26	StringText	"
+6:26-6:27	WhitespaceTrivia	 
+6:27-6:32	Identifier	quote
+6:32-6:33	WhitespaceTrivia	 
+6:33-6:34	LeftBrace	{
+6:34-6:35	WhitespaceTrivia	 
+6:35-6:36	RightBrace	}
+6:36-6:37	WhitespaceTrivia	 
+6:37-6:38	LeftBrace	{
+6:38-6:39	LeftBrace	{
+6:39-6:40	WhitespaceTrivia	 
+6:40-6:41	RightBrace	}
+6:41-6:42	RightBrace	}
+6:42-6:43	WhitespaceTrivia	 
+6:44-6:45	Identifier	n
+6:45-6:48	StringText	"""
+6:48-7:1	WhitespaceTrivia	\n
+7:1-7:4	Let	let
+7:4-7:5	WhitespaceTrivia	 
+7:5-7:7	Identifier	s7
+7:7-7:8	WhitespaceTrivia	 
+7:8-7:9	Equals	=
+7:9-7:10	WhitespaceTrivia	 
+7:10-7:11	StringText	"
+7:11-7:15	Identifier	byte
+7:16-7:19	Identifier	xFF
+7:20-7:26	Identifier	u00E9é
+7:26-7:27	StringText	"
+7:27-7:28	Identifier	B
+7:28-8:1	WhitespaceTrivia	\n
+8:1-8:4	Let	let
+8:4-8:5	WhitespaceTrivia	 
+8:5-8:7	Identifier	s8
+8:7-8:8	WhitespaceTrivia	 
+8:8-8:9	Equals	=
+8:9-8:10	WhitespaceTrivia	 
+8:10-8:12	StringText	@"
+8:12-8:16	Identifier	byte
+8:16-8:17	StringText	"
+8:17-8:18	StringText	"
+8:18-8:19	Identifier	é
+8:19-8:20	StringText	"
+8:20-8:21	Identifier	B
+8:21-9:1	WhitespaceTrivia	\n
+9:1-9:4	Let	let
+9:4-9:5	WhitespaceTrivia	 
+9:5-9:7	Identifier	s9
+9:7-9:8	WhitespaceTrivia	 
+9:8-9:9	Equals	=
+9:9-9:10	WhitespaceTrivia	 
+9:10-9:13	StringText	"""
+9:13-9:17	Identifier	byte
+9:17-9:18	StringText	"
+9:18-9:19	Identifier	B
+9:19-9:22	StringText	"""
+9:22-10:1	WhitespaceTrivia	\n
+10:1-10:4	Let	let
+10:4-10:5	WhitespaceTrivia	 
+10:5-10:8	Identifier	s10
+10:8-10:9	WhitespaceTrivia	 
+10:9-10:10	Equals	=
+10:10-10:11	WhitespaceTrivia	 
+10:11-10:13	StringText	$"
+10:13-10:16	Identifier	int
+10:16-10:17	WhitespaceTrivia	 
+10:17-10:18	LeftBrace	{
+10:18-10:19	Int32	1
+10:19-10:20	WhitespaceTrivia	 
+10:20-10:21	PlusMinusOperator	+
+10:21-10:22	WhitespaceTrivia	 
+10:22-10:23	Int32	2
+10:23-10:24	RightBrace	}
+10:24-10:25	WhitespaceTrivia	 
+10:25-10:28	End	end
+10:28-10:29	StringText	"
+10:29-11:1	WhitespaceTrivia	\n
+11:1-11:4	Let	let
+11:4-11:5	WhitespaceTrivia	 
+11:5-11:8	Identifier	s11
+11:8-11:9	WhitespaceTrivia	 
+11:9-11:10	Equals	=
+11:10-11:11	WhitespaceTrivia	 
+11:11-11:13	StringText	$"
+11:13-11:18	Identifier	brace
+11:18-11:19	WhitespaceTrivia	 
+11:19-11:20	LeftBrace	{
+11:20-11:21	LeftBrace	{
+11:21-11:22	WhitespaceTrivia	 
+11:22-11:25	Identifier	lit
+11:25-11:26	StringText	"
+11:26-12:1	WhitespaceTrivia	\n
+12:1-12:4	Let	let
+12:4-12:5	WhitespaceTrivia	 
+12:5-12:8	Identifier	s12
+12:8-12:9	WhitespaceTrivia	 
+12:9-12:10	Equals	=
+12:10-12:11	WhitespaceTrivia	 
+12:11-12:13	StringText	$"
+12:13-12:19	Identifier	nested
+12:19-12:20	WhitespaceTrivia	 
+12:20-12:21	LeftBrace	{
+12:21-12:22	WhitespaceTrivia	 
+12:22-12:23	LeftBracket	[
+12:23-12:24	Int32	1
+12:24-12:25	Semicolon	;
+12:25-12:26	Int32	2
+12:26-12:27	RightBracket	]
+12:27-12:28	WhitespaceTrivia	 
+12:28-12:30	InfixBarOperator	|>
+12:30-12:31	WhitespaceTrivia	 
+12:31-12:35	Identifier	List
+12:35-12:36	Dot	.
+12:36-12:39	Identifier	map
+12:39-12:40	WhitespaceTrivia	 
+12:40-12:41	LeftParenthesis	(
+12:41-12:44	Fun	fun
+12:44-12:45	WhitespaceTrivia	 
+12:45-12:46	Identifier	x
+12:46-12:47	WhitespaceTrivia	 
+12:47-12:49	RightArrow	->
+12:49-12:50	WhitespaceTrivia	 
+12:50-12:52	LeftBraceBar	{|
+12:52-12:53	WhitespaceTrivia	 
+12:53-12:54	Identifier	a
+12:54-12:55	WhitespaceTrivia	 
+12:55-12:56	Equals	=
+12:56-12:57	WhitespaceTrivia	 
+12:57-12:58	Identifier	x
+12:58-12:59	WhitespaceTrivia	 
+12:59-12:61	BarRightBrace	|}
+12:61-12:62	RightParenthesis	)
+12:62-12:63	WhitespaceTrivia	 
+12:63-12:64	RightBrace	}
+12:64-12:65	WhitespaceTrivia	 
+12:65-12:69	Done	done
+12:69-12:70	StringText	"
+12:70-13:1	WhitespaceTrivia	\n
+13:1-13:4	Let	let
+13:4-13:5	WhitespaceTrivia	 
+13:5-13:8	Identifier	s13
+13:8-13:9	WhitespaceTrivia	 
+13:9-13:10	Equals	=
+13:10-13:11	WhitespaceTrivia	 
+13:11-13:14	StringText	$@"
+13:14-13:18	Identifier	verb
+13:18-13:19	WhitespaceTrivia	 
+13:19-13:20	LeftBrace	{
+13:20-13:21	Int32	1
+13:21-13:22	RightBrace	}
+13:22-13:23	WhitespaceTrivia	 
+13:23-13:24	StringText	"
+13:24-13:25	StringText	"
+13:25-13:26	Identifier	q
+13:26-13:27	StringText	"
+13:27-13:28	StringText	"
+13:28-13:29	WhitespaceTrivia	 
+13:29-13:30	LeftBrace	{
+13:30-13:31	LeftBrace	{
+13:31-13:32	Identifier	x
+13:32-13:33	RightBrace	}
+13:33-13:34	RightBrace	}
+13:34-13:35	StringText	"
+13:35-14:1	WhitespaceTrivia	\n
+14:1-14:4	Let	let
+14:4-14:5	WhitespaceTrivia	 
+14:5-14:8	Identifier	s14
+14:8-14:9	WhitespaceTrivia	 
+14:9-14:10	Equals	=
+14:10-14:11	WhitespaceTrivia	 
+14:11-14:14	StringText	@$"
+14:14-14:19	Identifier	verb2
+14:19-14:20	WhitespaceTrivia	 
+14:20-14:21	LeftBrace	{
+14:21-14:22	Int32	2
+14:22-14:23	RightBrace	}
+14:23-14:24	StringText	"
+14:24-15:1	WhitespaceTrivia	\n
+15:1-15:4	Let	let
+15:4-15:5	WhitespaceTrivia	 
+15:5-15:8	Identifier	s15
+15:8-15:9	WhitespaceTrivia	 
+15:9-15:10	Equals	=
+15:10-15:11	WhitespaceTrivia	 
+15:11-15:16	StringText	$$"""
+15:16-15:19	Identifier	ext
+15:19-15:20	WhitespaceTrivia	 
+15:20-15:21	LeftBrace	{
+15:21-15:22	LeftBrace	{
+15:22-15:23	Int32	1
+15:23-15:24	WhitespaceTrivia	 
+15:24-15:25	PlusMinusOperator	+
+15:25-15:26	WhitespaceTrivia	 
+15:26-15:27	Int32	2
+15:27-15:28	RightBrace	}
+15:28-15:29	RightBrace	}
+15:29-15:30	WhitespaceTrivia	 
+15:30-15:33	Identifier	lit
+15:33-15:34	WhitespaceTrivia	 
+15:34-15:35	LeftBrace	{
+15:35-15:36	Identifier	x
+15:36-15:37	RightBrace	}
+15:37-15:38	WhitespaceTrivia	 
+15:38-15:39	PercentOperator	%
+15:39-15:40	Identifier	d
+15:40-15:41	WhitespaceTrivia	 
+15:41-15:43	PercentOperator	%%
+15:43-15:45	Int32	3d
+15:45-15:48	StringText	"""
+15:48-16:1	WhitespaceTrivia	\n
+16:1-16:4	Let	let
+16:4-16:5	WhitespaceTrivia	 
+16:5-16:8	Identifier	s16
+16:8-16:9	WhitespaceTrivia	 
+16:9-16:10	Equals	=
+16:10-16:11	WhitespaceTrivia	 
+16:11-16:17	StringText	$$$"""
+16:17-16:20	Identifier	big
+16:20-16:21	WhitespaceTrivia	 
+16:21-16:22	LeftBrace	{
+16:22-16:23	LeftBrace	{
+16:23-16:24	LeftBrace	{
+16:24-16:25	WhitespaceTrivia	 
+16:25-16:26	Int32	3
+16:26-16:27	WhitespaceTrivia	 
+16:27-16:28	RightBrace	}
+16:28-16:29	RightBrace	}
+16:29-16:30	RightBrace	}
+16:30-16:31	WhitespaceTrivia	 
+16:31-16:32	LeftBrace	{
+16:32-16:33	LeftBrace	{
+16:33-16:34	WhitespaceTrivia	 
+16:34-16:35	RightBrace	}
+16:35-16:36	RightBrace	}
+16:36-16:37	WhitespaceTrivia	 
+16:37-16:38	PercentOperator	%
+16:38-16:39	Identifier	d
+16:39-16:42	StringText	"""
+16:42-17:1	WhitespaceTrivia	\n
+17:1-17:4	Let	let
+17:4-17:5	WhitespaceTrivia	 
+17:5-17:8	Identifier	s17
+17:8-17:9	WhitespaceTrivia	 
+17:9-17:10	Equals	=
+17:10-17:11	WhitespaceTrivia	 
+17:11-17:15	StringText	$"""
+17:15-17:21	Identifier	triple
+17:21-17:22	WhitespaceTrivia	 
+17:22-17:28	Identifier	interp
+17:28-17:29	WhitespaceTrivia	 
+17:29-17:30	StringText	"
+17:30-17:31	WhitespaceTrivia	 
+17:31-17:32	LeftBrace	{
+17:32-17:33	Int32	4
+17:33-17:34	RightBrace	}
+17:34-17:35	WhitespaceTrivia	 
+17:35-17:38	End	end
+17:38-17:41	StringText	"""
+17:41-18:1	WhitespaceTrivia	\n
+18:1-18:4	Let	let
+18:4-18:5	WhitespaceTrivia	 
+18:5-18:8	Identifier	s18
+18:8-18:9	WhitespaceTrivia	 
+18:9-18:10	Equals	=
+18:10-18:11	WhitespaceTrivia	 
+18:11-18:12	StringText	"
+18:12-18:17	Identifier	multi
+18:17-19:1	WhitespaceTrivia	\n
+19:1-19:5	Identifier	line
+19:5-20:1	WhitespaceTrivia	\n
+20:1-20:7	Identifier	string
+20:7-20:8	StringText	"
+20:8-21:1	WhitespaceTrivia	\n
+21:1-21:4	Let	let
+21:4-21:5	WhitespaceTrivia	 
+21:5-21:8	Identifier	s19
+21:8-21:9	WhitespaceTrivia	 
+21:9-21:10	Equals	=
+21:10-21:11	WhitespaceTrivia	 
+21:11-21:13	StringText	@"
+21:13-21:17	Identifier	verb
+21:17-22:1	WhitespaceTrivia	\n
+22:1-22:6	Identifier	multi
+22:6-22:7	StringText	"
+22:7-23:1	WhitespaceTrivia	\n
+23:1-23:4	Let	let
+23:4-23:5	WhitespaceTrivia	 
+23:5-23:8	Identifier	s20
+23:8-23:9	WhitespaceTrivia	 
+23:9-23:10	Equals	=
+23:10-23:11	WhitespaceTrivia	 
+23:11-23:14	StringText	"""
+23:14-23:20	Identifier	triple
+23:20-24:1	WhitespaceTrivia	\n
+24:1-24:6	Identifier	multi
+24:6-24:7	WhitespaceTrivia	 
+24:7-24:8	StringText	"
+24:8-24:9	WhitespaceTrivia	 
+24:9-24:14	Identifier	quote
+24:14-24:17	StringText	"""
+24:17-25:1	WhitespaceTrivia	\n
+25:1-25:4	Let	let
+25:4-25:5	WhitespaceTrivia	 
+25:5-25:8	Identifier	s21
+25:8-25:9	WhitespaceTrivia	 
+25:9-25:10	Equals	=
+25:10-25:11	WhitespaceTrivia	 
+25:11-25:12	StringText	"
+25:12-25:16	Identifier	line
+25:17-26:1	WhitespaceTrivia	\n
+26:1-26:5	WhitespaceTrivia	    
+26:5-26:17	Identifier	continuation
+26:17-26:18	StringText	"
+26:18-27:1	WhitespaceTrivia	\n
+27:1-27:4	Let	let
+27:4-27:5	WhitespaceTrivia	 
+27:5-27:8	Identifier	s22
+27:8-27:9	WhitespaceTrivia	 
+27:9-27:10	Equals	=
+27:10-27:11	WhitespaceTrivia	 
+27:11-27:12	StringText	"
+27:12-27:16	Identifier	line
+27:17-28:1	WhitespaceTrivia	\n
+28:1-28:10	Identifier	continued
+28:10-28:11	StringText	"
+28:11-29:1	WhitespaceTrivia	\n
+29:1-29:4	Let	let
+29:4-29:5	WhitespaceTrivia	 
+29:5-29:8	Identifier	s23
+29:8-29:9	WhitespaceTrivia	 
+29:9-29:10	Equals	=
+29:10-29:11	WhitespaceTrivia	 
+29:11-29:12	StringText	"
+29:12-29:15	Identifier	bad
+29:15-29:16	WhitespaceTrivia	 
+29:17-29:26	Identifier	U00110000
+29:26-29:27	WhitespaceTrivia	 
+29:27-29:30	End	end
+29:30-29:31	StringText	"
+29:31-30:1	WhitespaceTrivia	\n
+30:1-30:4	Let	let
+30:4-30:5	WhitespaceTrivia	 
+30:5-30:8	Identifier	s24
+30:8-30:9	WhitespaceTrivia	 
+30:9-30:10	Equals	=
+30:10-30:11	WhitespaceTrivia	 
+30:11-30:12	StringText	"
+30:12-30:21	Identifier	surrogate
+30:21-30:22	WhitespaceTrivia	 
+30:23-30:32	Identifier	U0000D800
+30:32-30:33	WhitespaceTrivia	 
+30:33-30:36	End	end
+30:36-30:37	StringText	"
+30:37-31:1	WhitespaceTrivia	\n"#
+    check_dump(r#"edge_strings.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 27: edge_strings.fs skip" {
+    let src = r#"let s1 = "simple"
+let s2 = "esc \a\b\f\n\r\t\v\\\"\'\065\x41\u0041\U00000041\U0001F600"
+let s3 = "unknown \q\z"
+let s4 = "brace {{ }} { }"
+let s5 = @"verb "" quote { } {{ }} \n no escape"
+let s6 = """triple " " "" quote { } {{ }} \n"""
+let s7 = "byte\xFF\u00E9é"B
+let s8 = @"byte""é"B
+let s9 = """byte"B"""
+let s10 = $"int {1 + 2} end"
+let s11 = $"brace {{ lit"
+let s12 = $"nested { [1;2] |> List.map (fun x -> {| a = x |}) } done"
+let s13 = $@"verb {1} ""q"" {{x}}"
+let s14 = @$"verb2 {2}"
+let s15 = $$"""ext {{1 + 2}} lit {x} %d %%3d"""
+let s16 = $$$"""big {{{ 3 }}} {{ }} %d"""
+let s17 = $"""triple interp " {4} end"""
+let s18 = "multi
+line
+string"
+let s19 = @"verb
+multi"
+let s20 = """triple
+multi " quote"""
+let s21 = "line\
+    continuation"
+let s22 = "line\
+continued"
+let s23 = "bad \U00110000 end"
+let s24 = "surrogate \U0000D800 end"
+"#
+    let expected = r#"1:1-1:4	Let	let
+1:5-1:7	Identifier	s1
+1:8-1:9	Equals	=
+1:10-1:18	String	"simple"
+2:1-2:4	Let	let
+2:5-2:7	Identifier	s2
+2:8-2:9	Equals	=
+2:10-2:70	String	"esc \\a\\b\\f\\n\\r\\t\\v\\\\\\"\\'\\065\\x41\\u0041\\U00000041\\U0001F600"
+3:1-3:4	Let	let
+3:5-3:7	Identifier	s3
+3:8-3:9	Equals	=
+3:10-3:24	String	"unknown \\q\\z"
+4:1-4:4	Let	let
+4:5-4:7	Identifier	s4
+4:8-4:9	Equals	=
+4:10-4:27	String	"brace {{ }} { }"
+5:1-5:4	Let	let
+5:5-5:7	Identifier	s5
+5:8-5:9	Equals	=
+5:10-5:49	String	@"verb "" quote { } {{ }} \\n no escape"
+6:1-6:4	Let	let
+6:5-6:7	Identifier	s6
+6:8-6:9	Equals	=
+6:10-6:48	String	"""triple " " "" quote { } {{ }} \\n"""
+7:1-7:4	Let	let
+7:5-7:7	Identifier	s7
+7:8-7:9	Equals	=
+7:10-7:28	ByteArray	"byte\\xFF\\u00E9é"B
+8:1-8:4	Let	let
+8:5-8:7	Identifier	s8
+8:8-8:9	Equals	=
+8:10-8:21	ByteArray	@"byte""é"B
+9:1-9:4	Let	let
+9:5-9:7	Identifier	s9
+9:8-9:9	Equals	=
+9:10-9:22	String	"""byte"B"""
+10:1-10:4	Let	let
+10:5-10:8	Identifier	s10
+10:9-10:10	Equals	=
+10:11-10:18	String	$"int {
+10:18-10:19	Int32	1
+10:20-10:21	PlusMinusOperator	+
+10:22-10:23	Int32	2
+10:23-10:29	String	} end"
+11:1-11:4	Let	let
+11:5-11:8	Identifier	s11
+11:9-11:10	Equals	=
+11:11-11:26	String	$"brace {{ lit"
+12:1-12:4	Let	let
+12:5-12:8	Identifier	s12
+12:9-12:10	Equals	=
+12:11-12:21	String	$"nested {
+12:22-12:23	LeftBracket	[
+12:23-12:24	Int32	1
+12:24-12:25	Semicolon	;
+12:25-12:26	Int32	2
+12:26-12:27	RightBracket	]
+12:28-12:30	InfixBarOperator	|>
+12:31-12:35	Identifier	List
+12:35-12:36	Dot	.
+12:36-12:39	Identifier	map
+12:40-12:41	LeftParenthesis	(
+12:41-12:44	Fun	fun
+12:45-12:46	Identifier	x
+12:47-12:49	RightArrow	->
+12:50-12:52	LeftBraceBar	{|
+12:53-12:54	Identifier	a
+12:55-12:56	Equals	=
+12:57-12:58	Identifier	x
+12:59-12:61	BarRightBrace	|}
+12:61-12:62	RightParenthesis	)
+12:63-12:70	String	} done"
+13:1-13:4	Let	let
+13:5-13:8	Identifier	s13
+13:9-13:10	Equals	=
+13:11-13:20	String	$@"verb {
+13:20-13:21	Int32	1
+13:21-13:35	String	} ""q"" {{x}}"
+14:1-14:4	Let	let
+14:5-14:8	Identifier	s14
+14:9-14:10	Equals	=
+14:11-14:21	String	@$"verb2 {
+14:21-14:22	Int32	2
+14:22-14:24	String	}"
+15:1-15:4	Let	let
+15:5-15:8	Identifier	s15
+15:9-15:10	Equals	=
+15:11-15:22	String	$$"""ext {{
+15:22-15:23	Int32	1
+15:24-15:25	PlusMinusOperator	+
+15:26-15:27	Int32	2
+15:27-15:48	String	}} lit {x} %d %%3d"""
+16:1-16:4	Let	let
+16:5-16:8	Identifier	s16
+16:9-16:10	Equals	=
+16:11-16:24	String	$$$"""big {{{
+16:25-16:26	Int32	3
+16:27-16:42	String	}}} {{ }} %d"""
+17:1-17:4	Let	let
+17:5-17:8	Identifier	s17
+17:9-17:10	Equals	=
+17:11-17:32	String	$"""triple interp " {
+17:32-17:33	Int32	4
+17:33-17:41	String	} end"""
+18:1-18:4	Let	let
+18:5-18:8	Identifier	s18
+18:9-18:10	Equals	=
+18:11-20:8	String	"multi\nline\nstring"
+21:1-21:4	Let	let
+21:5-21:8	Identifier	s19
+21:9-21:10	Equals	=
+21:11-22:7	String	@"verb\nmulti"
+23:1-23:4	Let	let
+23:5-23:8	Identifier	s20
+23:9-23:10	Equals	=
+23:11-24:17	String	"""triple\nmulti " quote"""
+25:1-25:4	Let	let
+25:5-25:8	Identifier	s21
+25:9-25:10	Equals	=
+25:11-26:18	String	"line\\\n    continuation"
+27:1-27:4	Let	let
+27:5-27:8	Identifier	s22
+27:9-27:10	Equals	=
+27:11-28:11	String	"line\\\ncontinued"
+29:1-29:4	Let	let
+29:5-29:8	Identifier	s23
+29:9-29:10	Equals	=
+29:11-29:31	String	"bad \\U00110000 end"
+30:1-30:4	Let	let
+30:5-30:8	Identifier	s24
+30:9-30:10	Equals	=
+30:11-30:37	String	"surrogate \\U0000D800 end""#
+    check_dump(r#"edge_strings.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 28: edge_comments.fs raw" {
+    let src = r#"(* plain *)
+(* nested (* inner *) end *)
+(*) (*) (* tail *)
+(* "string *)" 'x' `y` *)
+(* """ triple *) inside """ still *)
+(* @"verb "" *) still" end *)
+(* \U0001F600 [@@@] *)
+// plain line
+/// doc line
+//// four
+///// five
+//--+-*/ operators
+(*
+ multi
+ line
+*)
+(* unclosed
+"#
+    let expected = r#"1:1-1:3	CommentTrivia	(*
+1:3-1:4	WhitespaceTrivia	 
+1:4-1:9	Identifier	plain
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Star	*
+1:11-1:12	RightParenthesis	)
+1:12-2:1	WhitespaceTrivia	\n
+2:1-2:3	CommentTrivia	(*
+2:3-2:4	WhitespaceTrivia	 
+2:4-2:10	Identifier	nested
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:13	CommentTrivia	(*
+2:13-2:14	WhitespaceTrivia	 
+2:14-2:19	Identifier	inner
+2:19-2:20	WhitespaceTrivia	 
+2:20-2:21	Star	*
+2:21-2:22	RightParenthesis	)
+2:22-2:23	WhitespaceTrivia	 
+2:23-2:26	End	end
+2:26-2:27	WhitespaceTrivia	 
+2:27-2:28	Star	*
+2:28-2:29	RightParenthesis	)
+2:29-3:1	WhitespaceTrivia	\n
+3:1-3:4	LeftParenthesisStarRightParenthesis	(*)
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:8	LeftParenthesisStarRightParenthesis	(*)
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:11	CommentTrivia	(*
+3:11-3:12	WhitespaceTrivia	 
+3:12-3:16	Identifier	tail
+3:16-3:17	WhitespaceTrivia	 
+3:17-3:18	Star	*
+3:18-3:19	RightParenthesis	)
+3:19-4:1	WhitespaceTrivia	\n
+4:1-4:3	CommentTrivia	(*
+4:3-4:4	WhitespaceTrivia	 
+4:4-4:5	StringText	"
+4:5-4:11	Identifier	string
+4:11-4:12	WhitespaceTrivia	 
+4:12-4:13	Star	*
+4:13-4:14	RightParenthesis	)
+4:14-4:15	StringText	"
+4:15-4:16	WhitespaceTrivia	 
+4:16-4:19	Char	'x'
+4:19-4:20	WhitespaceTrivia	 
+4:20-4:21	Identifier	`
+4:21-4:22	Identifier	y
+4:22-4:23	Identifier	`
+4:23-4:24	WhitespaceTrivia	 
+4:24-4:25	Star	*
+4:25-4:26	RightParenthesis	)
+4:26-5:1	WhitespaceTrivia	\n
+5:1-5:3	CommentTrivia	(*
+5:3-5:4	WhitespaceTrivia	 
+5:4-5:7	StringText	"""
+5:7-5:8	WhitespaceTrivia	 
+5:8-5:14	Identifier	triple
+5:14-5:15	WhitespaceTrivia	 
+5:15-5:16	Star	*
+5:16-5:17	RightParenthesis	)
+5:17-5:18	WhitespaceTrivia	 
+5:18-5:24	Identifier	inside
+5:24-5:25	WhitespaceTrivia	 
+5:25-5:28	StringText	"""
+5:28-5:29	WhitespaceTrivia	 
+5:29-5:34	Identifier	still
+5:34-5:35	WhitespaceTrivia	 
+5:35-5:36	Star	*
+5:36-5:37	RightParenthesis	)
+5:37-6:1	WhitespaceTrivia	\n
+6:1-6:3	CommentTrivia	(*
+6:3-6:4	WhitespaceTrivia	 
+6:4-6:6	StringText	@"
+6:6-6:10	Identifier	verb
+6:10-6:11	WhitespaceTrivia	 
+6:11-6:12	StringText	"
+6:12-6:13	StringText	"
+6:13-6:14	WhitespaceTrivia	 
+6:14-6:15	Star	*
+6:15-6:16	RightParenthesis	)
+6:16-6:17	WhitespaceTrivia	 
+6:17-6:22	Identifier	still
+6:22-6:23	StringText	"
+6:23-6:24	WhitespaceTrivia	 
+6:24-6:27	End	end
+6:27-6:28	WhitespaceTrivia	 
+6:28-6:29	Star	*
+6:29-6:30	RightParenthesis	)
+6:30-7:1	WhitespaceTrivia	\n
+7:1-7:3	CommentTrivia	(*
+7:3-7:4	WhitespaceTrivia	 
+7:5-7:14	Identifier	U0001F600
+7:14-7:15	WhitespaceTrivia	 
+7:15-7:16	LeftBracket	[
+7:16-7:19	InfixAtHatOperator	@@@
+7:19-7:20	RightBracket	]
+7:20-7:21	WhitespaceTrivia	 
+7:21-7:22	Star	*
+7:22-7:23	RightParenthesis	)
+7:23-8:1	WhitespaceTrivia	\n
+8:1-8:3	LineCommentTrivia	//
+8:3-8:4	WhitespaceTrivia	 
+8:4-8:9	Identifier	plain
+8:9-8:10	WhitespaceTrivia	 
+8:10-8:14	Identifier	line
+8:14-9:1	WhitespaceTrivia	\n
+9:1-9:4	LineCommentTrivia	///
+9:4-9:5	WhitespaceTrivia	 
+9:5-9:8	Identifier	doc
+9:8-9:9	WhitespaceTrivia	 
+9:9-9:13	Identifier	line
+9:13-10:1	WhitespaceTrivia	\n
+10:1-10:5	LineCommentTrivia	////
+10:5-10:6	WhitespaceTrivia	 
+10:6-10:10	Identifier	four
+10:10-11:1	WhitespaceTrivia	\n
+11:1-11:6	LineCommentTrivia	/////
+11:6-11:7	WhitespaceTrivia	 
+11:7-11:11	Identifier	five
+11:11-12:1	WhitespaceTrivia	\n
+12:1-12:9	LineCommentTrivia	//--+-*/
+12:9-12:10	WhitespaceTrivia	 
+12:10-12:19	Identifier	operators
+12:19-13:1	WhitespaceTrivia	\n
+13:1-13:3	CommentTrivia	(*
+13:3-14:1	WhitespaceTrivia	\n
+14:1-14:2	WhitespaceTrivia	 
+14:2-14:7	Identifier	multi
+14:7-15:1	WhitespaceTrivia	\n
+15:1-15:2	WhitespaceTrivia	 
+15:2-15:6	Identifier	line
+15:6-16:1	WhitespaceTrivia	\n
+16:1-16:2	Star	*
+16:2-16:3	RightParenthesis	)
+16:3-17:1	WhitespaceTrivia	\n
+17:1-17:3	CommentTrivia	(*
+17:3-17:4	WhitespaceTrivia	 
+17:4-17:12	Identifier	unclosed
+17:12-18:1	WhitespaceTrivia	\n"#
+    check_dump(r#"edge_comments.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 29: edge_comments.fs skip" {
+    let src = r#"(* plain *)
+(* nested (* inner *) end *)
+(*) (*) (* tail *)
+(* "string *)" 'x' `y` *)
+(* """ triple *) inside """ still *)
+(* @"verb "" *) still" end *)
+(* \U0001F600 [@@@] *)
+// plain line
+/// doc line
+//// four
+///// five
+//--+-*/ operators
+(*
+ multi
+ line
+*)
+(* unclosed
+"#
+    let expected = r#"3:1-3:4	LeftParenthesisStarRightParenthesis	(*)
+3:5-3:8	LeftParenthesisStarRightParenthesis	(*)"#
+    check_dump(r#"edge_comments.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 30: edge_chars.fs raw" {
+    let src = r#"'a' 'Z' '0' ' ' '\n' '\t' '\\' '\'' '\"' '\065' '\000' '\255' '\256' '\999' '\x41' '\x7f' '\xff' '\u0041' '\u00e9' '\u1234' '\U00000041' '\U0000007f' '\U00000080' '\U0001F600' '\U00110000' '\x41'B 'a'B '\127'B '\128'B '\xFF'B '\U00000041'B '\U0001F600'B '\U00110000'B
+"#
+    let expected = r#"1:1-1:4	Char	'a'
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:8	Char	'Z'
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:12	Char	'0'
+1:12-1:13	WhitespaceTrivia	 
+1:13-1:16	Char	' '
+1:16-1:17	WhitespaceTrivia	 
+1:17-1:21	Char	'\\n'
+1:21-1:22	WhitespaceTrivia	 
+1:22-1:26	Char	'\\t'
+1:26-1:27	WhitespaceTrivia	 
+1:27-1:31	Char	'\\\\'
+1:31-1:32	WhitespaceTrivia	 
+1:32-1:36	Char	'\\''
+1:36-1:37	WhitespaceTrivia	 
+1:37-1:41	Char	'\\"'
+1:41-1:42	WhitespaceTrivia	 
+1:42-1:48	Char	'\\065'
+1:48-1:49	WhitespaceTrivia	 
+1:49-1:55	Char	'\\000'
+1:55-1:56	WhitespaceTrivia	 
+1:56-1:62	Char	'\\255'
+1:62-1:63	WhitespaceTrivia	 
+1:63-1:69	Char	'\\256'
+1:69-1:70	WhitespaceTrivia	 
+1:70-1:76	Char	'\\999'
+1:76-1:77	WhitespaceTrivia	 
+1:77-1:83	Char	'\\x41'
+1:83-1:84	WhitespaceTrivia	 
+1:84-1:90	Char	'\\x7f'
+1:90-1:91	WhitespaceTrivia	 
+1:91-1:97	Char	'\\xff'
+1:97-1:98	WhitespaceTrivia	 
+1:98-1:106	Char	'\\u0041'
+1:106-1:107	WhitespaceTrivia	 
+1:107-1:115	Char	'\\u00e9'
+1:115-1:116	WhitespaceTrivia	 
+1:116-1:124	Char	'\\u1234'
+1:124-1:125	WhitespaceTrivia	 
+1:125-1:137	Char	'\\U00000041'
+1:137-1:138	WhitespaceTrivia	 
+1:138-1:150	Char	'\\U0000007f'
+1:150-1:151	WhitespaceTrivia	 
+1:151-1:163	Char	'\\U00000080'
+1:163-1:164	WhitespaceTrivia	 
+1:164-1:176	Char	'\\U0001F600'
+1:176-1:177	WhitespaceTrivia	 
+1:177-1:189	Char	'\\U00110000'
+1:189-1:190	WhitespaceTrivia	 
+1:190-1:197	UInt8	'\\x41'B
+1:197-1:198	WhitespaceTrivia	 
+1:198-1:202	UInt8	'a'B
+1:202-1:203	WhitespaceTrivia	 
+1:203-1:210	UInt8	'\\127'B
+1:210-1:211	WhitespaceTrivia	 
+1:211-1:218	UInt8	'\\128'B
+1:218-1:219	WhitespaceTrivia	 
+1:219-1:226	UInt8	'\\xFF'B
+1:226-1:227	WhitespaceTrivia	 
+1:227-1:240	UInt8	'\\U00000041'B
+1:240-1:241	WhitespaceTrivia	 
+1:241-1:254	UInt8	'\\U0001F600'B
+1:254-1:255	WhitespaceTrivia	 
+1:255-1:268	UInt8	'\\U00110000'B
+1:268-2:1	WhitespaceTrivia	\n"#
+    check_dump(r#"edge_chars.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 31: edge_chars.fs skip" {
+    let src = r#"'a' 'Z' '0' ' ' '\n' '\t' '\\' '\'' '\"' '\065' '\000' '\255' '\256' '\999' '\x41' '\x7f' '\xff' '\u0041' '\u00e9' '\u1234' '\U00000041' '\U0000007f' '\U00000080' '\U0001F600' '\U00110000' '\x41'B 'a'B '\127'B '\128'B '\xFF'B '\U00000041'B '\U0001F600'B '\U00110000'B
+"#
+    let expected = r#"1:1-1:4	Char	'a'
+1:5-1:8	Char	'Z'
+1:9-1:12	Char	'0'
+1:13-1:16	Char	' '
+1:17-1:21	Char	'\\n'
+1:22-1:26	Char	'\\t'
+1:27-1:31	Char	'\\\\'
+1:32-1:36	Char	'\\''
+1:37-1:41	Char	'\\"'
+1:42-1:48	Char	'\\065'
+1:49-1:55	Char	'\\000'
+1:56-1:62	Char	'\\255'
+1:63-1:69	Char	'\\256'
+1:70-1:76	Char	'\\999'
+1:77-1:83	Char	'\\x41'
+1:84-1:90	Char	'\\x7f'
+1:91-1:97	Char	'\\xff'
+1:98-1:106	Char	'\\u0041'
+1:107-1:115	Char	'\\u00e9'
+1:116-1:124	Char	'\\u1234'
+1:125-1:137	Char	'\\U00000041'
+1:138-1:150	Char	'\\U0000007f'
+1:151-1:163	Char	'\\U00000080'
+1:164-1:176	Char	'\\U0001F600'
+1:177-1:189	Char	'\\U00110000'
+1:190-1:197	UInt8	'\\x41'B
+1:198-1:202	UInt8	'a'B
+1:203-1:210	UInt8	'\\127'B
+1:211-1:218	UInt8	'\\128'B
+1:219-1:226	UInt8	'\\xFF'B
+1:227-1:240	UInt8	'\\U00000041'B
+1:241-1:254	UInt8	'\\U0001F600'B
+1:255-1:268	UInt8	'\\U00110000'B"#
+    check_dump(r#"edge_chars.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 32: edge_unicode.fs raw" {
+    let src = r#"let café = 1
+let αβγ = 2
+let á = 3
+let x' = 4
+let 中文 = 5
+let 𝕏 = 6
+let \u0061 = 7
+// comment with 😀 emoji and α
+let s = "emoji 😀 end and α"
+let t = """😀
+😀"""
+"#
+    let expected = r#"1:1-1:4	Let	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:9	Identifier	café
+1:9-1:10	WhitespaceTrivia	 
+1:10-1:11	Equals	=
+1:11-1:12	WhitespaceTrivia	 
+1:12-1:13	Int32	1
+1:13-2:1	WhitespaceTrivia	\n
+2:1-2:4	Let	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:8	Identifier	αβγ
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Equals	=
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:12	Int32	2
+2:12-3:1	WhitespaceTrivia	\n
+3:1-3:4	Let	let
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:7	Identifier	á
+3:7-3:8	WhitespaceTrivia	 
+3:8-3:9	Equals	=
+3:9-3:10	WhitespaceTrivia	 
+3:10-3:11	Int32	3
+3:11-4:1	WhitespaceTrivia	\n
+4:1-4:4	Let	let
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:7	Identifier	x'
+4:7-4:8	WhitespaceTrivia	 
+4:8-4:9	Equals	=
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:11	Int32	4
+4:11-5:1	WhitespaceTrivia	\n
+5:1-5:4	Let	let
+5:4-5:5	WhitespaceTrivia	 
+5:5-5:7	Identifier	中文
+5:7-5:8	WhitespaceTrivia	 
+5:8-5:9	Equals	=
+5:9-5:10	WhitespaceTrivia	 
+5:10-5:11	Int32	5
+5:11-6:1	WhitespaceTrivia	\n
+6:1-6:4	Let	let
+6:4-6:5	WhitespaceTrivia	 
+6:7-6:8	WhitespaceTrivia	 
+6:8-6:9	Equals	=
+6:9-6:10	WhitespaceTrivia	 
+6:10-6:11	Int32	6
+6:11-7:1	WhitespaceTrivia	\n
+7:1-7:4	Let	let
+7:4-7:5	WhitespaceTrivia	 
+7:6-7:11	Identifier	u0061
+7:11-7:12	WhitespaceTrivia	 
+7:12-7:13	Equals	=
+7:13-7:14	WhitespaceTrivia	 
+7:14-7:15	Int32	7
+7:15-8:1	WhitespaceTrivia	\n
+8:1-8:3	LineCommentTrivia	//
+8:3-8:4	WhitespaceTrivia	 
+8:4-8:11	Identifier	comment
+8:11-8:12	WhitespaceTrivia	 
+8:12-8:16	With	with
+8:16-8:17	WhitespaceTrivia	 
+8:19-8:20	WhitespaceTrivia	 
+8:20-8:25	Identifier	emoji
+8:25-8:26	WhitespaceTrivia	 
+8:26-8:29	And	and
+8:29-8:30	WhitespaceTrivia	 
+8:30-8:31	Identifier	α
+8:31-9:1	WhitespaceTrivia	\n
+9:1-9:4	Let	let
+9:4-9:5	WhitespaceTrivia	 
+9:5-9:6	Identifier	s
+9:6-9:7	WhitespaceTrivia	 
+9:7-9:8	Equals	=
+9:8-9:9	WhitespaceTrivia	 
+9:9-9:10	StringText	"
+9:10-9:15	Identifier	emoji
+9:15-9:16	WhitespaceTrivia	 
+9:18-9:19	WhitespaceTrivia	 
+9:19-9:22	End	end
+9:22-9:23	WhitespaceTrivia	 
+9:23-9:26	And	and
+9:26-9:27	WhitespaceTrivia	 
+9:27-9:28	Identifier	α
+9:28-9:29	StringText	"
+9:29-10:1	WhitespaceTrivia	\n
+10:1-10:4	Let	let
+10:4-10:5	WhitespaceTrivia	 
+10:5-10:6	Identifier	t
+10:6-10:7	WhitespaceTrivia	 
+10:7-10:8	Equals	=
+10:8-10:9	WhitespaceTrivia	 
+10:9-10:12	StringText	"""
+10:14-11:1	WhitespaceTrivia	\n
+11:3-11:6	StringText	"""
+11:6-12:1	WhitespaceTrivia	\n"#
+    check_dump(r#"edge_unicode.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 33: edge_unicode.fs skip" {
+    let src = r#"let café = 1
+let αβγ = 2
+let á = 3
+let x' = 4
+let 中文 = 5
+let 𝕏 = 6
+let \u0061 = 7
+// comment with 😀 emoji and α
+let s = "emoji 😀 end and α"
+let t = """😀
+😀"""
+"#
+    let expected = r#"1:1-1:4	Let	let
+1:5-1:9	Identifier	café
+1:10-1:11	Equals	=
+1:12-1:13	Int32	1
+2:1-2:4	Let	let
+2:5-2:8	Identifier	αβγ
+2:9-2:10	Equals	=
+2:11-2:12	Int32	2
+3:1-3:4	Let	let
+3:5-3:7	Identifier	á
+3:8-3:9	Equals	=
+3:10-3:11	Int32	3
+4:1-4:4	Let	let
+4:5-4:7	Identifier	x'
+4:8-4:9	Equals	=
+4:10-4:11	Int32	4
+5:1-5:4	Let	let
+5:5-5:7	Identifier	中文
+5:8-5:9	Equals	=
+5:10-5:11	Int32	5
+6:1-6:4	Let	let
+6:8-6:9	Equals	=
+6:10-6:11	Int32	6
+7:1-7:4	Let	let
+7:6-7:11	Identifier	u0061
+7:12-7:13	Equals	=
+7:14-7:15	Int32	7
+9:1-9:4	Let	let
+9:5-9:6	Identifier	s
+9:7-9:8	Equals	=
+9:9-9:29	String	"emoji 😀 end and α"
+10:1-10:4	Let	let
+10:5-10:6	Identifier	t
+10:7-10:8	Equals	=
+10:9-11:6	String	"""😀\n😀""""#
+    check_dump(r#"edge_unicode.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 34: edge_nums.fs raw" {
+    let src = r#"0 00 1_2_3 0x0 0xFF 0Xff_FF 0o0 0o777 0O1_7 0b0 0B1_0
+127y 128y 255y 256y -128y 0x7Fy 0x80y 0xFFy 0x100y
+127s 32767s 32768s 65535s 65536s 0x7Fs 0x8000s 0xFFFFs 0x10000s
+32767 32768 2147483647 2147483648 0x7FFFFFFF 0xFFFFFFFF 0x100000000
+127l 2147483647l 2147483648l 9223372036854775807l 9223372036854775808l
+9223372036854775807L 9223372036854775808L 0xFFFFFFFFFFFFFFFFL
+127n 9223372036854775807n 9223372036854775808n
+255uy 256uy 65535us 65536us 4294967295u 4294967296u 4294967295ul 4294967296ul 18446744073709551615UL 18446744073709551616UL
+1n 1un 1N 1G 123456789012345678901234567890I
+1.0 1. 1.e0 1.0e+10 1_0.0_1e-2 0.0 00.00
+1f 1F 1.0f 1.0e2f 1_0f 0xFFlf 0xFFFFFFFFlf 0x100000000lf
+1m 1.0m 1e2m 1.2345678901234567890123456789m 79228162514264337593543950335m 79228162514264337593543950336m
+0xFFLF 0xFFFFFFFFFFFFFFFFLF
+1e 1e+ 1.2.3 0x 0b 0o 1_ 0x1_ 0b2 0xG 1abc 0xFFg 1.2x 1f2 1m2 1L2 1n2
+"#
+    let expected = r#"1:1-1:2	Int32	0
+1:2-1:3	WhitespaceTrivia	 
+1:3-1:5	Int32	00
+1:5-1:6	WhitespaceTrivia	 
+1:6-1:11	Int32	1_2_3
+1:11-1:12	WhitespaceTrivia	 
+1:12-1:15	Int32	0x0
+1:15-1:16	WhitespaceTrivia	 
+1:16-1:20	Int32	0xFF
+1:20-1:21	WhitespaceTrivia	 
+1:21-1:28	Int32	0Xff_FF
+1:28-1:29	WhitespaceTrivia	 
+1:29-1:32	Int32	0o0
+1:32-1:33	WhitespaceTrivia	 
+1:33-1:38	Int32	0o777
+1:38-1:39	WhitespaceTrivia	 
+1:39-1:44	Int32	0O1_7
+1:44-1:45	WhitespaceTrivia	 
+1:45-1:48	Int32	0b0
+1:48-1:49	WhitespaceTrivia	 
+1:49-1:54	Int32	0B1_0
+1:54-2:1	WhitespaceTrivia	\n
+2:1-2:5	Int8	127y
+2:5-2:6	WhitespaceTrivia	 
+2:6-2:10	Int8	128y
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:15	Int8	255y
+2:15-2:16	WhitespaceTrivia	 
+2:16-2:20	Int8	256y
+2:20-2:21	WhitespaceTrivia	 
+2:21-2:22	Minus	-
+2:22-2:26	Int8	128y
+2:26-2:27	WhitespaceTrivia	 
+2:27-2:32	Int8	0x7Fy
+2:32-2:33	WhitespaceTrivia	 
+2:33-2:38	Int8	0x80y
+2:38-2:39	WhitespaceTrivia	 
+2:39-2:44	Int8	0xFFy
+2:44-2:45	WhitespaceTrivia	 
+2:45-2:51	Int8	0x100y
+2:51-3:1	WhitespaceTrivia	\n
+3:1-3:5	Int16	127s
+3:5-3:6	WhitespaceTrivia	 
+3:6-3:12	Int16	32767s
+3:12-3:13	WhitespaceTrivia	 
+3:13-3:19	Int16	32768s
+3:19-3:20	WhitespaceTrivia	 
+3:20-3:26	Int16	65535s
+3:26-3:27	WhitespaceTrivia	 
+3:27-3:33	Int16	65536s
+3:33-3:34	WhitespaceTrivia	 
+3:34-3:39	Int16	0x7Fs
+3:39-3:40	WhitespaceTrivia	 
+3:40-3:47	Int16	0x8000s
+3:47-3:48	WhitespaceTrivia	 
+3:48-3:55	Int16	0xFFFFs
+3:55-3:56	WhitespaceTrivia	 
+3:56-3:64	Int16	0x10000s
+3:64-4:1	WhitespaceTrivia	\n
+4:1-4:6	Int32	32767
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:12	Int32	32768
+4:12-4:13	WhitespaceTrivia	 
+4:13-4:23	Int32	2147483647
+4:23-4:24	WhitespaceTrivia	 
+4:24-4:34	Int32	2147483648
+4:34-4:35	WhitespaceTrivia	 
+4:35-4:45	Int32	0x7FFFFFFF
+4:45-4:46	WhitespaceTrivia	 
+4:46-4:56	Int32	0xFFFFFFFF
+4:56-4:57	WhitespaceTrivia	 
+4:57-4:68	Int32	0x100000000
+4:68-5:1	WhitespaceTrivia	\n
+5:1-5:5	Int32	127l
+5:5-5:6	WhitespaceTrivia	 
+5:6-5:17	Int32	2147483647l
+5:17-5:18	WhitespaceTrivia	 
+5:18-5:29	Int32	2147483648l
+5:29-5:30	WhitespaceTrivia	 
+5:30-5:50	Int32	9223372036854775807l
+5:50-5:51	WhitespaceTrivia	 
+5:51-5:71	Int32	9223372036854775808l
+5:71-6:1	WhitespaceTrivia	\n
+6:1-6:21	UInt64	9223372036854775807L
+6:21-6:22	WhitespaceTrivia	 
+6:22-6:42	UInt64	9223372036854775808L
+6:42-6:43	WhitespaceTrivia	 
+6:43-6:62	UInt64	0xFFFFFFFFFFFFFFFFL
+6:62-7:1	WhitespaceTrivia	\n
+7:1-7:5	NativeInt	127n
+7:5-7:6	WhitespaceTrivia	 
+7:6-7:26	NativeInt	9223372036854775807n
+7:26-7:27	WhitespaceTrivia	 
+7:27-7:47	NativeInt	9223372036854775808n
+7:47-8:1	WhitespaceTrivia	\n
+8:1-8:6	UInt8	255uy
+8:6-8:7	WhitespaceTrivia	 
+8:7-8:12	UInt8	256uy
+8:12-8:13	WhitespaceTrivia	 
+8:13-8:20	UInt16	65535us
+8:20-8:21	WhitespaceTrivia	 
+8:21-8:28	UInt16	65536us
+8:28-8:29	WhitespaceTrivia	 
+8:29-8:40	UInt32	4294967295u
+8:40-8:41	WhitespaceTrivia	 
+8:41-8:52	UInt32	4294967296u
+8:52-8:53	WhitespaceTrivia	 
+8:53-8:65	UInt32	4294967295ul
+8:65-8:66	WhitespaceTrivia	 
+8:66-8:78	UInt32	4294967296ul
+8:78-8:79	WhitespaceTrivia	 
+8:79-8:101	UInt64	18446744073709551615UL
+8:101-8:102	WhitespaceTrivia	 
+8:102-8:124	UInt64	18446744073709551616UL
+8:124-9:1	WhitespaceTrivia	\n
+9:1-9:3	NativeInt	1n
+9:3-9:4	WhitespaceTrivia	 
+9:4-9:7	UNativeInt	1un
+9:7-9:8	WhitespaceTrivia	 
+9:8-9:10	BigNumber	1N
+9:10-9:11	WhitespaceTrivia	 
+9:11-9:13	BigNumber	1G
+9:13-9:14	WhitespaceTrivia	 
+9:14-9:45	BigNumber	123456789012345678901234567890I
+9:45-10:1	WhitespaceTrivia	\n
+10:1-10:4	Ieee64	1.0
+10:4-10:5	WhitespaceTrivia	 
+10:5-10:7	Ieee64	1.
+10:7-10:8	WhitespaceTrivia	 
+10:8-10:12	Ieee64	1.e0
+10:12-10:13	WhitespaceTrivia	 
+10:13-10:20	Ieee64	1.0e+10
+10:20-10:21	WhitespaceTrivia	 
+10:21-10:31	Ieee64	1_0.0_1e-2
+10:31-10:32	WhitespaceTrivia	 
+10:32-10:35	Ieee64	0.0
+10:35-10:36	WhitespaceTrivia	 
+10:36-10:41	Ieee64	00.00
+10:41-11:1	WhitespaceTrivia	\n
+11:1-11:3	Ieee32	1f
+11:3-11:4	WhitespaceTrivia	 
+11:4-11:6	Ieee32	1F
+11:6-11:7	WhitespaceTrivia	 
+11:7-11:11	Ieee32	1.0f
+11:11-11:12	WhitespaceTrivia	 
+11:12-11:18	Ieee32	1.0e2f
+11:18-11:19	WhitespaceTrivia	 
+11:19-11:23	Ieee32	1_0f
+11:23-11:24	WhitespaceTrivia	 
+11:24-11:30	Ieee32	0xFFlf
+11:30-11:31	WhitespaceTrivia	 
+11:31-11:43	Ieee32	0xFFFFFFFFlf
+11:43-11:44	WhitespaceTrivia	 
+11:44-11:57	Ieee32	0x100000000lf
+11:57-12:1	WhitespaceTrivia	\n
+12:1-12:3	Decimal	1m
+12:3-12:4	WhitespaceTrivia	 
+12:4-12:8	Decimal	1.0m
+12:8-12:9	WhitespaceTrivia	 
+12:9-12:13	Decimal	1e2m
+12:13-12:14	WhitespaceTrivia	 
+12:14-12:45	Decimal	1.2345678901234567890123456789m
+12:45-12:46	WhitespaceTrivia	 
+12:46-12:76	Decimal	79228162514264337593543950335m
+12:76-12:77	WhitespaceTrivia	 
+12:77-12:107	Decimal	79228162514264337593543950336m
+12:107-13:1	WhitespaceTrivia	\n
+13:1-13:7	Ieee64	0xFFLF
+13:7-13:8	WhitespaceTrivia	 
+13:8-13:28	Ieee64	0xFFFFFFFFFFFFFFFFLF
+13:28-14:1	WhitespaceTrivia	\n
+14:1-14:3	Int32	1e
+14:3-14:4	WhitespaceTrivia	 
+14:4-14:6	Int32	1e
+14:6-14:7	PlusMinusOperator	+
+14:7-14:8	WhitespaceTrivia	 
+14:8-14:11	Ieee64	1.2
+14:11-14:12	Dot	.
+14:12-14:13	Int32	3
+14:13-14:14	WhitespaceTrivia	 
+14:14-14:16	Int32	0x
+14:16-14:17	WhitespaceTrivia	 
+14:17-14:19	Int32	0b
+14:19-14:20	WhitespaceTrivia	 
+14:20-14:22	Int32	0o
+14:22-14:23	WhitespaceTrivia	 
+14:23-14:25	Int32	1_
+14:25-14:26	WhitespaceTrivia	 
+14:26-14:30	Int32	0x1_
+14:30-14:31	WhitespaceTrivia	 
+14:31-14:34	Int32	0b2
+14:34-14:35	WhitespaceTrivia	 
+14:35-14:38	Int32	0xG
+14:38-14:39	WhitespaceTrivia	 
+14:39-14:43	Int32	1abc
+14:43-14:44	WhitespaceTrivia	 
+14:44-14:49	Int32	0xFFg
+14:49-14:50	WhitespaceTrivia	 
+14:50-14:54	Int32	1.2x
+14:54-14:55	WhitespaceTrivia	 
+14:55-14:58	Int32	1f2
+14:58-14:59	WhitespaceTrivia	 
+14:59-14:62	Int32	1m2
+14:62-14:63	WhitespaceTrivia	 
+14:63-14:66	Int32	1L2
+14:66-14:67	WhitespaceTrivia	 
+14:67-14:70	Int32	1n2
+14:70-15:1	WhitespaceTrivia	\n"#
+    check_dump(r#"edge_nums.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 35: edge_nums.fs skip" {
+    let src = r#"0 00 1_2_3 0x0 0xFF 0Xff_FF 0o0 0o777 0O1_7 0b0 0B1_0
+127y 128y 255y 256y -128y 0x7Fy 0x80y 0xFFy 0x100y
+127s 32767s 32768s 65535s 65536s 0x7Fs 0x8000s 0xFFFFs 0x10000s
+32767 32768 2147483647 2147483648 0x7FFFFFFF 0xFFFFFFFF 0x100000000
+127l 2147483647l 2147483648l 9223372036854775807l 9223372036854775808l
+9223372036854775807L 9223372036854775808L 0xFFFFFFFFFFFFFFFFL
+127n 9223372036854775807n 9223372036854775808n
+255uy 256uy 65535us 65536us 4294967295u 4294967296u 4294967295ul 4294967296ul 18446744073709551615UL 18446744073709551616UL
+1n 1un 1N 1G 123456789012345678901234567890I
+1.0 1. 1.e0 1.0e+10 1_0.0_1e-2 0.0 00.00
+1f 1F 1.0f 1.0e2f 1_0f 0xFFlf 0xFFFFFFFFlf 0x100000000lf
+1m 1.0m 1e2m 1.2345678901234567890123456789m 79228162514264337593543950335m 79228162514264337593543950336m
+0xFFLF 0xFFFFFFFFFFFFFFFFLF
+1e 1e+ 1.2.3 0x 0b 0o 1_ 0x1_ 0b2 0xG 1abc 0xFFg 1.2x 1f2 1m2 1L2 1n2
+"#
+    let expected = r#"1:1-1:2	Int32	0
+1:3-1:5	Int32	00
+1:6-1:11	Int32	1_2_3
+1:12-1:15	Int32	0x0
+1:16-1:20	Int32	0xFF
+1:21-1:28	Int32	0Xff_FF
+1:29-1:32	Int32	0o0
+1:33-1:38	Int32	0o777
+1:39-1:44	Int32	0O1_7
+1:45-1:48	Int32	0b0
+1:49-1:54	Int32	0B1_0
+2:1-2:5	Int8	127y
+2:6-2:10	Int8	128y
+2:11-2:15	Int8	255y
+2:16-2:20	Int8	256y
+2:21-2:22	Minus	-
+2:22-2:26	Int8	128y
+2:27-2:32	Int8	0x7Fy
+2:33-2:38	Int8	0x80y
+2:39-2:44	Int8	0xFFy
+2:45-2:51	Int8	0x100y
+3:1-3:5	Int16	127s
+3:6-3:12	Int16	32767s
+3:13-3:19	Int16	32768s
+3:20-3:26	Int16	65535s
+3:27-3:33	Int16	65536s
+3:34-3:39	Int16	0x7Fs
+3:40-3:47	Int16	0x8000s
+3:48-3:55	Int16	0xFFFFs
+3:56-3:64	Int16	0x10000s
+4:1-4:6	Int32	32767
+4:7-4:12	Int32	32768
+4:13-4:23	Int32	2147483647
+4:24-4:34	Int32	2147483648
+4:35-4:45	Int32	0x7FFFFFFF
+4:46-4:56	Int32	0xFFFFFFFF
+4:57-4:68	Int32	0x100000000
+5:1-5:5	Int32	127l
+5:6-5:17	Int32	2147483647l
+5:18-5:29	Int32	2147483648l
+5:30-5:50	Int32	9223372036854775807l
+5:51-5:71	Int32	9223372036854775808l
+6:1-6:21	UInt64	9223372036854775807L
+6:22-6:42	UInt64	9223372036854775808L
+6:43-6:62	UInt64	0xFFFFFFFFFFFFFFFFL
+7:1-7:5	NativeInt	127n
+7:6-7:26	NativeInt	9223372036854775807n
+7:27-7:47	NativeInt	9223372036854775808n
+8:1-8:6	UInt8	255uy
+8:7-8:12	UInt8	256uy
+8:13-8:20	UInt16	65535us
+8:21-8:28	UInt16	65536us
+8:29-8:40	UInt32	4294967295u
+8:41-8:52	UInt32	4294967296u
+8:53-8:65	UInt32	4294967295ul
+8:66-8:78	UInt32	4294967296ul
+8:79-8:101	UInt64	18446744073709551615UL
+8:102-8:124	UInt64	18446744073709551616UL
+9:1-9:3	NativeInt	1n
+9:4-9:7	UNativeInt	1un
+9:8-9:10	BigNumber	1N
+9:11-9:13	BigNumber	1G
+9:14-9:45	BigNumber	123456789012345678901234567890I
+10:1-10:4	Ieee64	1.0
+10:5-10:7	Ieee64	1.
+10:8-10:12	Ieee64	1.e0
+10:13-10:20	Ieee64	1.0e+10
+10:21-10:31	Ieee64	1_0.0_1e-2
+10:32-10:35	Ieee64	0.0
+10:36-10:41	Ieee64	00.00
+11:1-11:3	Ieee32	1f
+11:4-11:6	Ieee32	1F
+11:7-11:11	Ieee32	1.0f
+11:12-11:18	Ieee32	1.0e2f
+11:19-11:23	Ieee32	1_0f
+11:24-11:30	Ieee32	0xFFlf
+11:31-11:43	Ieee32	0xFFFFFFFFlf
+11:44-11:57	Ieee32	0x100000000lf
+12:1-12:3	Decimal	1m
+12:4-12:8	Decimal	1.0m
+12:9-12:13	Decimal	1e2m
+12:14-12:45	Decimal	1.2345678901234567890123456789m
+12:46-12:76	Decimal	79228162514264337593543950335m
+12:77-12:107	Decimal	79228162514264337593543950336m
+13:1-13:7	Ieee64	0xFFLF
+13:8-13:28	Ieee64	0xFFFFFFFFFFFFFFFFLF
+14:1-14:3	Int32	1e
+14:4-14:6	Int32	1e
+14:6-14:7	PlusMinusOperator	+
+14:8-14:11	Ieee64	1.2
+14:11-14:12	Dot	.
+14:12-14:13	Int32	3
+14:14-14:16	Int32	0x
+14:17-14:19	Int32	0b
+14:20-14:22	Int32	0o
+14:23-14:25	Int32	1_
+14:26-14:30	Int32	0x1_
+14:31-14:34	Int32	0b2
+14:35-14:38	Int32	0xG
+14:39-14:43	Int32	1abc
+14:44-14:49	Int32	0xFFg
+14:50-14:54	Int32	1.2x
+14:55-14:58	Int32	1f2
+14:59-14:62	Int32	1m2
+14:63-14:66	Int32	1L2
+14:67-14:70	Int32	1n2"#
+    check_dump(r#"edge_nums.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 36: errors2.fs raw" {
+    let src = r#"let a = 123abc
+let b = 0x100000000
+let c = 256y
+let d = 65536us
+let e = 4294967296u
+let f = 18446744073709551616UL
+let g = 1.0e999999
+let h = 999999999999999999999999999999999999999.0m
+let i = 'x'B
+let j = '\256'B
+let k = "unterminated
+let l = '''abc'''
+let m = `bad
+"#
+    let expected = r#"1:1-1:4	Let	let
+1:4-1:5	WhitespaceTrivia	 
+1:5-1:6	Identifier	a
+1:6-1:7	WhitespaceTrivia	 
+1:7-1:8	Equals	=
+1:8-1:9	WhitespaceTrivia	 
+1:9-1:15	Int32	123abc
+1:15-2:1	WhitespaceTrivia	\n
+2:1-2:4	Let	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	b
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:20	Int32	0x100000000
+2:20-3:1	WhitespaceTrivia	\n
+3:1-3:4	Let	let
+3:4-3:5	WhitespaceTrivia	 
+3:5-3:6	Identifier	c
+3:6-3:7	WhitespaceTrivia	 
+3:7-3:8	Equals	=
+3:8-3:9	WhitespaceTrivia	 
+3:9-3:13	Int8	256y
+3:13-4:1	WhitespaceTrivia	\n
+4:1-4:4	Let	let
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:6	Identifier	d
+4:6-4:7	WhitespaceTrivia	 
+4:7-4:8	Equals	=
+4:8-4:9	WhitespaceTrivia	 
+4:9-4:16	UInt16	65536us
+4:16-5:1	WhitespaceTrivia	\n
+5:1-5:4	Let	let
+5:4-5:5	WhitespaceTrivia	 
+5:5-5:6	Identifier	e
+5:6-5:7	WhitespaceTrivia	 
+5:7-5:8	Equals	=
+5:8-5:9	WhitespaceTrivia	 
+5:9-5:20	UInt32	4294967296u
+5:20-6:1	WhitespaceTrivia	\n
+6:1-6:4	Let	let
+6:4-6:5	WhitespaceTrivia	 
+6:5-6:6	Identifier	f
+6:6-6:7	WhitespaceTrivia	 
+6:7-6:8	Equals	=
+6:8-6:9	WhitespaceTrivia	 
+6:9-6:31	UInt64	18446744073709551616UL
+6:31-7:1	WhitespaceTrivia	\n
+7:1-7:4	Let	let
+7:4-7:5	WhitespaceTrivia	 
+7:5-7:6	Identifier	g
+7:6-7:7	WhitespaceTrivia	 
+7:7-7:8	Equals	=
+7:8-7:9	WhitespaceTrivia	 
+7:9-7:19	Ieee64	1.0e999999
+7:19-8:1	WhitespaceTrivia	\n
+8:1-8:4	Let	let
+8:4-8:5	WhitespaceTrivia	 
+8:5-8:6	Identifier	h
+8:6-8:7	WhitespaceTrivia	 
+8:7-8:8	Equals	=
+8:8-8:9	WhitespaceTrivia	 
+8:9-8:51	Decimal	999999999999999999999999999999999999999.0m
+8:51-9:1	WhitespaceTrivia	\n
+9:1-9:4	Let	let
+9:4-9:5	WhitespaceTrivia	 
+9:5-9:6	Identifier	i
+9:6-9:7	WhitespaceTrivia	 
+9:7-9:8	Equals	=
+9:8-9:9	WhitespaceTrivia	 
+9:9-9:13	UInt8	'x'B
+9:13-10:1	WhitespaceTrivia	\n
+10:1-10:4	Let	let
+10:4-10:5	WhitespaceTrivia	 
+10:5-10:6	Identifier	j
+10:6-10:7	WhitespaceTrivia	 
+10:7-10:8	Equals	=
+10:8-10:9	WhitespaceTrivia	 
+10:9-10:16	UInt8	'\\256'B
+10:16-11:1	WhitespaceTrivia	\n
+11:1-11:4	Let	let
+11:4-11:5	WhitespaceTrivia	 
+11:5-11:6	Identifier	k
+11:6-11:7	WhitespaceTrivia	 
+11:7-11:8	Equals	=
+11:8-11:9	WhitespaceTrivia	 
+11:9-11:10	StringText	"
+11:10-11:22	Identifier	unterminated
+11:22-12:1	WhitespaceTrivia	\n
+12:1-12:4	Let	let
+12:4-12:5	WhitespaceTrivia	 
+12:5-12:6	Identifier	l
+12:6-12:7	WhitespaceTrivia	 
+12:7-12:8	Equals	=
+12:8-12:9	WhitespaceTrivia	 
+12:9-12:12	Char	'''
+12:12-12:18	Identifier	abc'''
+12:18-13:1	WhitespaceTrivia	\n
+13:1-13:4	Let	let
+13:4-13:5	WhitespaceTrivia	 
+13:5-13:6	Identifier	m
+13:6-13:7	WhitespaceTrivia	 
+13:7-13:8	Equals	=
+13:8-13:9	WhitespaceTrivia	 
+13:9-13:10	Identifier	`
+13:10-13:13	Identifier	bad
+13:13-14:1	WhitespaceTrivia	\n"#
+    check_dump(r#"errors2.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 37: errors2.fs skip" {
+    let src = r#"let a = 123abc
+let b = 0x100000000
+let c = 256y
+let d = 65536us
+let e = 4294967296u
+let f = 18446744073709551616UL
+let g = 1.0e999999
+let h = 999999999999999999999999999999999999999.0m
+let i = 'x'B
+let j = '\256'B
+let k = "unterminated
+let l = '''abc'''
+let m = `bad
+"#
+    let expected = r#"1:1-1:4	Let	let
+1:5-1:6	Identifier	a
+1:7-1:8	Equals	=
+1:9-1:15	Int32	123abc
+2:1-2:4	Let	let
+2:5-2:6	Identifier	b
+2:7-2:8	Equals	=
+2:9-2:20	Int32	0x100000000
+3:1-3:4	Let	let
+3:5-3:6	Identifier	c
+3:7-3:8	Equals	=
+3:9-3:13	Int8	256y
+4:1-4:4	Let	let
+4:5-4:6	Identifier	d
+4:7-4:8	Equals	=
+4:9-4:16	UInt16	65536us
+5:1-5:4	Let	let
+5:5-5:6	Identifier	e
+5:7-5:8	Equals	=
+5:9-5:20	UInt32	4294967296u
+6:1-6:4	Let	let
+6:5-6:6	Identifier	f
+6:7-6:8	Equals	=
+6:9-6:31	UInt64	18446744073709551616UL
+7:1-7:4	Let	let
+7:5-7:6	Identifier	g
+7:7-7:8	Equals	=
+7:9-7:19	Ieee64	1.0e999999
+8:1-8:4	Let	let
+8:5-8:6	Identifier	h
+8:7-8:8	Equals	=
+8:9-8:51	Decimal	999999999999999999999999999999999999999.0m
+9:1-9:4	Let	let
+9:5-9:6	Identifier	i
+9:7-9:8	Equals	=
+9:9-9:13	UInt8	'x'B
+10:1-10:4	Let	let
+10:5-10:6	Identifier	j
+10:7-10:8	Equals	=
+10:9-10:16	UInt8	'\\256'B
+11:1-11:4	Let	let
+11:5-11:6	Identifier	k
+11:7-11:8	Equals	="#
+    check_dump(r#"errors2.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 38: edge_dirs.fs raw" {
+    let src = r#"#if A && B || !C
+let one = 1
+#elif (A || B) && !(C)
+let two = 2
+#elif XYZ // trailing comment
+let three = 3
+#else
+let four = 4
+#endif
+#if
+#elif
+#if A B
+let x = 1
+#endif
+#if !A
+let no = 0
+#endif
+  #if A // indented
+let ind = 1
+  #else
+let ind2 = 2
+  #endif
+# 10 "file.fs"
+# 11 @"file2.fs"
+# 12 "file 3.fs"
+#line 13 "line.fs"
+#line 14 @"line2.fs"
+#line 15
+#line
+#nowarn "40"
+#warnon "40" // c
+#nowarn 40 41 42
+#light
+#light "on"
+#light "off"
+#indent "on"
+#indent "off"
+#!
+#: foo bar
+#region Foo
+#endregion
+#r "lib.dll"
+"#
+    let expected = r#"1:1-1:17	HashIf	#if A && B || !C
+1:17-2:1	WhitespaceTrivia	\n
+2:1-2:4	Let	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:8	Identifier	one
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Equals	=
+2:10-2:11	WhitespaceTrivia	 
+2:11-2:12	Int32	1
+2:12-3:1	WhitespaceTrivia	\n
+3:1-3:23	HashElif	#elif (A || B) && !(C)
+3:23-4:1	WhitespaceTrivia	\n
+4:1-4:4	Let	let
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:8	Identifier	two
+4:8-4:9	WhitespaceTrivia	 
+4:9-4:10	Equals	=
+4:10-4:11	WhitespaceTrivia	 
+4:11-4:12	Int32	2
+4:12-5:1	WhitespaceTrivia	\n
+5:1-5:30	HashElif	#elif XYZ // trailing comment
+5:30-6:1	WhitespaceTrivia	\n
+6:1-6:4	Let	let
+6:4-6:5	WhitespaceTrivia	 
+6:5-6:10	Identifier	three
+6:10-6:11	WhitespaceTrivia	 
+6:11-6:12	Equals	=
+6:12-6:13	WhitespaceTrivia	 
+6:13-6:14	Int32	3
+6:14-7:1	WhitespaceTrivia	\n
+7:1-7:6	HashElse	#else
+7:6-8:1	WhitespaceTrivia	\n
+8:1-8:4	Let	let
+8:4-8:5	WhitespaceTrivia	 
+8:5-8:9	Identifier	four
+8:9-8:10	WhitespaceTrivia	 
+8:10-8:11	Equals	=
+8:11-8:12	WhitespaceTrivia	 
+8:12-8:13	Int32	4
+8:13-9:1	WhitespaceTrivia	\n
+9:1-9:7	HashEndIf	#endif
+9:7-10:1	WhitespaceTrivia	\n
+10:1-10:4	WhitespaceTrivia	#if
+10:4-11:1	WhitespaceTrivia	\n
+11:1-11:6	WhitespaceTrivia	#elif
+11:6-12:1	WhitespaceTrivia	\n
+12:1-12:8	HashIf	#if A B
+12:8-13:1	WhitespaceTrivia	\n
+13:1-13:4	Let	let
+13:4-13:5	WhitespaceTrivia	 
+13:5-13:6	Identifier	x
+13:6-13:7	WhitespaceTrivia	 
+13:7-13:8	Equals	=
+13:8-13:9	WhitespaceTrivia	 
+13:9-13:10	Int32	1
+13:10-14:1	WhitespaceTrivia	\n
+14:1-14:7	HashEndIf	#endif
+14:7-15:1	WhitespaceTrivia	\n
+15:1-15:7	HashIf	#if !A
+15:7-16:1	WhitespaceTrivia	\n
+16:1-16:4	Let	let
+16:4-16:5	WhitespaceTrivia	 
+16:5-16:7	Identifier	no
+16:7-16:8	WhitespaceTrivia	 
+16:8-16:9	Equals	=
+16:9-16:10	WhitespaceTrivia	 
+16:10-16:11	Int32	0
+16:11-17:1	WhitespaceTrivia	\n
+17:1-17:7	HashEndIf	#endif
+17:7-18:1	WhitespaceTrivia	\n
+18:1-18:20	HashIf	  #if A // indented
+18:20-19:1	WhitespaceTrivia	\n
+19:1-19:4	Let	let
+19:4-19:5	WhitespaceTrivia	 
+19:5-19:8	Identifier	ind
+19:8-19:9	WhitespaceTrivia	 
+19:9-19:10	Equals	=
+19:10-19:11	WhitespaceTrivia	 
+19:11-19:12	Int32	1
+19:12-20:1	WhitespaceTrivia	\n
+20:1-20:8	HashElse	  #else
+20:8-21:1	WhitespaceTrivia	\n
+21:1-21:4	Let	let
+21:4-21:5	WhitespaceTrivia	 
+21:5-21:9	Identifier	ind2
+21:9-21:10	WhitespaceTrivia	 
+21:10-21:11	Equals	=
+21:11-21:12	WhitespaceTrivia	 
+21:12-21:13	Int32	2
+21:13-22:1	WhitespaceTrivia	\n
+22:1-22:9	HashEndIf	  #endif
+22:9-23:1	WhitespaceTrivia	\n
+23:1-24:1	HashLine	# 10 "file.fs"\n
+24:1-25:1	HashLine	# 11 @"file2.fs"\n
+25:1-26:1	HashLine	# 12 "file 3.fs"\n
+26:1-27:1	HashLine	#line 13 "line.fs"\n
+27:1-28:1	HashLine	#line 14 @"line2.fs"\n
+28:1-29:1	HashLine	#line 15\n
+29:1-29:2	Hash	#
+29:2-29:6	Identifier	line
+29:6-30:1	WhitespaceTrivia	\n
+30:1-30:13	WarnDirective	#nowarn "40"
+30:13-31:1	WhitespaceTrivia	\n
+31:1-31:18	WarnDirective	#warnon "40" // c
+31:18-32:1	WhitespaceTrivia	\n
+32:1-32:17	WarnDirective	#nowarn 40 41 42
+32:17-33:1	WhitespaceTrivia	\n
+34:12-35:1	WhitespaceTrivia	\n
+35:13-36:1	WhitespaceTrivia	\n
+36:13-37:1	WhitespaceTrivia	\n
+37:14-38:1	WhitespaceTrivia	\n
+38:1-38:3	LineCommentTrivia	#!
+38:3-39:1	WhitespaceTrivia	\n
+39:1-39:11	WhitespaceTrivia	#: foo bar
+39:11-40:1	WhitespaceTrivia	\n
+40:1-40:2	Hash	#
+40:2-40:8	Identifier	region
+40:8-40:9	WhitespaceTrivia	 
+40:9-40:12	Identifier	Foo
+40:12-41:1	WhitespaceTrivia	\n
+41:1-41:2	Hash	#
+41:2-41:11	Identifier	endregion
+41:11-42:1	WhitespaceTrivia	\n
+42:1-42:2	Hash	#
+42:2-42:3	Identifier	r
+42:3-42:4	WhitespaceTrivia	 
+42:4-42:5	StringText	"
+42:5-42:8	Identifier	lib
+42:8-42:9	Dot	.
+42:9-42:12	Identifier	dll
+42:12-42:13	StringText	"
+42:13-43:1	WhitespaceTrivia	\n"#
+    check_dump(r#"edge_dirs.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 39: edge_dirs.fs skip" {
+    let src = r#"#if A && B || !C
+let one = 1
+#elif (A || B) && !(C)
+let two = 2
+#elif XYZ // trailing comment
+let three = 3
+#else
+let four = 4
+#endif
+#if
+#elif
+#if A B
+let x = 1
+#endif
+#if !A
+let no = 0
+#endif
+  #if A // indented
+let ind = 1
+  #else
+let ind2 = 2
+  #endif
+# 10 "file.fs"
+# 11 @"file2.fs"
+# 12 "file 3.fs"
+#line 13 "line.fs"
+#line 14 @"line2.fs"
+#line 15
+#line
+#nowarn "40"
+#warnon "40" // c
+#nowarn 40 41 42
+#light
+#light "on"
+#light "off"
+#indent "on"
+#indent "off"
+#!
+#: foo bar
+#region Foo
+#endregion
+#r "lib.dll"
+"#
+    let expected = r#"2:1-2:4	Let	let
+2:5-2:8	Identifier	one
+2:9-2:10	Equals	=
+2:11-2:12	Int32	1
+16:1-16:4	Let	let
+16:5-16:7	Identifier	no
+16:8-16:9	Equals	=
+16:10-16:11	Int32	0
+21:1-21:4	Let	let
+21:5-21:9	Identifier	ind2
+21:10-21:11	Equals	=
+21:12-21:13	Int32	2
+29:1-29:2	Hash	#
+29:2-29:6	Identifier	line
+40:1-40:2	Hash	#
+40:2-40:8	Identifier	region
+40:9-40:12	Identifier	Foo
+41:1-41:2	Hash	#
+41:2-41:11	Identifier	endregion
+42:1-42:2	Hash	#
+42:2-42:3	Identifier	r
+42:4-42:13	String	"lib.dll""#
+    check_dump(r#"edge_dirs.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 40: edge_dirs.fs skip" {
+    let src = r#"#if A && B || !C
+let one = 1
+#elif (A || B) && !(C)
+let two = 2
+#elif XYZ // trailing comment
+let three = 3
+#else
+let four = 4
+#endif
+#if
+#elif
+#if A B
+let x = 1
+#endif
+#if !A
+let no = 0
+#endif
+  #if A // indented
+let ind = 1
+  #else
+let ind2 = 2
+  #endif
+# 10 "file.fs"
+# 11 @"file2.fs"
+# 12 "file 3.fs"
+#line 13 "line.fs"
+#line 14 @"line2.fs"
+#line 15
+#line
+#nowarn "40"
+#warnon "40" // c
+#nowarn 40 41 42
+#light
+#light "on"
+#light "off"
+#indent "on"
+#indent "off"
+#!
+#: foo bar
+#region Foo
+#endregion
+#r "lib.dll"
+"#
+    let expected = r#"2:1-2:4	Let	let
+2:5-2:8	Identifier	one
+2:9-2:10	Equals	=
+2:11-2:12	Int32	1
+19:1-19:4	Let	let
+19:5-19:8	Identifier	ind
+19:9-19:10	Equals	=
+19:11-19:12	Int32	1
+29:1-29:2	Hash	#
+29:2-29:6	Identifier	line
+40:1-40:2	Hash	#
+40:2-40:8	Identifier	region
+40:9-40:12	Identifier	Foo
+41:1-41:2	Hash	#
+41:2-41:11	Identifier	endregion
+42:1-42:2	Hash	#
+42:2-42:3	Identifier	r
+42:4-42:13	String	"lib.dll""#
+    check_dump(r#"edge_dirs.fs skip"#, src, true, [ r#"A"# ], r#"edge_dirs.fs skip A"#, expected)
+}
+
+test "oracle 41: edge_dirs.fs skip" {
+    let src = r#"#if A && B || !C
+let one = 1
+#elif (A || B) && !(C)
+let two = 2
+#elif XYZ // trailing comment
+let three = 3
+#else
+let four = 4
+#endif
+#if
+#elif
+#if A B
+let x = 1
+#endif
+#if !A
+let no = 0
+#endif
+  #if A // indented
+let ind = 1
+  #else
+let ind2 = 2
+  #endif
+# 10 "file.fs"
+# 11 @"file2.fs"
+# 12 "file 3.fs"
+#line 13 "line.fs"
+#line 14 @"line2.fs"
+#line 15
+#line
+#nowarn "40"
+#warnon "40" // c
+#nowarn 40 41 42
+#light
+#light "on"
+#light "off"
+#indent "on"
+#indent "off"
+#!
+#: foo bar
+#region Foo
+#endregion
+#r "lib.dll"
+"#
+    let expected = r#"2:1-2:4	Let	let
+2:5-2:8	Identifier	one
+2:9-2:10	Equals	=
+2:11-2:12	Int32	1
+19:1-19:4	Let	let
+19:5-19:8	Identifier	ind
+19:9-19:10	Equals	=
+19:11-19:12	Int32	1
+29:1-29:2	Hash	#
+29:2-29:6	Identifier	line
+40:1-40:2	Hash	#
+40:2-40:8	Identifier	region
+40:9-40:12	Identifier	Foo
+41:1-41:2	Hash	#
+41:2-41:11	Identifier	endregion
+42:1-42:2	Hash	#
+42:2-42:3	Identifier	r
+42:4-42:13	String	"lib.dll""#
+    check_dump(r#"edge_dirs.fs skip"#, src, true, [ r#"A"#, r#"B"#, r#"C"# ], r#"edge_dirs.fs skip ABC"#, expected)
+}
+
+test "oracle 42: nested_dirs.fs raw" {
+    let src = r#"#if A
+let a = 1
+#if B
+let ab = 2
+#else
+let a_notb = 3
+#endif
+#elif C
+let c = 4
+#if D
+let cd = 5
+#endif
+#else
+let other = 6
+#endif
+#if !A && (B || C)
+let expr = 7
+#elif !B && C && D
+let expr2 = 8
+#endif
+"#
+    let expected = r#"1:1-1:6	HashIf	#if A
+1:6-2:1	WhitespaceTrivia	\n
+2:1-2:4	Let	let
+2:4-2:5	WhitespaceTrivia	 
+2:5-2:6	Identifier	a
+2:6-2:7	WhitespaceTrivia	 
+2:7-2:8	Equals	=
+2:8-2:9	WhitespaceTrivia	 
+2:9-2:10	Int32	1
+2:10-3:1	WhitespaceTrivia	\n
+3:1-3:6	HashIf	#if B
+3:6-4:1	WhitespaceTrivia	\n
+4:1-4:4	Let	let
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:7	Identifier	ab
+4:7-4:8	WhitespaceTrivia	 
+4:8-4:9	Equals	=
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:11	Int32	2
+4:11-5:1	WhitespaceTrivia	\n
+5:1-5:6	HashElse	#else
+5:6-6:1	WhitespaceTrivia	\n
+6:1-6:4	Let	let
+6:4-6:5	WhitespaceTrivia	 
+6:5-6:11	Identifier	a_notb
+6:11-6:12	WhitespaceTrivia	 
+6:12-6:13	Equals	=
+6:13-6:14	WhitespaceTrivia	 
+6:14-6:15	Int32	3
+6:15-7:1	WhitespaceTrivia	\n
+7:1-7:7	HashEndIf	#endif
+7:7-8:1	WhitespaceTrivia	\n
+8:1-8:8	HashElif	#elif C
+8:8-9:1	WhitespaceTrivia	\n
+9:1-9:4	Let	let
+9:4-9:5	WhitespaceTrivia	 
+9:5-9:6	Identifier	c
+9:6-9:7	WhitespaceTrivia	 
+9:7-9:8	Equals	=
+9:8-9:9	WhitespaceTrivia	 
+9:9-9:10	Int32	4
+9:10-10:1	WhitespaceTrivia	\n
+10:1-10:6	HashIf	#if D
+10:6-11:1	WhitespaceTrivia	\n
+11:1-11:4	Let	let
+11:4-11:5	WhitespaceTrivia	 
+11:5-11:7	Identifier	cd
+11:7-11:8	WhitespaceTrivia	 
+11:8-11:9	Equals	=
+11:9-11:10	WhitespaceTrivia	 
+11:10-11:11	Int32	5
+11:11-12:1	WhitespaceTrivia	\n
+12:1-12:7	HashEndIf	#endif
+12:7-13:1	WhitespaceTrivia	\n
+13:1-13:6	HashElse	#else
+13:6-14:1	WhitespaceTrivia	\n
+14:1-14:4	Let	let
+14:4-14:5	WhitespaceTrivia	 
+14:5-14:10	Identifier	other
+14:10-14:11	WhitespaceTrivia	 
+14:11-14:12	Equals	=
+14:12-14:13	WhitespaceTrivia	 
+14:13-14:14	Int32	6
+14:14-15:1	WhitespaceTrivia	\n
+15:1-15:7	HashEndIf	#endif
+15:7-16:1	WhitespaceTrivia	\n
+16:1-16:19	HashIf	#if !A && (B || C)
+16:19-17:1	WhitespaceTrivia	\n
+17:1-17:4	Let	let
+17:4-17:5	WhitespaceTrivia	 
+17:5-17:9	Identifier	expr
+17:9-17:10	WhitespaceTrivia	 
+17:10-17:11	Equals	=
+17:11-17:12	WhitespaceTrivia	 
+17:12-17:13	Int32	7
+17:13-18:1	WhitespaceTrivia	\n
+18:1-18:19	HashElif	#elif !B && C && D
+18:19-19:1	WhitespaceTrivia	\n
+19:1-19:4	Let	let
+19:4-19:5	WhitespaceTrivia	 
+19:5-19:10	Identifier	expr2
+19:10-19:11	WhitespaceTrivia	 
+19:11-19:12	Equals	=
+19:12-19:13	WhitespaceTrivia	 
+19:13-19:14	Int32	8
+19:14-20:1	WhitespaceTrivia	\n
+20:1-20:7	HashEndIf	#endif
+20:7-21:1	WhitespaceTrivia	\n"#
+    check_dump(r#"nested_dirs.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 43: nested_dirs.fs skip" {
+    let src = r#"#if A
+let a = 1
+#if B
+let ab = 2
+#else
+let a_notb = 3
+#endif
+#elif C
+let c = 4
+#if D
+let cd = 5
+#endif
+#else
+let other = 6
+#endif
+#if !A && (B || C)
+let expr = 7
+#elif !B && C && D
+let expr2 = 8
+#endif
+"#
+    let expected = r#"14:1-14:4	Let	let
+14:5-14:10	Identifier	other
+14:11-14:12	Equals	=
+14:13-14:14	Int32	6"#
+    check_dump(r#"nested_dirs.fs skip"#, src, true, Vec.new<str>(), r#"nested_dirs.fs skip none"#, expected)
+}
+
+test "oracle 44: nested_dirs.fs skip" {
+    let src = r#"#if A
+let a = 1
+#if B
+let ab = 2
+#else
+let a_notb = 3
+#endif
+#elif C
+let c = 4
+#if D
+let cd = 5
+#endif
+#else
+let other = 6
+#endif
+#if !A && (B || C)
+let expr = 7
+#elif !B && C && D
+let expr2 = 8
+#endif
+"#
+    let expected = r#"2:1-2:4	Let	let
+2:5-2:6	Identifier	a
+2:7-2:8	Equals	=
+2:9-2:10	Int32	1
+6:1-6:4	Let	let
+6:5-6:11	Identifier	a_notb
+6:12-6:13	Equals	=
+6:14-6:15	Int32	3"#
+    check_dump(r#"nested_dirs.fs skip"#, src, true, [ r#"A"# ], r#"nested_dirs.fs skip A"#, expected)
+}
+
+test "oracle 45: nested_dirs.fs skip" {
+    let src = r#"#if A
+let a = 1
+#if B
+let ab = 2
+#else
+let a_notb = 3
+#endif
+#elif C
+let c = 4
+#if D
+let cd = 5
+#endif
+#else
+let other = 6
+#endif
+#if !A && (B || C)
+let expr = 7
+#elif !B && C && D
+let expr2 = 8
+#endif
+"#
+    let expected = r#"14:1-14:4	Let	let
+14:5-14:10	Identifier	other
+14:11-14:12	Equals	=
+14:13-14:14	Int32	6
+17:1-17:4	Let	let
+17:5-17:9	Identifier	expr
+17:10-17:11	Equals	=
+17:12-17:13	Int32	7"#
+    check_dump(r#"nested_dirs.fs skip"#, src, true, [ r#"B"# ], r#"nested_dirs.fs skip B"#, expected)
+}
+
+test "oracle 46: nested_dirs.fs skip" {
+    let src = r#"#if A
+let a = 1
+#if B
+let ab = 2
+#else
+let a_notb = 3
+#endif
+#elif C
+let c = 4
+#if D
+let cd = 5
+#endif
+#else
+let other = 6
+#endif
+#if !A && (B || C)
+let expr = 7
+#elif !B && C && D
+let expr2 = 8
+#endif
+"#
+    let expected = r#"9:1-9:4	Let	let
+9:5-9:6	Identifier	c
+9:7-9:8	Equals	=
+9:9-9:10	Int32	4
+17:1-17:4	Let	let
+17:5-17:9	Identifier	expr
+17:10-17:11	Equals	=
+17:12-17:13	Int32	7"#
+    check_dump(r#"nested_dirs.fs skip"#, src, true, [ r#"C"# ], r#"nested_dirs.fs skip C"#, expected)
+}
+
+test "oracle 47: nested_dirs.fs skip" {
+    let src = r#"#if A
+let a = 1
+#if B
+let ab = 2
+#else
+let a_notb = 3
+#endif
+#elif C
+let c = 4
+#if D
+let cd = 5
+#endif
+#else
+let other = 6
+#endif
+#if !A && (B || C)
+let expr = 7
+#elif !B && C && D
+let expr2 = 8
+#endif
+"#
+    let expected = r#"2:1-2:4	Let	let
+2:5-2:6	Identifier	a
+2:7-2:8	Equals	=
+2:9-2:10	Int32	1
+4:1-4:4	Let	let
+4:5-4:7	Identifier	ab
+4:8-4:9	Equals	=
+4:10-4:11	Int32	2"#
+    check_dump(r#"nested_dirs.fs skip"#, src, true, [ r#"A"#, r#"B"#, r#"C"#, r#"D"# ], r#"nested_dirs.fs skip ABCD"#, expected)
+}
+
+test "oracle 48: Program.fs raw" {
+    let src = r#"module Hello
+
+[<EntryPoint>]
+let main _ =
+    printfn "hello from fsb corpus"
+    0
+"#
+    let expected = r#"1:1-1:7	Module	module
+1:7-1:8	WhitespaceTrivia	 
+1:8-1:13	Identifier	Hello
+1:13-2:1	WhitespaceTrivia	\n
+2:1-3:1	WhitespaceTrivia	\n
+3:1-3:3	LeftBracketLess	[<
+3:3-3:13	Identifier	EntryPoint
+3:13-3:15	GreaterRightBracket	>]
+3:15-4:1	WhitespaceTrivia	\n
+4:1-4:4	Let	let
+4:4-4:5	WhitespaceTrivia	 
+4:5-4:9	Identifier	main
+4:9-4:10	WhitespaceTrivia	 
+4:10-4:11	Underscore	_
+4:11-4:12	WhitespaceTrivia	 
+4:12-4:13	Equals	=
+4:13-5:1	WhitespaceTrivia	\n
+5:1-5:5	WhitespaceTrivia	    
+5:5-5:12	Identifier	printfn
+5:12-5:13	WhitespaceTrivia	 
+5:13-5:14	StringText	"
+5:14-5:19	Identifier	hello
+5:19-5:20	WhitespaceTrivia	 
+5:20-5:24	Identifier	from
+5:24-5:25	WhitespaceTrivia	 
+5:25-5:28	Identifier	fsb
+5:28-5:29	WhitespaceTrivia	 
+5:29-5:35	Identifier	corpus
+5:35-5:36	StringText	"
+5:36-6:1	WhitespaceTrivia	\n
+6:1-6:5	WhitespaceTrivia	    
+6:5-6:6	Int32	0
+6:6-7:1	WhitespaceTrivia	\n"#
+    check_dump(r#"Program.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 49: Program.fs skip" {
+    let src = r#"module Hello
+
+[<EntryPoint>]
+let main _ =
+    printfn "hello from fsb corpus"
+    0
+"#
+    let expected = r#"1:1-1:7	Module	module
+1:8-1:13	Identifier	Hello
+3:1-3:3	LeftBracketLess	[<
+3:3-3:13	Identifier	EntryPoint
+3:13-3:15	GreaterRightBracket	>]
+4:1-4:4	Let	let
+4:5-4:9	Identifier	main
+4:10-4:11	Underscore	_
+4:12-4:13	Equals	=
+5:5-5:12	Identifier	printfn
+5:13-5:36	String	"hello from fsb corpus"
+6:5-6:6	Int32	0"#
+    check_dump(r#"Program.fs skip"#, src, true, Vec.new<str>(), "", expected)
+}
+
+test "oracle 50: NullHelpers.fs raw" {
+    let src = r#"namespace Internal.Utilities.Library
+
+open System
+
+[<AutoOpen>]
+module internal NullHelpers =
+
+    let inline isNotNull (x: 'T) = not (isNull x)
+
+    let inline (!!) (x: 'T | null) = Unchecked.nonNull x
+
+    let inline nullSafeEquality (x: 'T | null) (y: 'T | null) ([<InlineIfLambda>] nonNullEqualityFunc: 'T -> 'T -> bool) =
+        match x, y with
+        | null, null -> true
+        | null, _
+        | _, null -> false
+        | x, y -> nonNullEqualityFunc !!x !!y
+
+#if NET5_0_OR_GREATER
+    // Argument type for overriding System.Object.Equals(arg)
+    // Desktop frameworks as well as netstandard need plain 'obj' and are not annotated, NET5 and higher can use (obj|null)
+    type objEqualsArg = objnull
+#else
+    type objEqualsArg = obj
+#endif
+
+    [<return: Struct>]
+    let inline (|NonEmptyString|_|) (x: string | null) =
+        match x with
+        | null -> ValueNone
+        | "" -> ValueNone
+        | v -> ValueSome v
+"#
+    let expected = r#"1:1-1:10	Namespace	namespace
+1:10-1:11	WhitespaceTrivia	 
+1:11-1:19	Identifier	Internal
+1:19-1:20	Dot	.
+1:20-1:29	Identifier	Utilities
+1:29-1:30	Dot	.
+1:30-1:37	Identifier	Library
+1:37-2:1	WhitespaceTrivia	\n
+2:1-3:1	WhitespaceTrivia	\n
+3:1-3:5	Open	open
+3:5-3:6	WhitespaceTrivia	 
+3:6-3:12	Identifier	System
+3:12-4:1	WhitespaceTrivia	\n
+4:1-5:1	WhitespaceTrivia	\n
+5:1-5:3	LeftBracketLess	[<
+5:3-5:11	Identifier	AutoOpen
+5:11-5:13	GreaterRightBracket	>]
+5:13-6:1	WhitespaceTrivia	\n
+6:1-6:7	Module	module
+6:7-6:8	WhitespaceTrivia	 
+6:8-6:16	Internal	internal
+6:16-6:17	WhitespaceTrivia	 
+6:17-6:28	Identifier	NullHelpers
+6:28-6:29	WhitespaceTrivia	 
+6:29-6:30	Equals	=
+6:30-7:1	WhitespaceTrivia	\n
+7:1-8:1	WhitespaceTrivia	\n
+8:1-8:5	WhitespaceTrivia	    
+8:5-8:8	Let	let
+8:8-8:9	WhitespaceTrivia	 
+8:9-8:15	Inline	inline
+8:15-8:16	WhitespaceTrivia	 
+8:16-8:25	Identifier	isNotNull
+8:25-8:26	WhitespaceTrivia	 
+8:26-8:27	LeftParenthesis	(
+8:27-8:28	Identifier	x
+8:28-8:29	Colon	:
+8:29-8:30	WhitespaceTrivia	 
+8:30-8:31	RightQuote	'
+8:31-8:32	Identifier	T
+8:32-8:33	RightParenthesis	)
+8:33-8:34	WhitespaceTrivia	 
+8:34-8:35	Equals	=
+8:35-8:36	WhitespaceTrivia	 
+8:36-8:39	Identifier	not
+8:39-8:40	WhitespaceTrivia	 
+8:40-8:41	LeftParenthesis	(
+8:41-8:47	Identifier	isNull
+8:47-8:48	WhitespaceTrivia	 
+8:48-8:49	Identifier	x
+8:49-8:50	RightParenthesis	)
+8:50-9:1	WhitespaceTrivia	\n
+9:1-10:1	WhitespaceTrivia	\n
+10:1-10:5	WhitespaceTrivia	    
+10:5-10:8	Let	let
+10:8-10:9	WhitespaceTrivia	 
+10:9-10:15	Inline	inline
+10:15-10:16	WhitespaceTrivia	 
+10:16-10:17	LeftParenthesis	(
+10:17-10:19	PrefixOperator	!!
+10:19-10:20	RightParenthesis	)
+10:20-10:21	WhitespaceTrivia	 
+10:21-10:22	LeftParenthesis	(
+10:22-10:23	Identifier	x
+10:23-10:24	Colon	:
+10:24-10:25	WhitespaceTrivia	 
+10:25-10:26	RightQuote	'
+10:26-10:27	Identifier	T
+10:27-10:28	WhitespaceTrivia	 
+10:28-10:29	Bar	|
+10:29-10:30	WhitespaceTrivia	 
+10:30-10:34	Null	null
+10:34-10:35	RightParenthesis	)
+10:35-10:36	WhitespaceTrivia	 
+10:36-10:37	Equals	=
+10:37-10:38	WhitespaceTrivia	 
+10:38-10:47	Identifier	Unchecked
+10:47-10:48	Dot	.
+10:48-10:55	Identifier	nonNull
+10:55-10:56	WhitespaceTrivia	 
+10:56-10:57	Identifier	x
+10:57-11:1	WhitespaceTrivia	\n
+11:1-12:1	WhitespaceTrivia	\n
+12:1-12:5	WhitespaceTrivia	    
+12:5-12:8	Let	let
+12:8-12:9	WhitespaceTrivia	 
+12:9-12:15	Inline	inline
+12:15-12:16	WhitespaceTrivia	 
+12:16-12:32	Identifier	nullSafeEquality
+12:32-12:33	WhitespaceTrivia	 
+12:33-12:34	LeftParenthesis	(
+12:34-12:35	Identifier	x
+12:35-12:36	Colon	:
+12:36-12:37	WhitespaceTrivia	 
+12:37-12:38	RightQuote	'
+12:38-12:39	Identifier	T
+12:39-12:40	WhitespaceTrivia	 
+12:40-12:41	Bar	|
+12:41-12:42	WhitespaceTrivia	 
+12:42-12:46	Null	null
+12:46-12:47	RightParenthesis	)
+12:47-12:48	WhitespaceTrivia	 
+12:48-12:49	LeftParenthesis	(
+12:49-12:50	Identifier	y
+12:50-12:51	Colon	:
+12:51-12:52	WhitespaceTrivia	 
+12:52-12:53	RightQuote	'
+12:53-12:54	Identifier	T
+12:54-12:55	WhitespaceTrivia	 
+12:55-12:56	Bar	|
+12:56-12:57	WhitespaceTrivia	 
+12:57-12:61	Null	null
+12:61-12:62	RightParenthesis	)
+12:62-12:63	WhitespaceTrivia	 
+12:63-12:64	LeftParenthesis	(
+12:64-12:66	LeftBracketLess	[<
+12:66-12:80	Identifier	InlineIfLambda
+12:80-12:82	GreaterRightBracket	>]
+12:82-12:83	WhitespaceTrivia	 
+12:83-12:102	Identifier	nonNullEqualityFunc
+12:102-12:103	Colon	:
+12:103-12:104	WhitespaceTrivia	 
+12:104-12:105	RightQuote	'
+12:105-12:106	Identifier	T
+12:106-12:107	WhitespaceTrivia	 
+12:107-12:109	RightArrow	->
+12:109-12:110	WhitespaceTrivia	 
+12:110-12:111	RightQuote	'
+12:111-12:112	Identifier	T
+12:112-12:113	WhitespaceTrivia	 
+12:113-12:115	RightArrow	->
+12:115-12:116	WhitespaceTrivia	 
+12:116-12:120	Identifier	bool
+12:120-12:121	RightParenthesis	)
+12:121-12:122	WhitespaceTrivia	 
+12:122-12:123	Equals	=
+12:123-13:1	WhitespaceTrivia	\n
+13:1-13:9	WhitespaceTrivia	        
+13:9-13:14	Match	match
+13:14-13:15	WhitespaceTrivia	 
+13:15-13:16	Identifier	x
+13:16-13:17	Comma	,
+13:17-13:18	WhitespaceTrivia	 
+13:18-13:19	Identifier	y
+13:19-13:20	WhitespaceTrivia	 
+13:20-13:24	With	with
+13:24-14:1	WhitespaceTrivia	\n
+14:1-14:9	WhitespaceTrivia	        
+14:9-14:10	Bar	|
+14:10-14:11	WhitespaceTrivia	 
+14:11-14:15	Null	null
+14:15-14:16	Comma	,
+14:16-14:17	WhitespaceTrivia	 
+14:17-14:21	Null	null
+14:21-14:22	WhitespaceTrivia	 
+14:22-14:24	RightArrow	->
+14:24-14:25	WhitespaceTrivia	 
+14:25-14:29	True	true
+14:29-15:1	WhitespaceTrivia	\n
+15:1-15:9	WhitespaceTrivia	        
+15:9-15:10	Bar	|
+15:10-15:11	WhitespaceTrivia	 
+15:11-15:15	Null	null
+15:15-15:16	Comma	,
+15:16-15:17	WhitespaceTrivia	 
+15:17-15:18	Underscore	_
+15:18-16:1	WhitespaceTrivia	\n
+16:1-16:9	WhitespaceTrivia	        
+16:9-16:10	Bar	|
+16:10-16:11	WhitespaceTrivia	 
+16:11-16:12	Underscore	_
+16:12-16:13	Comma	,
+16:13-16:14	WhitespaceTrivia	 
+16:14-16:18	Null	null
+16:18-16:19	WhitespaceTrivia	 
+16:19-16:21	RightArrow	->
+16:21-16:22	WhitespaceTrivia	 
+16:22-16:27	False	false
+16:27-17:1	WhitespaceTrivia	\n
+17:1-17:9	WhitespaceTrivia	        
+17:9-17:10	Bar	|
+17:10-17:11	WhitespaceTrivia	 
+17:11-17:12	Identifier	x
+17:12-17:13	Comma	,
+17:13-17:14	WhitespaceTrivia	 
+17:14-17:15	Identifier	y
+17:15-17:16	WhitespaceTrivia	 
+17:16-17:18	RightArrow	->
+17:18-17:19	WhitespaceTrivia	 
+17:19-17:38	Identifier	nonNullEqualityFunc
+17:38-17:39	WhitespaceTrivia	 
+17:39-17:41	PrefixOperator	!!
+17:41-17:42	Identifier	x
+17:42-17:43	WhitespaceTrivia	 
+17:43-17:45	PrefixOperator	!!
+17:45-17:46	Identifier	y
+17:46-18:1	WhitespaceTrivia	\n
+18:1-19:1	WhitespaceTrivia	\n
+19:1-19:22	HashIf	#if NET5_0_OR_GREATER
+19:22-20:1	WhitespaceTrivia	\n
+20:1-20:5	WhitespaceTrivia	    
+20:5-20:7	LineCommentTrivia	//
+20:7-20:8	WhitespaceTrivia	 
+20:8-20:16	Identifier	Argument
+20:16-20:17	WhitespaceTrivia	 
+20:17-20:21	Type	type
+20:21-20:22	WhitespaceTrivia	 
+20:22-20:25	For	for
+20:25-20:26	WhitespaceTrivia	 
+20:26-20:36	Identifier	overriding
+20:36-20:37	WhitespaceTrivia	 
+20:37-20:43	Identifier	System
+20:43-20:44	Dot	.
+20:44-20:50	Identifier	Object
+20:50-20:51	Dot	.
+20:51-20:57	Identifier	Equals
+20:57-20:58	LeftParenthesis	(
+20:58-20:61	Identifier	arg
+20:61-20:62	RightParenthesis	)
+20:62-21:1	WhitespaceTrivia	\n
+21:1-21:5	WhitespaceTrivia	    
+21:5-21:7	LineCommentTrivia	//
+21:7-21:8	WhitespaceTrivia	 
+21:8-21:15	Identifier	Desktop
+21:15-21:16	WhitespaceTrivia	 
+21:16-21:26	Identifier	frameworks
+21:26-21:27	WhitespaceTrivia	 
+21:27-21:29	As	as
+21:29-21:30	WhitespaceTrivia	 
+21:30-21:34	Identifier	well
+21:34-21:35	WhitespaceTrivia	 
+21:35-21:37	As	as
+21:37-21:38	WhitespaceTrivia	 
+21:38-21:49	Identifier	netstandard
+21:49-21:50	WhitespaceTrivia	 
+21:50-21:54	Identifier	need
+21:54-21:55	WhitespaceTrivia	 
+21:55-21:60	Identifier	plain
+21:60-21:61	WhitespaceTrivia	 
+21:61-21:62	RightQuote	'
+21:62-21:66	Identifier	obj'
+21:66-21:67	WhitespaceTrivia	 
+21:67-21:70	And	and
+21:70-21:71	WhitespaceTrivia	 
+21:71-21:74	Identifier	are
+21:74-21:75	WhitespaceTrivia	 
+21:75-21:78	Identifier	not
+21:78-21:79	WhitespaceTrivia	 
+21:79-21:88	Identifier	annotated
+21:88-21:89	Comma	,
+21:89-21:90	WhitespaceTrivia	 
+21:90-21:94	Identifier	NET5
+21:94-21:95	WhitespaceTrivia	 
+21:95-21:98	And	and
+21:98-21:99	WhitespaceTrivia	 
+21:99-21:105	Identifier	higher
+21:105-21:106	WhitespaceTrivia	 
+21:106-21:109	Identifier	can
+21:109-21:110	WhitespaceTrivia	 
+21:110-21:113	Let	use
+21:113-21:114	WhitespaceTrivia	 
+21:114-21:115	LeftParenthesis	(
+21:115-21:118	Identifier	obj
+21:118-21:119	Bar	|
+21:119-21:123	Null	null
+21:123-21:124	RightParenthesis	)
+21:124-22:1	WhitespaceTrivia	\n
+22:1-22:5	WhitespaceTrivia	    
+22:5-22:9	Type	type
+22:9-22:10	WhitespaceTrivia	 
+22:10-22:22	Identifier	objEqualsArg
+22:22-22:23	WhitespaceTrivia	 
+22:23-22:24	Equals	=
+22:24-22:25	WhitespaceTrivia	 
+22:25-22:32	Identifier	objnull
+22:32-23:1	WhitespaceTrivia	\n
+23:1-23:6	HashElse	#else
+23:6-24:1	WhitespaceTrivia	\n
+24:1-24:5	WhitespaceTrivia	    
+24:5-24:9	Type	type
+24:9-24:10	WhitespaceTrivia	 
+24:10-24:22	Identifier	objEqualsArg
+24:22-24:23	WhitespaceTrivia	 
+24:23-24:24	Equals	=
+24:24-24:25	WhitespaceTrivia	 
+24:25-24:28	Identifier	obj
+24:28-25:1	WhitespaceTrivia	\n
+25:1-25:7	HashEndIf	#endif
+25:7-26:1	WhitespaceTrivia	\n
+26:1-27:1	WhitespaceTrivia	\n
+27:1-27:5	WhitespaceTrivia	    
+27:5-27:7	LeftBracketLess	[<
+27:7-27:13	Yield	return
+27:13-27:14	Colon	:
+27:14-27:15	WhitespaceTrivia	 
+27:15-27:21	Identifier	Struct
+27:21-27:23	GreaterRightBracket	>]
+27:23-28:1	WhitespaceTrivia	\n
+28:1-28:5	WhitespaceTrivia	    
+28:5-28:8	Let	let
+28:8-28:9	WhitespaceTrivia	 
+28:9-28:15	Inline	inline
+28:15-28:16	WhitespaceTrivia	 
+28:16-28:17	LeftParenthesis	(
+28:17-28:18	Bar	|
+28:18-28:32	Identifier	NonEmptyString
+28:32-28:33	Bar	|
+28:33-28:34	Underscore	_
+28:34-28:35	Bar	|
+28:35-28:36	RightParenthesis	)
+28:36-28:37	WhitespaceTrivia	 
+28:37-28:38	LeftParenthesis	(
+28:38-28:39	Identifier	x
+28:39-28:40	Colon	:
+28:40-28:41	WhitespaceTrivia	 
+28:41-28:47	Identifier	string
+28:47-28:48	WhitespaceTrivia	 
+28:48-28:49	Bar	|
+28:49-28:50	WhitespaceTrivia	 
+28:50-28:54	Null	null
+28:54-28:55	RightParenthesis	)
+28:55-28:56	WhitespaceTrivia	 
+28:56-28:57	Equals	=
+28:57-29:1	WhitespaceTrivia	\n
+29:1-29:9	WhitespaceTrivia	        
+29:9-29:14	Match	match
+29:14-29:15	WhitespaceTrivia	 
+29:15-29:16	Identifier	x
+29:16-29:17	WhitespaceTrivia	 
+29:17-29:21	With	with
+29:21-30:1	WhitespaceTrivia	\n
+30:1-30:9	WhitespaceTrivia	        
+30:9-30:10	Bar	|
+30:10-30:11	WhitespaceTrivia	 
+30:11-30:15	Null	null
+30:15-30:16	WhitespaceTrivia	 
+30:16-30:18	RightArrow	->
+30:18-30:19	WhitespaceTrivia	 
+30:19-30:28	Identifier	ValueNone
+30:28-31:1	WhitespaceTrivia	\n
+31:1-31:9	WhitespaceTrivia	        
+31:9-31:10	Bar	|
+31:10-31:11	WhitespaceTrivia	 
+31:11-31:12	StringText	"
+31:12-31:13	StringText	"
+31:13-31:14	WhitespaceTrivia	 
+31:14-31:16	RightArrow	->
+31:16-31:17	WhitespaceTrivia	 
+31:17-31:26	Identifier	ValueNone
+31:26-32:1	WhitespaceTrivia	\n
+32:1-32:9	WhitespaceTrivia	        
+32:9-32:10	Bar	|
+32:10-32:11	WhitespaceTrivia	 
+32:11-32:12	Identifier	v
+32:12-32:13	WhitespaceTrivia	 
+32:13-32:15	RightArrow	->
+32:15-32:16	WhitespaceTrivia	 
+32:16-32:25	Identifier	ValueSome
+32:25-32:26	WhitespaceTrivia	 
+32:26-32:27	Identifier	v
+32:27-33:1	WhitespaceTrivia	\n"#
+    check_dump(r#"NullHelpers.fs raw"#, src, false, Vec.new<str>(), "", expected)
+}
+
+test "oracle 51: NullHelpers.fs skip" {
+    let src = r#"namespace Internal.Utilities.Library
+
+open System
+
+[<AutoOpen>]
+module internal NullHelpers =
+
+    let inline isNotNull (x: 'T) = not (isNull x)
+
+    let inline (!!) (x: 'T | null) = Unchecked.nonNull x
+
+    let inline nullSafeEquality (x: 'T | null) (y: 'T | null) ([<InlineIfLambda>] nonNullEqualityFunc: 'T -> 'T -> bool) =
+        match x, y with
+        | null, null -> true
+        | null, _
+        | _, null -> false
+        | x, y -> nonNullEqualityFunc !!x !!y
+
+#if NET5_0_OR_GREATER
+    // Argument type for overriding System.Object.Equals(arg)
+    // Desktop frameworks as well as netstandard need plain 'obj' and are not annotated, NET5 and higher can use (obj|null)
+    type objEqualsArg = objnull
+#else
+    type objEqualsArg = obj
+#endif
+
+    [<return: Struct>]
+    let inline (|NonEmptyString|_|) (x: string | null) =
+        match x with
+        | null -> ValueNone
+        | "" -> ValueNone
+        | v -> ValueSome v
+"#
+    let expected = r#"1:1-1:10	Namespace	namespace
+1:11-1:19	Identifier	Internal
+1:19-1:20	Dot	.
+1:20-1:29	Identifier	Utilities
+1:29-1:30	Dot	.
+1:30-1:37	Identifier	Library
+3:1-3:5	Open	open
+3:6-3:12	Identifier	System
+5:1-5:3	LeftBracketLess	[<
+5:3-5:11	Identifier	AutoOpen
+5:11-5:13	GreaterRightBracket	>]
+6:1-6:7	Module	module
+6:8-6:16	Internal	internal
+6:17-6:28	Identifier	NullHelpers
+6:29-6:30	Equals	=
+8:5-8:8	Let	let
+8:9-8:15	Inline	inline
+8:16-8:25	Identifier	isNotNull
+8:26-8:27	LeftParenthesis	(
+8:27-8:28	Identifier	x
+8:28-8:29	Colon	:
+8:30-8:31	RightQuote	'
+8:31-8:32	Identifier	T
+8:32-8:33	RightParenthesis	)
+8:34-8:35	Equals	=
+8:36-8:39	Identifier	not
+8:40-8:41	LeftParenthesis	(
+8:41-8:47	Identifier	isNull
+8:48-8:49	Identifier	x
+8:49-8:50	RightParenthesis	)
+10:5-10:8	Let	let
+10:9-10:15	Inline	inline
+10:16-10:17	LeftParenthesis	(
+10:17-10:19	PrefixOperator	!!
+10:19-10:20	RightParenthesis	)
+10:21-10:22	LeftParenthesis	(
+10:22-10:23	Identifier	x
+10:23-10:24	Colon	:
+10:25-10:26	RightQuote	'
+10:26-10:27	Identifier	T
+10:28-10:29	Bar	|
+10:30-10:34	Null	null
+10:34-10:35	RightParenthesis	)
+10:36-10:37	Equals	=
+10:38-10:47	Identifier	Unchecked
+10:47-10:48	Dot	.
+10:48-10:55	Identifier	nonNull
+10:56-10:57	Identifier	x
+12:5-12:8	Let	let
+12:9-12:15	Inline	inline
+12:16-12:32	Identifier	nullSafeEquality
+12:33-12:34	LeftParenthesis	(
+12:34-12:35	Identifier	x
+12:35-12:36	Colon	:
+12:37-12:38	RightQuote	'
+12:38-12:39	Identifier	T
+12:40-12:41	Bar	|
+12:42-12:46	Null	null
+12:46-12:47	RightParenthesis	)
+12:48-12:49	LeftParenthesis	(
+12:49-12:50	Identifier	y
+12:50-12:51	Colon	:
+12:52-12:53	RightQuote	'
+12:53-12:54	Identifier	T
+12:55-12:56	Bar	|
+12:57-12:61	Null	null
+12:61-12:62	RightParenthesis	)
+12:63-12:64	LeftParenthesis	(
+12:64-12:66	LeftBracketLess	[<
+12:66-12:80	Identifier	InlineIfLambda
+12:80-12:82	GreaterRightBracket	>]
+12:83-12:102	Identifier	nonNullEqualityFunc
+12:102-12:103	Colon	:
+12:104-12:105	RightQuote	'
+12:105-12:106	Identifier	T
+12:107-12:109	RightArrow	->
+12:110-12:111	RightQuote	'
+12:111-12:112	Identifier	T
+12:113-12:115	RightArrow	->
+12:116-12:120	Identifier	bool
+12:120-12:121	RightParenthesis	)
+12:122-12:123	Equals	=
+13:9-13:14	Match	match
+13:15-13:16	Identifier	x
+13:16-13:17	Comma	,
+13:18-13:19	Identifier	y
+13:20-13:24	With	with
+14:9-14:10	Bar	|
+14:11-14:15	Null	null
+14:15-14:16	Comma	,
+14:17-14:21	Null	null
+14:22-14:24	RightArrow	->
+14:25-14:29	True	true
+15:9-15:10	Bar	|
+15:11-15:15	Null	null
+15:15-15:16	Comma	,
+15:17-15:18	Underscore	_
+16:9-16:10	Bar	|
+16:11-16:12	Underscore	_
+16:12-16:13	Comma	,
+16:14-16:18	Null	null
+16:19-16:21	RightArrow	->
+16:22-16:27	False	false
+17:9-17:10	Bar	|
+17:11-17:12	Identifier	x
+17:12-17:13	Comma	,
+17:14-17:15	Identifier	y
+17:16-17:18	RightArrow	->
+17:19-17:38	Identifier	nonNullEqualityFunc
+17:39-17:41	PrefixOperator	!!
+17:41-17:42	Identifier	x
+17:43-17:45	PrefixOperator	!!
+17:45-17:46	Identifier	y
+22:5-22:9	Type	type
+22:10-22:22	Identifier	objEqualsArg
+22:23-22:24	Equals	=
+22:25-22:32	Identifier	objnull
+27:5-27:7	LeftBracketLess	[<
+27:7-27:13	Yield	return
+27:13-27:14	Colon	:
+27:15-27:21	Identifier	Struct
+27:21-27:23	GreaterRightBracket	>]
+28:5-28:8	Let	let
+28:9-28:15	Inline	inline
+28:16-28:17	LeftParenthesis	(
+28:17-28:18	Bar	|
+28:18-28:32	Identifier	NonEmptyString
+28:32-28:33	Bar	|
+28:33-28:34	Underscore	_
+28:34-28:35	Bar	|
+28:35-28:36	RightParenthesis	)
+28:37-28:38	LeftParenthesis	(
+28:38-28:39	Identifier	x
+28:39-28:40	Colon	:
+28:41-28:47	Identifier	string
+28:48-28:49	Bar	|
+28:50-28:54	Null	null
+28:54-28:55	RightParenthesis	)
+28:56-28:57	Equals	=
+29:9-29:14	Match	match
+29:15-29:16	Identifier	x
+29:17-29:21	With	with
+30:9-30:10	Bar	|
+30:11-30:15	Null	null
+30:16-30:18	RightArrow	->
+30:19-30:28	Identifier	ValueNone
+31:9-31:10	Bar	|
+31:11-31:13	String	""
+31:14-31:16	RightArrow	->
+31:17-31:26	Identifier	ValueNone
+32:9-32:10	Bar	|
+32:11-32:12	Identifier	v
+32:13-32:15	RightArrow	->
+32:16-32:25	Identifier	ValueSome
+32:26-32:27	Identifier	v"#
+    check_dump(r#"NullHelpers.fs skip"#, src, true, [ r#"NET5_0_OR_GREATER"# ], r#"NullHelpers skip NET5"#, expected)
+}
+
+
+test "numeric literal payloads, suffixes, bad-max flags and display names" {
+    let res = lex_skip("127y 128y 255y 0x80y 0x100y 32768s 0xFFFFs 2147483648 0xFFFFFFFF 1L 9223372036854775808L 1UL 18446744073709551615UL 1n 1un 1.5f 0xFFlf 1.25 0x1FFLF 1.5m 123I")
+    let t = res.tokens
+    assert t.len() == 22u64
+    assert t[0].kind == .Int8
+    match t[0].payload { .Int8 { value, bad_max } => { assert value == 127i8; assert !bad_max }, _ => assert false }
+    match t[1].payload { .Int8 { value, bad_max } => { assert value == -128i8; assert bad_max }, _ => assert false }
+    match t[2].payload { .Int8 { value, bad_max } => { assert value == 0i8; assert !bad_max }, _ => assert false }
+    match t[3].payload { .Int8 { value, bad_max } => { assert value == -128i8; assert !bad_max }, _ => assert false }
+    match t[4].payload { .Int8 { value, bad_max } => { assert value == 0i8; assert !bad_max }, _ => assert false }
+    match t[5].payload { .Int16 { value, bad_max } => { assert value == -32768i16; assert bad_max }, _ => assert false }
+    match t[6].payload { .Int16 { value, bad_max } => { assert value == -1i16; assert !bad_max }, _ => assert false }
+    match t[7].payload { .Int32 { value, bad_max } => { assert value == -2147483648i32; assert bad_max }, _ => assert false }
+    match t[8].payload { .Int32 { value, bad_max } => { assert value == -1i32; assert !bad_max }, _ => assert false }
+    assert t[9].kind == .Int64
+    assert token_kind_name(t[9].kind) == "UInt64"
+    match t[9].payload { .Int64 { value, bad_max } => { assert value == 1i64; assert !bad_max }, _ => assert false }
+    match t[10].payload { .Int64 { value, bad_max } => { assert value == -9223372036854775808i64; assert bad_max }, _ => assert false }
+    match t[11].payload { .UInt64(v) => assert v == 1u64, _ => assert false }
+    match t[12].payload { .UInt64(v) => assert v == 18446744073709551615u64, _ => assert false }
+    match t[13].payload { .NativeInt { value, bad_max } => { assert value == 1i64; assert !bad_max }, _ => assert false }
+    match t[14].payload { .UNativeInt(v) => assert v == 1u64, _ => assert false }
+    match t[15].payload { .Ieee32(v) => assert v == 0x3FC00000u32, _ => assert false }
+    match t[16].payload { .Ieee32(v) => assert v == 0x000000FFu32, _ => assert false }
+    match t[17].payload { .Ieee64(v) => assert v == 0x3FF4000000000000u64, _ => assert false }
+    match t[18].payload { .Ieee64(v) => assert v == 0x00000000000001FFu64, _ => assert false }
+    match t[19].payload { .Decimal(d) => { let b = d.bits(); assert b.lo == 15u32; assert b.mid == 0u32; assert b.hi == 0u32; assert b.flags == 0x00010000u32 }, _ => assert false }
+    match t[20].payload { .BigNum { digits, suffix } => { assert digits == "123"; assert suffix == "I" }, _ => assert false }
+    assert t[21].kind == .Eof
+    let (n1, m1) = util.fscomp.lex_outside_eight_bit_signed()
+    assert has_diag(res, n1, .Error)
+    assert has_diag_msg(res, m1, .Error)
+    let (n2, _) = util.fscomp.lex_outside_eight_bit_signed_hex()
+    assert has_diag(res, n2, .Error)
+}
+
+test "character literal payloads, byte chars and diagnostics" {
+    let src = r#"let _ = 'a' '\n' '\065' '\x41' '\u00e9' '\U00000041' 'b'B ''' '\256' '\U0001F600' '\128'B '\999'B"#
+    let res = lex_skip(src)
+    let cs = Vec.new<Token>()
+    for t: Token in res.tokens {
+        let k = token_kind_name(t.kind)
+        if k == "Char" || k == "UInt8" { cs.push(t.clone()) }
+    }
+    assert cs.len() == 12u64
+    match cs[0].payload { .Char(v) => assert v == 97u32, _ => assert false }
+    match cs[1].payload { .Char(v) => assert v == 10u32, _ => assert false }
+    match cs[2].payload { .Char(v) => assert v == 65u32, _ => assert false }
+    match cs[3].payload { .Char(v) => assert v == 65u32, _ => assert false }
+    match cs[4].payload { .Char(v) => assert v == 233u32, _ => assert false }
+    match cs[5].payload { .Char(v) => assert v == 65u32, _ => assert false }
+    match cs[6].payload { .UInt8(v) => assert v == 98u8, _ => assert false }
+    match cs[7].payload { .Char(v) => assert v == 39u32, _ => assert false }
+    match cs[8].payload { .Char(v) => assert v == 256u32, _ => assert false }
+    match cs[9].payload { .Char(v) => assert v == 0u32, _ => assert false }
+    match cs[10].payload { .UInt8(v) => assert v == 128u8, _ => assert false }
+    match cs[11].payload { .UInt8(v) => assert v == 0u8, _ => assert false }
+    assert has_diag(res, 1158u32, .Error)
+    assert has_diag(res, 1159u32, .Error)
+    assert has_diag(res, 1157u32, .Warning)
+    assert has_diag(res, 1157u32, .Error)
+}
+
+test "string payloads, escapes, styles, interpolation nesting and continuations" {
+    let src = r#"let a = "a\nb\tc\x41\u0042\U0001F600\065\\z"
+let b = "unknown \q end"
+let c = @"verb""quote"
+let d = """triple " q
+line2"""
+let e = "A\xFF"B
+let f = $"x {1} y"
+let g = $$"""a {{1}} b"""
+let h = $"{{lit}}"
+"#
+    let res = lex_skip(src)
+    let st = string_tokens(res)
+    assert st.len() == 10u64
+    assert st[0].kind == .String
+    match st[0].payload {
+        .StringPart { value, style, kind, delimiter_len } => {
+            assert value.to_utf8_lossy() == "a\nb\tcAB😀A\\z"
+            assert style is .SingleQuote
+            assert !kind.is_byte_string && !kind.is_interpolated && !kind.is_interpolated_first
+            assert delimiter_len == 0i32
+        },
+        _ => assert false,
+    }
+    match st[1].payload {
+        .StringPart { value, style, kind, delimiter_len } => {
+            assert value.to_utf8_lossy() == "unknown \\q end"
+            assert style is .SingleQuote
+            assert !kind.is_interpolated && delimiter_len == 0i32
+        },
+        _ => assert false,
+    }
+    match st[2].payload {
+        .StringPart { value, style, kind, delimiter_len } => {
+            assert value.to_utf8_lossy() == "verb\"quote"
+            assert style is .Verbatim
+            assert !kind.is_interpolated && delimiter_len == 0i32
+        },
+        _ => assert false,
+    }
+    match st[3].payload {
+        .StringPart { value, style, kind, delimiter_len } => {
+            assert value.to_utf8_lossy() == "triple \" q\nline2"
+            assert style is .TripleQuote
+            assert !kind.is_interpolated && delimiter_len == 0i32
+        },
+        _ => assert false,
+    }
+    assert st[4].kind == .ByteArray
+    match st[4].payload {
+        .ByteArrayPart { bytes, style } => {
+            assert bytes.len() == 2u64
+            assert bytes[0] == 65u8 && bytes[1] == 255u8
+            assert style is .SingleQuote
+        },
+        _ => assert false,
+    }
+    assert has_diag(res, 1253u32, .Warning)
+    assert res.diagnostics.len() == 1u64
+    assert st[5].kind == .InterpStringBeginPart
+    match st[5].payload {
+        .StringPart { value, style, kind, delimiter_len } => {
+            assert value.to_utf8_lossy() == "x "
+            assert style is .SingleQuote
+            assert kind.is_interpolated && kind.is_interpolated_first
+            assert delimiter_len == 0i32
+        },
+        _ => assert false,
+    }
+    assert st[5].text == "$\"x {"
+    let cont_ok = match st[5].cont {
+        .Some(c) => match c {
+            .Token { nesting, .. } => {
+                nesting.len() == 1u64 && nesting[0].counter == 1i32 && nesting[0].style is .SingleQuote
+            },
+            _ => false,
+        },
+        .None => false,
+    }
+    assert cont_ok
+    assert st[6].kind == .InterpStringEnd
+    match st[6].payload {
+        .StringPart { value, style, kind, delimiter_len } => {
+            assert value.to_utf8_lossy() == " y"
+            assert style is .SingleQuote
+            assert kind.is_interpolated && !kind.is_interpolated_first
+            assert delimiter_len == 0i32
+        },
+        _ => assert false,
+    }
+    let end_cont_ok = match st[6].cont {
+        .Some(c) => match c {
+            .Token { nesting, .. } => nesting.len() == 0u64,
+            _ => false,
+        },
+        .None => false,
+    }
+    assert end_cont_ok
+    assert st[7].kind == .InterpStringBeginPart
+    match st[7].payload {
+        .StringPart { value, style, kind, delimiter_len } => {
+            assert value.to_utf8_lossy() == "a "
+            assert style is .ExtendedInterpolated
+            assert kind.is_interpolated && kind.is_interpolated_first
+            assert delimiter_len == 2i32
+        },
+        _ => assert false,
+    }
+    assert st[7].text.len() == 9u64 && st[7].text.ends_with("{{") && st[7].text.contains("\"\"\"")
+    assert st[8].kind == .InterpStringEnd
+    match st[8].payload {
+        .StringPart { value, style, kind, delimiter_len } => {
+            assert value.to_utf8_lossy() == " b"
+            assert style is .ExtendedInterpolated
+            assert kind.is_interpolated && !kind.is_interpolated_first
+            assert delimiter_len == 2i32
+        },
+        _ => assert false,
+    }
+    assert st[8].text.len() == 7u64 && st[8].text.starts_with("}}") && st[8].text.ends_with("\"\"\"")
+    let ext_cont_ok = match st[7].cont {
+        .Some(c) => match c {
+            .Token { nesting, .. } => nesting.len() == 1u64 && nesting[0].delim_len == 2i32 && nesting[0].style is .ExtendedInterpolated,
+            _ => false,
+        },
+        .None => false,
+    }
+    assert ext_cont_ok
+    assert st[9].kind == .InterpStringBeginEnd
+    match st[9].payload {
+        .StringPart { value, style, kind, delimiter_len } => {
+            assert value.to_utf8_lossy() == "{lit}"
+            assert style is .SingleQuote
+            assert kind.is_interpolated && kind.is_interpolated_first
+            assert delimiter_len == 0i32
+        },
+        _ => assert false,
+    }
+}
+
+test "string and interpolation diagnostics, byte strings and unterminated input" {
+    let r1 = lex_skip(r#""bad \U00110000""#)
+    assert has_diag(r1, 1245u32, .Error)
+    let r2 = lex_skip(r#""€"B"#)
+    assert has_diag(r2, 1140u32, .Error)
+    let st2 = string_tokens(r2)
+    match st2[0].payload {
+        .ByteArrayPart { bytes, style } => { let _ = style; assert bytes.len() == 1u64; assert bytes[0] == 0xACu8 },
+        _ => assert false,
+    }
+    let r3 = lex_skip(r#""é"B"#)
+    assert has_diag(r3, 1253u32, .Warning)
+    let r4 = lex_skip(r#"$"x"B"#)
+    assert has_diag(r4, 3377u32, .Error)
+    let r5 = lex_skip(r#"$"a } b""#)
+    assert has_diag(r5, 3383u32, .Error)
+    let st5 = string_tokens(r5)
+    match st5[0].payload {
+        .StringPart { value, style, kind, delimiter_len } => {
+            let _ = style; let _ = kind; let _ = delimiter_len
+            assert value.to_utf8_lossy() == "a  b"
+        },
+        _ => assert false,
+    }
+    let r6 = lex_skip(r#"$$"""a %%%%% b""""#)
+    assert has_diag(r6, 1250u32, .Error)
+    let r7 = lex_skip(r#"$$"""a }}}""""#)
+    assert has_diag(r7, 1249u32, .Error)
+    let r8 = lex_skip(r#"$$"""a {{{{"#)
+    assert has_diag(r8, 1248u32, .Error)
+    let r9 = lex_skip(r#"$"x { "inner" } y""#)
+    assert has_diag(r9, 3373u32, .Error)
+    let r10 = lex_skip(r#"$"""x { """inner""" } y""""#)
+    assert has_diag(r10, 3374u32, .Error)
+    let r11 = lex_skip(r#""\256""#)
+    assert has_diag(r11, 1252u32, .Warning)
+    let r12 = lex_skip(r#""abc"#)
+    assert r12.tokens[r12.tokens.len() - 1u64].kind == .Eof
+    let r13 = lex_skip("(* abc")
+    assert r13.tokens[r13.tokens.len() - 1u64].kind == .Eof
+    let r14 = lex_skip(r#"(* "str" *)"#)
+    assert r14.tokens.len() == 1u64 && r14.tokens[0].kind == .Eof
+}
+
+test "directive, whitespace and identifier diagnostics use FSComp messages" {
+    let r = lex_raw("#else\n#endif\n#if\n#elif\n")
+    let m_else = util.fscomp.lex_hash_else_no_matching_if()
+    let m_endif = util.fscomp.lex_hash_ending_no_matching_if()
+    assert has_diag_msg(r, m_else, .Error)
+    assert has_diag_msg(r, m_endif, .Error)
+    let (n_if, m_if) = util.fscomp.lex_hash_if_must_have_ident()
+    let (n_elif, m_elif) = util.fscomp.lex_hash_elif_must_have_ident()
+    assert has_diag(r, n_if, .Error) && has_diag_msg(r, m_if, .Error)
+    assert has_diag(r, n_elif, .Error) && has_diag_msg(r, m_elif, .Error)
+
+    let rt = lex_skip("let\tx = 1")
+    let (nt, mt) = util.fscomp.lex_tabs_not_allowed()
+    assert has_diag(rt, nt, .Error) && has_diag_msg(rt, mt, .Error)
+    let found_tab = false
+    for d: LexDiagnostic in rt.diagnostics {
+        if d.number == nt { assert d.range.start_column() == 3i32 && d.range.end_column() == 4i32; found_tab = true }
+    }
+    assert found_tab
+
+    let rk = lex_skip("break")
+    assert rk.tokens[0].kind == .Identifier
+    assert has_diag(rk, 46u32, .Warning)
+    assert has_diag_msg(rk, util.fscomp.lexhlp_identifier_reserved("break"), .Warning)
+
+    let ra = lex_skip("``a@b``")
+    assert ra.tokens[0].kind == .Identifier
+    let (na, ma) = util.fscomp.lexhlp_identifiers_containing_at_symbol_reserved()
+    assert has_diag(ra, na, .Warning) && has_diag_msg(ra, ma, .Warning)
+    match ra.tokens[0].payload { .Text(s) => assert s == "a@b", _ => assert false }
+
+    let rf = lex_skip("foo! let!")
+    assert rf.tokens[0].kind == .Identifier && rf.tokens[0].text == "foo!"
+    let (nf, mf) = util.fscomp.lex_ident_end_in_mark_reserved("!")
+    assert has_diag(rf, nf, .Error) && has_diag_msg(rf, mf, .Error)
+    assert rf.tokens[1].kind == .Binder && rf.tokens[1].text == "let!"
+    match rf.tokens[1].payload { .Text(s) => assert s == "let", _ => assert false }
+
+    let ru = lex_skip("\\")
+    assert ru.tokens[0].kind == .LexFailure && ru.tokens[0].text == "\\"
+    assert has_diag_msg(ru, util.fscomp.lex_unexpected_char("\\"), .Error)
+
+    let rn = lex_raw("123abc 256y")
+    assert has_diag(rn, 1156u32, .Error)
+    assert has_diag(rn, 1142u32, .Error)
+
+    let rp = lex_skip("#if A &&\nlet x = 1\n#endif\n")
+    assert rp.diagnostics.len() > 0u64
+
+    let rline = lex_skip("# 99999999999999999999\nlet x = 1\n")
+    let (nline, mline) = util.fscomp.lex_invalid_line_number("99999999999999999999")
+    assert has_diag(rline, nline, .Error) && has_diag_msg(rline, mline, .Error)
+    assert has_token_text(rline, "x")
+
+    let opts_old = LexOptions.default()
+    opts_old.skip_trivia = true
+    opts_old.lang_version = "9.0"
+    opts_old.defines.push("Y")
+    let rold = tokenize("#if Z\nlet a = 1\n#elif Y\nlet b = 2\n#endif\n", opts_old)
+    let (nfeat, mfeat) = util.fscomp.chk_feature_not_language_supported(util.fscomp.feature_preprocessor_elif(), "9.0", "11.0")
+    assert has_diag(rold, nfeat, .Error) && has_diag_msg(rold, mfeat, .Error)
+    assert has_token_text(rold, "b")
+}
+
+test "keyword strings and lexer options (file name, defines, lang version)" {
+    let opts = LexOptions.default()
+    opts.skip_trivia = true
+    opts.file_name = "/repo/src/mod.fs"
+    let res = tokenize("__LINE__ __SOURCE_FILE__ __SOURCE_DIRECTORY__", opts)
+    assert res.tokens.len() == 4u64
+    match res.tokens[0].payload {
+        .KeywordString { name, value } => { assert name == "__LINE__"; assert value == "1" },
+        _ => assert false,
+    }
+    match res.tokens[1].payload {
+        .KeywordString { name, value } => { assert name == "__SOURCE_FILE__"; assert value == "mod.fs" },
+        _ => assert false,
+    }
+    match res.tokens[2].payload {
+        .KeywordString { name, value } => { assert name == "__SOURCE_DIRECTORY__"; assert value == "/repo/src" },
+        _ => assert false,
+    }
+    assert token_kind_name(res.tokens[0].kind) == "KeywordString"
+
+    let opts2 = LexOptions.default()
+    opts2.skip_trivia = true
+    opts2.defines.push("FOO")
+    let r2 = tokenize("#if FOO\nlet x = 1\n#else\nlet y = 2\n#endif\n", opts2)
+    assert has_token_text(r2, "x") && !has_token_text(r2, "y")
+    let opts3 = LexOptions.default()
+    opts3.skip_trivia = true
+    opts3.lang_version = "9.0"
+    let r3 = tokenize("#if BAR\nlet x = 1\n#else\nlet y = 2\n#endif\n", opts3)
+    assert !has_token_text(r3, "x") && has_token_text(r3, "y")
+}
+
+test "raw continuation state on trivia, string openers and directives" {
+    let r = lex_raw("(* x *) // y\n$@\"z\" #if FOO\n")
+    assert r.tokens[0].kind == .CommentTrivia && r.tokens[0].text == "(*"
+    let comment_cont = match r.tokens[0].cont {
+        .Some(c) => match c {
+            .Comment { n, range, .. } => n == 1i32 && range.start_line() == 1i32 && range.start_column() == 0i32,
+            _ => false,
+        },
+        .None => false,
+    }
+    assert comment_cont
+    let line_comment_cont = false
+    for t: Token in r.tokens {
+        if t.kind == .LineCommentTrivia {
+            line_comment_cont = match t.cont {
+                .Some(c) => match c {
+                    .SingleLineComment { n, .. } => n == 1i32,
+                    _ => false,
+                },
+                .None => false,
+            }
+        }
+    }
+    assert line_comment_cont
+    let found_open = false
+    let found_hash_if = false
+    for t: Token in r.tokens {
+        if t.kind == .StringText && t.text == "$@\"" {
+            found_open = true
+            let payload_ok = match t.payload {
+                .StringOpen { style, kind, delimiter_len } => style is .Verbatim && kind.is_interpolated && kind.is_interpolated_first && delimiter_len == 0i32,
+                _ => false,
+            }
+            assert payload_ok
+            let cont_ok = match t.cont {
+                .Some(c) => match c {
+                    .String { style, kind, nesting, delim_len, .. } => {
+                        style is .Verbatim && kind.is_interpolated && kind.is_interpolated_first
+                            && nesting.len() == 0u64 && delim_len == 0i32
+                    },
+                    _ => false,
+                },
+                .None => false,
+            }
+            assert cont_ok
+        }
+        if t.kind == .HashIf {
+            found_hash_if = true
+            let cont_ok = match t.cont {
+                .Some(c) => match c {
+                    .EndLine { cont, .. } => cont is .Token,
+                    _ => false,
+                },
+                .None => false,
+            }
+            assert cont_ok
+        }
+    }
+    assert found_open && found_hash_if
+}
+
+test "raw and skip comment handling, XML doc prefixes and operators" {
+    let r = lex_raw("/// doc\n//// four\n(* a b *)\n(*)")
+    let kinds = Vec.new<str>()
+    for t: Token in r.tokens {
+        if t.kind == .LineCommentTrivia || t.kind == .CommentTrivia || t.kind == .LParenStarRParen {
+            kinds.push(t.text.clone())
+        }
+    }
+    assert kinds.len() == 4u64
+    assert kinds[0] == "///"
+    assert kinds[1] == "////"
+    assert kinds[2] == "(*"
+    assert kinds[3] == "(*)"
+    let s = lex_skip("/// doc\n//// four\n(* a b *)\n(*)")
+    let found_lparen = false
+    for t: Token in s.tokens {
+        if t.kind == .LParenStarRParen { found_lparen = true }
+        assert t.kind != .LineCommentTrivia && t.kind != .CommentTrivia
+    }
+    assert found_lparen
+}

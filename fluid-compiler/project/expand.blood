@@ -1,0 +1,765 @@
+/// MSBuild-subset property, item and metadata expansion.
+namespace project
+
+fn x_slashes(s: str) -> str {
+    s.replace("\\", "/")
+}
+
+pub fn x_ensure_trailing_slash(s: str) -> str {
+    if s.is_empty() { return s.clone() }
+    let b = s.byte(s.len() - 1u64)
+    if b == 0x2Fu8 || b == 0x5Cu8 { return s.clone() }
+    let out = s.clone()
+    out.push("/")
+    out
+}
+
+pub fn x_strip_trailing_slash(s: str) -> str {
+    let n = s.len()
+    while n > 1u64 && (s.byte(n - 1u64) == 0x2Fu8 || s.byte(n - 1u64) == 0x5Cu8) {
+        // sliced below; this loop just finds how much to keep
+        return x_trim_trailing_slashes(s)
+    }
+    s.clone()
+}
+
+fn x_trim_trailing_slashes(s: str) -> str {
+    let n = s.len()
+    while n > 1u64 && (s.byte(n - 1u64) == 0x2Fu8 || s.byte(n - 1u64) == 0x5Cu8) {
+        n -= 1u64
+    }
+    s[0u64..n].clone()
+}
+
+pub fn x_basename(s: str) -> str {
+    let t = x_trim_trailing_slashes(s)
+    let i = t.len()
+    while i > 0u64 {
+        if t.byte(i - 1u64) == 0x2Fu8 || t.byte(i - 1u64) == 0x5Cu8 {
+            return t[i..t.len()].clone()
+        }
+        i -= 1u64
+    }
+    t
+}
+
+pub fn x_dirname(s: str) -> str {
+    let t = x_trim_trailing_slashes(s)
+    let i = t.len()
+    while i > 0u64 {
+        if t.byte(i - 1u64) == 0x2Fu8 || t.byte(i - 1u64) == 0x5Cu8 {
+            if i == 1u64 { return "/".clone() }
+            return t[0u64..i - 1u64].clone()
+        }
+        i -= 1u64
+    }
+    ""
+}
+
+pub fn x_parent_dir(s: str) -> str {
+    let t = x_trim_trailing_slashes(s)
+    let i = t.len()
+    while i > 0u64 {
+        if t.byte(i - 1u64) == 0x2Fu8 || t.byte(i - 1u64) == 0x5Cu8 {
+            let p = if i == 1u64 { "/".clone() } else { t[0u64..i - 1u64].clone() }
+            return p
+        }
+        i -= 1u64
+    }
+    "."
+}
+
+pub fn x_join_path(a: str, b: str) -> str {
+    if b.is_empty() { return a.clone() }
+    let bb = x_slashes(b)
+    if bb.starts_with("/") { return std.path.normalize(bb) }
+    if a.is_empty() { return std.path.normalize(bb) }
+    let base = x_slashes(a)
+    let sep = if base.ends_with("/") { "" } else { "/" }
+    std.path.normalize("$base$sep$bb")
+}
+
+pub fn x_is_abs(p: str) -> bool {
+    let s = x_slashes(p)
+    s.starts_with("/") || (s.len() >= 2u64 && s.byte(1u64) == 0x3Au8)
+}
+
+pub fn x_full_path(base: str, p: str) -> str {
+    if x_is_abs(p) { std.path.normalize(x_slashes(p)) } else { x_join_path(base, p) }
+}
+
+pub fn x_safe_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Expand to a path relative or absolute, resolving against base_dir when needed.
+pub fn x_item_full_path(project_dir: str, identity: str) -> str {
+    x_full_path(project_dir, identity)
+}
+
+fn x_last_dot(name: str) -> Option<u64> {
+    let i = name.len()
+    while i > 0u64 {
+        i -= 1u64
+        if name.byte(i) == 0x2Eu8 { return .Some(i) }
+    }
+    .None
+}
+
+pub fn x_file_stem(s: str) -> str {
+    let name = x_basename(s)
+    match x_last_dot(name.clone()) {
+        .Some(at) => name[0u64..at].clone()
+        .None => name
+    }
+}
+
+pub fn x_file_ext(s: str) -> str {
+    let name = x_basename(s)
+    match x_last_dot(name.clone()) {
+        .Some(at) => name[at..name.len()].clone()
+        .None => ""
+    }
+}
+
+fn x_unquote(s: str) -> str {
+    let t = s.trim()
+    if t.len() >= 2u64 {
+        let a = t.byte(0u64)
+        let b = t.byte(t.len() - 1u64)
+        if (a == 0x27u8 && b == 0x27u8) || (a == 0x22u8 && b == 0x22u8) {
+            return t[1u64..t.len() - 1u64].clone()
+        }
+    }
+    t
+}
+
+fn x_split_args(raw: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let n = raw.len()
+    if raw.trim().is_empty() { return out }
+    let start = 0u64
+    let depth = 0u32
+    let quote = 0u8
+    let i = 0u64
+    while i < n {
+        let b = raw.byte(i)
+        if quote != 0u8 {
+            if b == quote { quote = 0u8 }
+        } else if b == 0x27u8 || b == 0x22u8 {
+            quote = b
+        } else if b == 0x28u8 {
+            depth += 1u32
+        } else if b == 0x29u8 && depth > 0u32 {
+            depth -= 1u32
+        } else if b == 0x2Cu8 && depth == 0u32 {
+            out.push(x_unquote(raw[start..i].clone()))
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    out.push(x_unquote(raw[start..n].clone()))
+    out
+}
+
+fn x_find_matching_paren(s: str, open: u64) -> Option<u64> {
+    let depth = 0u32
+    let quote = 0u8
+    let i = open
+    while i < s.len() {
+        let b = s.byte(i)
+        if quote != 0u8 {
+            if b == quote { quote = 0u8 }
+        } else if b == 0x27u8 || b == 0x22u8 {
+            quote = b
+        } else if b == 0x28u8 {
+            depth += 1u32
+        } else if b == 0x29u8 {
+            if depth == 0u32 { return .None }
+            depth -= 1u32
+            if depth == 0u32 { return .Some(i) }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn x_after_last_dot_before_paren(s: str) -> Option<u64> {
+    let p = std.text.find_sub_in(s, 0u64, s.len(), "(")
+    match p {
+        .Some(open) => {
+            let i = open
+            while i > 0u64 {
+                i -= 1u64
+                if s.byte(i) == 0x2Eu8 { return .Some(i) }
+            }
+            .None
+        }
+        .None => .None
+    }
+}
+
+fn x_parse_i64_opt(s: str) -> Option<i64> {
+    try {
+        .Some(std.num.parse_i64(s.trim())?)
+    } catch {
+        _ => .None
+    }
+}
+
+fn x_parse_f64_opt(s: str) -> Option<f64> {
+    try {
+        .Some(std.num.parse_f64(s.trim())?)
+    } catch {
+        _ => .None
+    }
+}
+
+fn x_number_text_f64(x: f64) -> str {
+    if x.floor() == x && x >= -9007199254740992.0 && x <= 9007199254740992.0 {
+        let i = if x < 0.0 { -x } else { x }
+        let whole = i.to_u64()
+        let out = ""
+        if x < 0.0 { out.push("-") }
+        std.text.push_u64(mut out, whole)
+        return out
+    }
+    // Simple decimal rendering for common fractional property function results.
+    let out = ""
+    if x < 0.0 { out.push("-") }
+    let ax = if x < 0.0 { -x } else { x }
+    std.text.push_u64(mut out, ax.to_u64())
+    let frac = ax - ax.floor()
+    if frac > 0.0 {
+        out.push(".")
+        let digits = 0u32
+        while digits < 6u32 && frac > 0.0 {
+            frac = frac * 10.0
+            let d = frac.floor().to_u64()
+            std.text.push_u64(mut out, d)
+            frac = frac - d.to_f64()
+            digits += 1u32
+        }
+    }
+    out
+}
+
+fn x_static_function(class_name: str, method: str, raw_args: str, base_dir: str, project_dir: str) -> str needs { std.sys.Fs } {
+    let args = x_split_args(raw_args)
+    let m = std.text.ascii_lower_str(method)
+    let c = std.text.ascii_lower_str(class_name)
+    if c == "msbuild" {
+        if m == "ensuretrailingslash" {
+            if args.len() >= 1u64 { return x_ensure_trailing_slash(args[0].clone()) }
+            return ""
+        }
+        if m == "normalizepath" || m == "normalizedirectory" {
+            if args.len() >= 1u64 { return std.path.normalize(x_slashes(args[0].clone())) }
+            return ""
+        }
+        if m == "getdirectorynameoffileabove" || m == "getpathoffileabove" {
+            if args.len() < 2u64 { return "" }
+            let start = if args[0].is_empty() { base_dir.clone() } else { x_full_path(project_dir, args[0].clone()) }
+            let file = args[1].clone()
+            let dir = start
+            let guard = 0u32
+            while guard < 64u32 {
+                let cand = x_join_path(dir.clone(), file.clone())
+                if x_safe_exists(cand) {
+                    if m == "getpathoffileabove" { return std.path.normalize(cand) }
+                    return x_ensure_trailing_slash(std.path.normalize(dir))
+                }
+                let parent = x_parent_dir(dir)
+                if parent == dir || parent == "." { return "" }
+                dir = parent
+                guard += 1u32
+            }
+            return ""
+        }
+        if m == "valueordefault" {
+            if args.len() >= 2u64 {
+                if args[0].is_empty() { return args[1].clone() }
+                return args[0].clone()
+            }
+            return ""
+        }
+        if m == "makrelative" {
+            if args.len() < 2u64 { return "" }
+            let base = std.path.normalize(x_full_path(project_dir, args[0].clone()))
+            let path = std.path.normalize(x_full_path(project_dir, args[1].clone()))
+            return std.path.relative(base, path)
+        }
+        if m == "add" || m == "subtract" || m == "multiply" || m == "divide" || m == "modulo" {
+            if args.len() < 2u64 { return "" }
+            let af = x_parse_f64_opt(args[0].clone())
+            let bf = x_parse_f64_opt(args[1].clone())
+            if af.is_none() || bf.is_none() { return "" }
+            let a = af ?? 0.0
+            let b = bf ?? 0.0
+            if m == "add" { return x_number_text_f64(a + b) }
+            if m == "subtract" { return x_number_text_f64(a - b) }
+            if m == "multiply" { return x_number_text_f64(a * b) }
+            if m == "divide" {
+                if b == 0.0 { return "" }
+                return x_number_text_f64(a / b)
+            }
+            if b == 0.0 { return "" }
+            let ai = x_parse_i64_opt(args[0].clone()) ?? 0i64
+            let bi = x_parse_i64_opt(args[1].clone()) ?? 0i64
+            if bi == 0i64 { return "" }
+            return x_number_text_f64((ai % bi).to_f64())
+        }
+        if m == "ensuretrailingsep" {
+            if args.len() >= 1u64 { return x_ensure_trailing_slash(args[0].clone()) }
+            return ""
+        }
+        return ""
+    }
+    if c == "system.io.path" {
+        if m == "combine" {
+            let out = ""
+            for a in args {
+                if out.is_empty() { out = a.clone() } else if !a.is_empty() { out = x_join_path(out, a.clone()) }
+            }
+            return out
+        }
+        if m == "getfullpath" {
+            if args.len() >= 1u64 { return x_full_path(base_dir, args[0].clone()) }
+            return ""
+        }
+        if m == "getdirectoryname" {
+            if args.len() >= 1u64 { return x_dirname(args[0].clone()) }
+            return ""
+        }
+        if m == "getfilename" {
+            if args.len() >= 1u64 { return x_basename(args[0].clone()) }
+            return ""
+        }
+        if m == "getfilenamewithoutextension" {
+            if args.len() >= 1u64 { return x_file_stem(args[0].clone()) }
+            return ""
+        }
+        if m == "getextension" {
+            if args.len() >= 1u64 { return x_file_ext(args[0].clone()) }
+            return ""
+        }
+        if m == "changeextension" {
+            if args.len() < 2u64 { return "" }
+            let name = x_basename(args[0].clone())
+            let stem = x_file_stem(name.clone())
+            let ext = args[1].clone()
+            let d = x_dirname(args[0].clone())
+            let newname = if ext.is_empty() { stem } else if ext.starts_with(".") { "$stem$ext" } else { "$stem.$ext" }
+            if d.is_empty() { return newname }
+            x_join_path(d, newname)
+        }
+        if m == "ispathrooted" {
+            if args.len() >= 1u64 { return if x_is_abs(args[0].clone()) { "True" } else { "False" } }
+            return "False"
+        }
+        if m == "getrandomfilename" { return "" }
+        return ""
+    }
+    if c == "system.io.file" {
+        if m == "exists" {
+            if args.len() >= 1u64 {
+                let p = x_full_path(base_dir, args[0].clone())
+                return if x_safe_exists(p) { "True" } else { "False" }
+            }
+            return "False"
+        }
+        return ""
+    }
+    if c == "system.io.directory" {
+        if m == "exists" {
+            if args.len() >= 1u64 {
+                let p = x_full_path(base_dir, args[0].clone())
+                return if x_safe_exists(p) { "True" } else { "False" }
+            }
+            return "False"
+        }
+        return ""
+    }
+    if c == "system.string" {
+        if m == "isnullorempty" {
+            if args.len() >= 1u64 { return if args[0].is_empty() { "True" } else { "False" } }
+            return "True"
+        }
+        if m == "isnullorwhitespace" {
+            if args.len() >= 1u64 { return if args[0].trim().is_empty() { "True" } else { "False" } }
+            return "True"
+        }
+        if m == "concat" {
+            let out = ""
+            for a in args { out.push(a) }
+            return out
+        }
+        return ""
+    }
+    ""
+}
+
+fn x_apply_string_method(value: str, method: str, raw_args: str, base_dir: str, project_dir: str) -> str needs { std.sys.Fs } {
+    let args = x_split_args(raw_args)
+    let m = std.text.ascii_lower_str(method)
+    if m == "trim" { return value.trim() }
+    if m == "trimstart" { return value.trim_start() }
+    if m == "trimend" { return value.trim_end() }
+    if m == "tolower" || m == "tolowerinvariant" { return std.text.ascii_lower_str(value) }
+    if m == "toupper" || m == "toupperinvariant" { return std.text.ascii_upper_str(value) }
+    if m == "replace" {
+        if args.len() >= 2u64 { return value.replace(args[0].clone(), args[1].clone()) }
+        return value.clone()
+    }
+    if m == "contains" {
+        if args.len() >= 1u64 { return if value.contains(args[0].clone()) { "True" } else { "False" } }
+        return "False"
+    }
+    if m == "startswith" {
+        if args.len() >= 1u64 { return if value.starts_with(args[0].clone()) { "True" } else { "False" } }
+        return "False"
+    }
+    if m == "endswith" {
+        if args.len() >= 1u64 { return if value.ends_with(args[0].clone()) { "True" } else { "False" } }
+        return "False"
+    }
+    if m == "substring" {
+        if args.len() >= 1u64 {
+            let start = x_parse_i64_opt(args[0].clone()) ?? 0i64
+            if start < 0i64 || start.to_u64() > value.len() { return "" }
+            let s = start.to_u64()
+            if args.len() >= 2u64 {
+                let lenv = x_parse_i64_opt(args[1].clone()) ?? 0i64
+                if lenv < 0i64 { return "" }
+                let e = s + lenv.to_u64()
+                if e > value.len() { return "" }
+                return value[s..e].clone()
+            }
+            return value[s..value.len()].clone()
+        }
+        return ""
+    }
+    if m == "indexof" {
+        if args.len() >= 1u64 {
+            match std.text.find_sub_in(value, 0u64, value.len(), args[0].clone()) {
+                .Some(at) => return x_number_text_f64(at.to_f64())
+                .None => return "-1"
+            }
+        }
+        return "-1"
+    }
+    value.clone()
+}
+
+fn x_eval_value(expr: str) -> str {
+    expr.trim().clone()
+}
+
+fn x_expand_property_expr(inner: str, props: PropertyMap, base_dir: str, project_dir: str) -> str needs { std.sys.Fs } {
+    let t = inner.trim()
+    if t.is_empty() { return "" }
+    if t.byte(0u64) == 0x5Bu8 {
+        // Static property function: [Class]::Method(args) or [Class]::Field
+        match std.text.find_sub_in(t, 0u64, t.len(), "]") {
+            .None => return ""
+            .Some(rb) => {
+                let class_name = t[1u64..rb].trim().clone()
+                let rest_start = rb + 1u64
+                if rest_start + 1u64 >= t.len() || t.byte(rest_start) != 0x3Au8 || t.byte(rest_start + 1u64) != 0x3Au8 {
+                    return ""
+                }
+                let rest = t[rest_start + 2u64..t.len()].trim().clone()
+                let c = std.text.ascii_lower_str(class_name.clone())
+                let open = std.text.find_sub_in(rest, 0u64, rest.len(), "(")
+                match open {
+                    .Some(op) => {
+                        let method = rest[0u64..op].trim().clone()
+                        match x_find_matching_paren(rest, op) {
+                            .Some(cp) => {
+                                let raw_args = rest[op + 1u64..cp].clone()
+                                // Expand nested property references in arguments.
+                                let expanded_args = x_expand_text(raw_args, props, Vec.new<EvalItem>(), base_dir, project_dir, Option.None)
+                                return x_static_function(class_name, method, expanded_args, base_dir, project_dir)
+                            }
+                            .None => return ""
+                        }
+                    }
+                    .None => {
+                        if c == "system.io.path" {
+                            let m = std.text.ascii_lower_str(rest)
+                            if m == "directoryseparatorchar" || m == "altdirectoryseparatorchar" { return "/" }
+                            if m == "pathseparator" { return ":" }
+                        }
+                        return ""
+                    }
+                }
+            }
+        }
+    }
+    // Instance methods chained on a property: Prop.Trim().ToLower().
+    let base_name = t.clone()
+    let tail = "".clone()
+    // Find the first dot that begins a method call (before any '(').
+    let first_paren = std.text.find_sub_in(t, 0u64, t.len(), "(")
+    let method_start: Option<u64> = Option.None
+    match first_paren {
+        .Some(op) => {
+            let i = 0u64
+            while i < op {
+                if t.byte(i) == 0x2Eu8 {
+                    method_start = Option.Some(i)
+                    break
+                }
+                i += 1u64
+            }
+        }
+        .None => ()
+    }
+    match method_start {
+        .Some(dot_at) => {
+            base_name = t[0u64..dot_at].trim().clone()
+            tail = t[dot_at + 1u64..t.len()].trim().clone()
+        }
+        .None => ()
+    }
+    let value = props.get(base_name) ?? ""
+    // Apply chained zero/one-arg methods.
+    let current = value
+    let rest = tail
+    while !rest.is_empty() {
+        let op = std.text.find_sub_in(rest, 0u64, rest.len(), "(")
+        match op {
+            .None => {
+                // Property-like accessor (Length)
+                let m = std.text.ascii_lower_str(rest)
+                if m == "length" {
+                    let out = ""
+                    std.text.push_u64(mut out, current.len())
+                    return out
+                }
+                return current
+            }
+            .Some(open) => {
+                match x_find_matching_paren(rest, open) {
+                    .None => return current
+                    .Some(cp) => {
+                        let method = rest[0u64..open].trim().clone()
+                        let raw_args = rest[open + 1u64..cp].clone()
+                        let expanded_args = x_expand_text(raw_args, props, Vec.new<EvalItem>(), base_dir, project_dir, Option.None)
+                        current = x_apply_string_method(current, method, expanded_args, base_dir, project_dir)
+                        let next = if cp + 1u64 < rest.len() { rest[cp + 1u64..rest.len()].trim().clone() } else { "".clone() }
+                        let rest2 = if next.starts_with(".") { next[1u64..next.len()].trim().clone() } else { next }
+                        // update loop variable via shadow assignment
+                        return x_continue_method_chain(current, rest2, props, base_dir, project_dir)
+                    }
+                }
+            }
+        }
+    }
+    current
+}
+
+fn x_continue_method_chain(value: str, rest: str, props: PropertyMap, base_dir: str, project_dir: str) -> str needs { std.sys.Fs } {
+    let current = value.clone()
+    let r = rest.clone()
+    let guard = 0u32
+    while !r.is_empty() && guard < 32u32 {
+        let op = std.text.find_sub_in(r, 0u64, r.len(), "(")
+        match op {
+            .None => {
+                let m = std.text.ascii_lower_str(r)
+                if m == "length" {
+                    let out = ""
+                    std.text.push_u64(mut out, current.len())
+                    return out
+                }
+                return current
+            }
+            .Some(open) => match x_find_matching_paren(r, open) {
+                .None => return current
+                .Some(cp) => {
+                    let method = r[0u64..open].trim().clone()
+                    let raw_args = r[open + 1u64..cp].clone()
+                    let expanded_args = x_expand_text(raw_args, props.clone(), Vec.new<EvalItem>(), base_dir, project_dir, Option.None)
+                    current = x_apply_string_method(current.clone(), method, expanded_args, base_dir, project_dir)
+                    let next = if cp + 1u64 < r.len() { r[cp + 1u64..r.len()].trim().clone() } else { "".clone() }
+                    r = if next.starts_with(".") { next[1u64..next.len()].trim().clone() } else { next }
+                }
+            }
+        }
+    }
+    current
+}
+
+fn x_item_builtin(item: EvalItem, name: str, project_dir: str) -> Option<str> {
+    let n = std.text.ascii_lower_str(name)
+    if n == "identity" { return .Some(item.identity.clone()) }
+    if n == "filename" { return .Some(x_file_stem(item.identity)) }
+    if n == "extension" { return .Some(x_file_ext(item.identity)) }
+    if n == "fullpath" { return .Some(x_item_full_path(project_dir, item.identity.clone())) }
+    if n == "relativedir" {
+        let d = x_dirname(item.identity)
+        if d.is_empty() { return .Some("".clone()) }
+        if d == "/" { return .Some("/".clone()) }
+        return .Some("$d/")
+    }
+    if n == "directory" {
+        let d = x_dirname(item.identity)
+        if d.is_empty() { return .Some(x_ensure_trailing_slash(project_dir.clone())) }
+        return .Some(x_ensure_trailing_slash(x_full_path(project_dir, d)))
+    }
+    if n == "rootdir" { return .Some("/".clone()) }
+    if n == "recursivedir" { return .Some("".clone()) }
+    // Explicit metadata overrides built-ins except Identity.
+    item.meta(name)
+}
+
+fn x_expand_items(kind: str, spec: str, items: Vec<EvalItem>, project_dir: str) -> str {
+    // spec is "Kind" or "Kind, 'sep'" or "Kind->'%(Meta)'"
+    let trimmed = spec.trim()
+    let comma = std.text.find_sub_in(trimmed, 0u64, trimmed.len(), ",")
+    let item_name = trimmed.clone()
+    let sep = ";".clone()
+    match comma {
+        .Some(at) => {
+            item_name = trimmed[0u64..at].trim().clone()
+            sep = x_unquote(trimmed[at + 1u64..trimmed.len()].clone())
+        }
+        .None => ()
+    }
+    let transform = "".clone()
+    let arrow = std.text.find_sub_in(item_name.clone(), 0u64, item_name.len(), "->")
+    match arrow {
+        .Some(at) => {
+            transform = x_unquote(item_name[at + 2u64..item_name.len()].trim().clone())
+            item_name = item_name[0u64..at].trim().clone()
+        }
+        .None => ()
+    }
+    let out = ""
+    let first = true
+    for item in items {
+        if !x_str_eq_ci(item.kind, item_name) { continue }
+        let v = if transform.is_empty() {
+            item.identity.clone()
+        } else {
+            // Evaluate metadata references against this item.
+            let meta_name = if transform.starts_with("%(") && transform.ends_with(")") {
+                transform[2u64..transform.len() - 1u64].trim().clone()
+            } else { transform.clone() }
+            match x_item_builtin(item.clone(), meta_name, project_dir) {
+                .Some(v) => v
+                .None => item.identity.clone()
+            }
+        }
+        if !first { out.push(sep.clone()) }
+        first = false
+        out.push(v)
+    }
+    out
+}
+
+fn x_expand_text(text: str, props: PropertyMap, items: Vec<EvalItem>, base_dir: str, project_dir: str, current_item: Option<EvalItem>) -> str needs { std.sys.Fs } {
+    if !text.contains("$(") && !text.contains("@(") && !text.contains("%(") {
+        return text.clone()
+    }
+    let out = ""
+    let i = 0u64
+    let n = text.len()
+    while i < n {
+        if i + 1u64 < n && text.byte(i) == 0x24u8 && text.byte(i + 1u64) == 0x28u8 {
+            // $(...)
+            match x_find_matching_paren(text, i + 1u64) {
+                .Some(cp) => {
+                    let inner = text[i + 2u64..cp].clone()
+                    out.push(x_expand_property_expr(inner, props.clone(), base_dir.clone(), project_dir.clone()))
+                    i = cp + 1u64
+                    continue
+                }
+                .None => {
+                    out.push("$(")
+                    i += 2u64
+                    continue
+                }
+            }
+        }
+        if i + 1u64 < n && text.byte(i) == 0x40u8 && text.byte(i + 1u64) == 0x28u8 {
+            // @(...)
+            match x_find_matching_paren(text, i + 1u64) {
+                .Some(cp) => {
+                    let inner = text[i + 2u64..cp].clone()
+                    let exp_inner = x_expand_text(inner, props.clone(), items.clone(), base_dir.clone(), project_dir.clone(), Option.None)
+                    out.push(x_expand_items("", exp_inner, items.clone(), project_dir.clone()))
+                    i = cp + 1u64
+                    continue
+                }
+                .None => {
+                    out.push("@(")
+                    i += 2u64
+                    continue
+                }
+            }
+        }
+        if i + 1u64 < n && text.byte(i) == 0x25u8 && text.byte(i + 1u64) == 0x28u8 {
+            // %(...) is metadata and only expands when a current item is known.
+            match current_item.clone() {
+                .None => {
+                    out.push("%(")
+                    i += 2u64
+                    continue
+                }
+                .Some(_) => match x_find_matching_paren(text, i + 1u64) {
+                    .Some(cp) => {
+                        let inner = text[i + 2u64..cp].trim().clone()
+                        let v = match current_item.clone() {
+                            .Some(item) => x_item_builtin(item, inner, project_dir.clone()) ?? ""
+                            .None => ""
+                        }
+                        out.push(v)
+                        i = cp + 1u64
+                        continue
+                    }
+                    .None => {
+                        out.push("%(")
+                        i += 2u64
+                        continue
+                    }
+                }
+            }
+        }
+        // Copy one UTF-8 scalar or plain byte.
+        if text.byte(i) < 0x80u8 {
+            let b = text.byte(i)
+            // push_byte requires ASCII < 128
+            std.text.push_byte(mut out, b)
+            i += 1u64
+        } else {
+            let d = std.text.decode_char(text, i)
+            std.text.push_scalar(mut out, d.c)
+            i += d.len
+        }
+    }
+    out
+}
+
+/// Expand `$(Property)` and property functions in a property value or condition.
+pub fn expand_properties(text: str, props: PropertyMap, base_dir: str, project_dir: str) -> str needs { std.sys.Fs } {
+    x_expand_text(text, props, Vec.new<EvalItem>(), base_dir, project_dir, Option.None)
+}
+
+/// Expand properties, `@(Items)` and (when current_item is set) `%(Metadata)`.
+pub fn expand_with_items(text: str, props: PropertyMap, items: Vec<EvalItem>, base_dir: str, project_dir: str, current_item: Option<EvalItem>) -> str needs { std.sys.Fs } {
+    x_expand_text(text, props, items, base_dir, project_dir, current_item)
+}
+
+pub fn expand_item_metadata(text: str, props: PropertyMap, items: Vec<EvalItem>, base_dir: str, project_dir: str, item: EvalItem) -> str needs { std.sys.Fs } {
+    x_expand_text(text, props, items, base_dir, project_dir, Option.Some(item.clone()))
+}
+
+pub fn item_builtin(item: EvalItem, name: str, project_dir: str) -> Option<str> {
+    x_item_builtin(item, name, project_dir)
+}

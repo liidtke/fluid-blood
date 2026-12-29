@@ -1,0 +1,44 @@
+/// Semantic actions for the generated `pars.fsy` parse tables.
+///
+/// `reduce_action` dispatches a production number to the ported action in the
+/// corresponding production-range group file (`parser_actions_gNN.blood`).
+namespace syntax
+
+pub fn reduce_action(prod: u32, mut ctx: ReduceCtx, mut env: ParseEnv) -> ParseValue fails { ParseAbort } {
+    if prod <= 77u32 {
+        reduce_g01(prod, mut ctx, mut env)?
+    } else if prod <= 134u32 {
+        reduce_g02(prod, mut ctx, mut env)?
+    } else if prod <= 199u32 {
+        reduce_g03(prod, mut ctx, mut env)?
+    } else if prod <= 240u32 {
+        reduce_g04(prod, mut ctx, mut env)?
+    } else if prod <= 301u32 {
+        reduce_g05(prod, mut ctx, mut env)?
+    } else if prod <= 396u32 {
+        reduce_g06(prod, mut ctx, mut env)?
+    } else if prod <= 443u32 {
+        reduce_g07(prod, mut ctx, mut env)?
+    } else if prod <= 537u32 {
+        reduce_g08(prod, mut ctx, mut env)?
+    } else if prod <= 640u32 {
+        reduce_g09(prod, mut ctx, mut env)?
+    } else if prod <= 681u32 {
+        reduce_g10(prod, mut ctx, mut env)?
+    } else if prod <= 752u32 {
+        reduce_g11(prod, mut ctx, mut env)?
+    } else if prod <= 832u32 {
+        reduce_g12(prod, mut ctx, mut env)?
+    } else if prod <= 935u32 {
+        reduce_g13(prod, mut ctx, mut env)?
+    } else if prod <= 1007u32 {
+        reduce_g14(prod, mut ctx, mut env)?
+    } else if prod <= 1124u32 {
+        reduce_g15(prod, mut ctx, mut env)?
+    } else if prod <= 1279u32 {
+        reduce_g16(prod, mut ctx, mut env)?
+    } else {
+        assert false
+        ParseValue.Unit
+    }
+}

@@ -1,0 +1,3728 @@
+/// Hand port of the F# reference lexer (`lex.fsl` + relevant parts of
+/// `LexHelpers.fs`, `ParseHelpers.fs`, `pplex.fsl`/`pppars.fsy`).
+///
+/// `tokenize` with `skip_trivia = false` reproduces the raw token stream of
+/// `FSharpLexer` without `SkipTrivia`/`UseLexFilter` (the oracle token dump):
+/// trivia and string/comment delimiters are emitted as tokens and lexer
+/// continuations are recorded but not followed. With `skip_trivia = true` the
+/// lexer runs the reference skipping behavior (whitespace/comments/directives
+/// suppressed, strings consolidated and interpolation state followed), matching
+/// `oracle tokens --skip-trivia`.
+namespace syntax
+
+@derive(Copy)
+priv struct LexMatch {
+    len: u64,
+    rule: u32
+}
+
+@derive(Copy)
+priv struct NumMatch {
+    len: u64,
+    alt: u32
+}
+
+/// Instance-based lexer. `next_token` returns the next token including a final
+/// `Eof` token (oracle dumps omit tokens whose `token_kind_name` is "None").
+pub struct Lexer {
+    source: str,
+    defines: Vec<str>,
+    lang_version: str,
+    file_name: str,
+    skip_trivia: bool,
+    file_index: u32,
+    pos: u64,
+    line: i32,
+    col: i32,
+    ifdef_stack: Vec<IfDefStackEntry>,
+    string_nest: Vec<StringNestEntry>,
+    interp_delim: i32,
+    diagnostics: Vec<LexDiagnostic>,
+    emitted_eof: bool,
+    store: LexerStore,
+}
+
+const R_IDENT: u32 = 1
+const R_DO_BANG: u32 = 2
+const R_YIELD_BANG: u32 = 3
+const R_RETURN_BANG: u32 = 4
+const R_MATCH_BANG: u32 = 5
+const R_AND_BANG: u32 = 6
+const R_WHILE_BANG: u32 = 7
+const R_IDENT_BANG: u32 = 8
+const R_IDENT_HASH: u32 = 9
+const R_NUMERIC: u32 = 100
+const R_CHAR: u32 = 200
+const R_LPAREN_STAR_RPAREN: u32 = 12
+const R_LPAREN_STAR: u32 = 13
+const R_DQUOTE: u32 = 14
+const R_DOLLAR_TRIPLE: u32 = 15
+const R_EXT_INTERP: u32 = 16
+const R_DOLLAR_QUOTE: u32 = 17
+const R_TRIPLE_QUOTE: u32 = 18
+const R_AT_QUOTE: u32 = 19
+const R_VERBATIM_INTERP: u32 = 20
+const R_TRUEWHITE: u32 = 21
+const R_OFFWHITE: u32 = 22
+const R_LINE_COMMENT: u32 = 23
+const R_NEWLINE: u32 = 24
+const R_BACKTICK_VALID: u32 = 25
+const R_BACKTICK_INVALID_SINGLE: u32 = 26
+const R_BACKTICK_UNCLOSED: u32 = 27
+const R_BACKTICK_SHORT: u32 = 28
+const R_HASH_COLON: u32 = 29
+const R_HASH_LINE: u32 = 30
+const R_LQUOTE: u32 = 31
+const R_LQUOTE_RAW: u32 = 32
+const R_RQUOTE: u32 = 33
+const R_RQUOTE_RAW: u32 = 34
+const R_RQUOTE_BAR_RBRACE: u32 = 35
+const R_RQUOTE_BAR_RBRACE_RAW: u32 = 36
+const R_PUNCT: u32 = 1000
+const R_OP_STARSTAR: u32 = 300
+const R_OP_STARDIVMOD: u32 = 301
+const R_OP_PLUSMINUS: u32 = 302
+const R_OP_ATHAT: u32 = 303
+const R_EQ_BEFORE_STRING: u32 = 304
+const R_OP_COMPARE: u32 = 305
+const R_OP_GREATER: u32 = 306
+const R_OP_AMP: u32 = 307
+const R_OP_BAR: u32 = 308
+const R_OP_PREFIX: u32 = 309
+const R_FUNKY: u32 = 310
+const R_SHEBANG: u32 = 311
+const R_LIGHT_LINE: u32 = 312
+const R_LIGHT_ON: u32 = 313
+const R_LIGHT_OFF: u32 = 314
+const R_HASH_IF: u32 = 315
+const R_HASH_ELSE: u32 = 316
+const R_HASH_ELIF: u32 = 317
+const R_HASH_ENDIF: u32 = 318
+const R_HASH_IF_BARE: u32 = 319
+const R_HASH_ELIF_BARE: u32 = 320
+const R_HASH_IDENT: u32 = 321
+const R_WARN_DIRECTIVE: u32 = 322
+const R_UNEXPECTED: u32 = 323
+
+// Punct codes start at R_PUNCT and advance in lex.fsl rule order.
+const P_LQUOTE: u32 = 0
+const P_LQUOTE_RAW: u32 = 1
+const P_RQUOTE: u32 = 2
+const P_RQUOTE_RAW: u32 = 3
+const P_RQUOTE_BAR_RBRACE: u32 = 4
+const P_RQUOTE_BAR_RBRACE_RAW: u32 = 5
+const P_HASH: u32 = 6
+const P_AMP: u32 = 7
+const P_AMP_AMP: u32 = 8
+const P_BAR_BAR: u32 = 9
+const P_QUOTE: u32 = 10
+const P_LPAREN: u32 = 11
+const P_RPAREN: u32 = 12
+const P_STAR: u32 = 13
+const P_COMMA: u32 = 14
+const P_RARROW: u32 = 15
+const P_QMARK: u32 = 16
+const P_QMARK_QMARK: u32 = 17
+const P_DOT_DOT: u32 = 18
+const P_DOT_DOT_HAT: u32 = 19
+const P_DOT_DOT_DOT: u32 = 20
+const P_DOT: u32 = 21
+const P_COLON: u32 = 22
+const P_COLON_COLON: u32 = 23
+const P_COLON_GREATER: u32 = 24
+const P_RQUOTE_DOT: u32 = 25
+const P_RQUOTE_DOT_RAW: u32 = 26
+const P_GREATER_BAR_RBRACK: u32 = 27
+const P_COLON_QMARK_GREATER: u32 = 28
+const P_COLON_QMARK: u32 = 29
+const P_COLON_EQUALS: u32 = 30
+const P_SEMI_SEMI: u32 = 31
+const P_SEMI: u32 = 32
+const P_LARROW: u32 = 33
+const P_EQUALS: u32 = 34
+const P_LBRACK: u32 = 35
+const P_LBRACK_BAR: u32 = 36
+const P_LBRACE_BAR: u32 = 37
+const P_LESS: u32 = 38
+const P_GREATER: u32 = 39
+const P_GREATER_BAR_RBRACE: u32 = 40
+const P_LBRACK_LESS: u32 = 41
+const P_RBRACK: u32 = 42
+const P_BAR_RBRACK: u32 = 43
+const P_BAR_RBRACE: u32 = 44
+const P_GREATER_RBRACK: u32 = 45
+const P_LBRACE: u32 = 46
+const P_BAR: u32 = 47
+const P_RBRACE: u32 = 48
+const P_DOLLAR: u32 = 49
+const P_PERCENT: u32 = 50
+const P_PERCENT_PERCENT: u32 = 51
+const P_MINUS: u32 = 52
+const P_TILDE: u32 = 53
+
+pub fn Lexer.new(source: str, opts: LexOptions) -> Lexer {
+    Lexer {
+        source: source.clone(),
+        defines: opts.defines.clone(),
+        lang_version: opts.lang_version.clone(),
+        file_name: opts.file_name.clone(),
+        skip_trivia: opts.skip_trivia,
+        file_index: opts.file_index,
+        pos: 0u64,
+        line: 1i32,
+        col: 0i32,
+        ifdef_stack: Vec.new<IfDefStackEntry>(),
+        string_nest: Vec.new<StringNestEntry>(),
+        interp_delim: 0i32,
+        diagnostics: Vec.new<LexDiagnostic>(),
+        emitted_eof: false,
+        store: LexerStore.new(),
+    }
+}
+
+pub fn Lexer.take_store(mut l: Lexer) -> LexerStore {
+    std.mem.replace(mut l.store, LexerStore.new())
+}
+
+pub fn Lexer.take_diagnostics(mut l: Lexer) -> Vec<LexDiagnostic> {
+    std.mem.replace(mut l.diagnostics, Vec.new<LexDiagnostic>())
+}
+
+pub fn tokenize(source: str, opts: LexOptions) -> LexResult {
+    let lexer = Lexer.new(source, opts)
+    let tokens = Vec.new<Token>()
+    let running = true
+    while running {
+        let tok = lexer.next_token()
+        let done = tok.kind is .Eof
+        tokens.push(tok)
+        if done { running = false }
+    }
+    let diags = lexer.take_diagnostics()
+    LexResult { tokens: tokens, diagnostics: diags }
+}
+
+pub fn tokenize_with_store_and_token_diags(source: str, opts: LexOptions) -> (Vec<Token>, Vec<Vec<LexDiagnostic>>, LexerStore) {
+    let lexer = Lexer.new(source, opts)
+    let tokens = Vec.new<Token>()
+    let groups = Vec.new<Vec<LexDiagnostic>>()
+    let running = true
+    while running {
+        let tok = lexer.next_token()
+        let done = tok.kind is .Eof
+        tokens.push(tok)
+        groups.push(lexer.take_diagnostics())
+        if done { running = false }
+    }
+    let store = lexer.take_store()
+    (tokens, groups, store)
+}
+
+pub fn tokenize_with_store(source: str, opts: LexOptions) -> (LexResult, LexerStore) {
+    let lexer = Lexer.new(source, opts)
+    let tokens = Vec.new<Token>()
+    let running = true
+    while running {
+        let tok = lexer.next_token()
+        let done = tok.kind is .Eof
+        tokens.push(tok)
+        if done { running = false }
+    }
+    let diags = lexer.take_diagnostics()
+    let store = lexer.take_store()
+    (LexResult { tokens: tokens, diagnostics: diags }, store)
+}
+
+priv fn lex_make_range(file_index: u32, sline: i32, scol: i32, eline: i32, ecol: i32) -> util.Range {
+    util.Range.make(file_index, sline, scol, eline, ecol)
+}
+
+priv fn line_content_end_byte(s: str, start: u64) -> u64 {
+    let n = s.len()
+    let i = start
+    while i < n {
+        let b = s.byte(i)
+        if b == 10u8 || b == 13u8 { break }
+        i += 1u64
+    }
+    i
+}
+
+fn lex_severity_of_diag(s: util.DiagnosticSeverity) -> LexSeverity {
+    match s {
+        .Error => .Error
+        .Warning => .Warning
+        .Info => .Info
+        .Hidden => .Info
+    }
+}
+
+priv fn Lexer.push_diag_from_util(mut l: Lexer, d: util.Diagnostic, fallback: util.Range) {
+    let r = match d.location {
+        .Some(loc) => util.mk_file_index_range(l.file_index, util.mk_pos(loc.start_line, loc.start_col), util.mk_pos(loc.end_line, loc.end_col))
+        .None => fallback
+    }
+    l.diagnostics.push(LexDiagnostic {
+        number: d.number
+        severity: lex_severity_of_diag(d.severity)
+        message: d.message.clone()
+        range: r
+    })
+}
+
+priv fn Lexer.add_error(mut l: Lexer, number: u32, message: str, range: util.Range) {
+    l.diagnostics.push(LexDiagnostic {
+        number: number,
+        severity: .Error,
+        message: message.clone(),
+        range: range,
+    })
+}
+
+priv fn Lexer.add_error_pair(mut l: Lexer, pair: (u32, str), range: util.Range) {
+    let (num, msg) = pair
+    l.diagnostics.push(LexDiagnostic {
+        number: num,
+        severity: .Error,
+        message: msg.clone(),
+        range: range,
+    })
+}
+
+priv fn Lexer.add_warning(mut l: Lexer, number: u32, message: str, range: util.Range) {
+    l.diagnostics.push(LexDiagnostic {
+        number: number,
+        severity: .Warning,
+        message: message.clone(),
+        range: range,
+    })
+}
+
+priv fn Lexer.add_warning_pair(mut l: Lexer, pair: (u32, str), range: util.Range) {
+    let (num, msg) = pair
+    l.diagnostics.push(LexDiagnostic {
+        number: num,
+        severity: .Warning,
+        message: msg.clone(),
+        range: range,
+    })
+}
+
+priv fn Lexer.slice(l: Lexer, from: u64, to: u64) -> str {
+    let n = l.source.len()
+    let a = if from < n { from } else { n }
+    let b = if to < n { to } else { n }
+    if b <= a { "" } else { l.source[a..b].clone() }
+}
+
+priv fn Lexer.token_at(
+    l: Lexer,
+    start_byte: u64,
+    sline: i32,
+    scol: i32,
+    end_byte: u64,
+    eline: i32,
+    ecol: i32,
+    kind: TokenKind,
+    payload: TokenPayload,
+    cont: Option<LexContinuation>,
+) -> Token {
+    let range = lex_make_range(l.file_index, sline, scol, eline, ecol)
+    let text = l.slice(start_byte, end_byte)
+    Token {
+        range: range,
+        kind: kind,
+        text: text,
+        payload: payload.clone(),
+        cont: cont.clone(),
+    }
+}
+
+priv fn Lexer.advance_plain(mut l: Lexer, byte_len: u64) {
+    let units = utf16_len_of_utf8_slice(l.source, l.pos, l.pos + byte_len)
+    l.pos += byte_len
+    l.col += units.to_i32()
+}
+
+priv fn Lexer.newline_len(l: Lexer) -> u64 {
+    if l.pos >= l.source.len() { return 0u64 }
+    let b = l.source.byte(l.pos)
+    if b == 10u8 { return 1u64 }
+    if b == 13u8 && l.pos + 1u64 < l.source.len() && l.source.byte(l.pos + 1u64) == 10u8 {
+        return 2u64
+    }
+    0u64
+}
+
+priv fn Lexer.advance_newline(mut l: Lexer, byte_len: u64) {
+    l.pos += byte_len
+    l.line += 1i32
+    l.col = 0i32
+}
+
+priv fn Lexer.at_eof(l: Lexer) -> bool { l.pos >= l.source.len() }
+
+priv fn Lexer.snapshot_token_cont(l: Lexer) -> LexContinuation {
+    .Token { ifdef: l.ifdef_stack.clone(), nesting: l.string_nest.clone() }
+}
+
+priv fn Lexer.snapshot_string_cont(l: Lexer, style: StringStyle, kind: StringKind, delim: i32, range: util.Range) -> LexContinuation {
+    .String {
+        ifdef: l.ifdef_stack.clone(),
+        nesting: l.string_nest.clone(),
+        style: style,
+        kind: kind,
+        delim_len: delim,
+        range: range,
+    }
+}
+
+priv fn line_digits_valid_i32(text: str) -> bool {
+    if text.len() == 0u64 { return true }
+    let v = 0u64
+    let i = 0u64
+    let ok = true
+    while i < text.len() && ok {
+        let b = text.byte(i)
+        if !is_ascii_digit_byte(b) { ok = false } else {
+            v = v * 10u64 + (b - 48u8).to_u64()
+            if v > 2147483647u64 { ok = false }
+            i += 1u64
+        }
+    }
+    ok
+}
+
+priv fn hash_line_digits(s: str, start_byte: u64, match_len: u64) -> str {
+    let end = start_byte + match_len
+    let p_line = match_lit(s, start_byte, "#line")
+    let i0 = if p_line == 5u64 { start_byte + 5u64 } else { start_byte + 1u64 }
+    let i = loop (k: u64 = i0) {
+        if k >= end { break k }
+        let b = s.byte(k)
+        if b == 32u8 || b == 9u8 { continue(k + 1u64) } else { break k }
+    }
+    let ds = i
+    let de = loop (k: u64 = i) {
+        if k >= end { break k }
+        if is_ascii_digit_byte(s.byte(k)) { continue(k + 1u64) } else { break k }
+    }
+    if de <= ds { "" } else { s[ds..de].clone() }
+}
+
+priv fn Lexer.check_preprocessor_elif_lang(mut l: Lexer, range: util.Range) {
+    let ver = l.lang_version
+    let n = ver.len()
+    if n == 0u64 { return }
+    if ver.starts_with("latest") || ver.starts_with("preview") || ver.starts_with("default") { return }
+    let major = 0u64
+    let i = 0u64
+    let has_digits = false
+    while i < n {
+        let b = ver.byte(i)
+        if is_ascii_digit_byte(b) {
+            has_digits = true
+            major = major * 10u64 + (b - 48u8).to_u64()
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    if !has_digits { return }
+    if major < 11u64 {
+        let feat = util.fscomp.feature_preprocessor_elif()
+        let (num, msg) = util.fscomp.chk_feature_not_language_supported(feat, ver, "11.0")
+        l.add_error(num, msg, range)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Preprocessor expression evaluation (#if / #elif)
+// ---------------------------------------------------------------------------
+
+priv fn Lexer.define_is_set(l: Lexer, name: str) -> bool {
+    let i = 0u64
+    while i < l.defines.len() {
+        if l.defines[i] == name { return true }
+        i += 1u64
+    }
+    false
+}
+
+@derive(Copy)
+priv enum PpTokKind { Eof, Ident, Not, And, Or, LParen, RParen, Bad }
+
+@derive(Copy)
+priv struct PpTok {
+    kind: PpTokKind,
+    at: u64,
+    len: u64,
+}
+
+priv fn pp_ident_start(s: str, p: u64) -> (u32, u64) {
+    let n = s.len()
+    if p >= n { return (0u32, 0u64) }
+    let cp = scalar_at(s, p)
+    let bl = scalar_len_at(s, p)
+    if !is_ident_start_cp(cp) { return (0u32, 0u64) }
+    let q = p + bl
+    let r = loop (at: u64 = q) {
+        if at >= n { break at }
+        let c = scalar_at(s, at)
+        if !is_ident_cont_cp(c) { break at }
+        continue(at + scalar_len_at(s, at))
+    }
+    (1u32, r - p)
+}
+
+priv fn pp_next_token(l: Lexer, s: str, p: u64) -> PpTok {
+    let n = s.len()
+    let i = p
+    // Skip whitespace and newline (the directive string normally excludes newline,
+    // but a trailing CR is possible before the newline).
+    let scanning = true
+    while scanning && i < n {
+        let b = s.byte(i)
+        if b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8 {
+            i += 1u64
+        } else {
+            // break out of the skip loop
+            let _ = scanning
+            // use a sentinel via goto-style loop below
+            break
+        }
+    }
+    // re-skip whitespace (Blood while break works, keep explicit helper)
+    let at = loop (k: u64 = i) {
+        if k >= n { break k }
+        let b = s.byte(k)
+        if b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8 { continue(k + 1u64) }
+        break k
+    }
+    if at >= n { return PpTok { kind: .Eof, at: at, len: 0u64 } }
+    let b = s.byte(at)
+    if b == 47u8 && at + 1u64 < n && s.byte(at + 1u64) == 47u8 {
+        return PpTok { kind: .Eof, at: at, len: n - at }
+    }
+    if b == 40u8 && at + 1u64 < n && s.byte(at + 1u64) == 42u8 {
+        let (num, msg) = (0u32, util.fscomp.pplex_expected_single_line_comment())
+        // pplexExpectedSingleLineComment is unnumbered or numbered; format below.
+        let _ = num
+        return PpTok { kind: .Bad, at: at, len: 2u64 }
+    }
+    if b == 33u8 { return PpTok { kind: .Not, at: at, len: 1u64 } }
+    if b == 38u8 && at + 1u64 < n && s.byte(at + 1u64) == 38u8 { return PpTok { kind: .And, at: at, len: 2u64 } }
+    if b == 124u8 && at + 1u64 < n && s.byte(at + 1u64) == 124u8 { return PpTok { kind: .Or, at: at, len: 2u64 } }
+    if b == 40u8 { return PpTok { kind: .LParen, at: at, len: 1u64 } }
+    if b == 41u8 { return PpTok { kind: .RParen, at: at, len: 1u64 } }
+    let (is_id, idl) = pp_ident_start(s, at)
+    if is_id != 0u32 { return PpTok { kind: .Ident, at: at, len: idl } }
+    // Unknown char: pplex consumes the rest and reports an error.
+    PpTok { kind: .Bad, at: at, len: n - at }
+}
+
+priv fn Lexer.parse_pp_expr(mut l: Lexer, s: str, start: u64, range_start_line: i32, range_start_col: i32) -> (bool, u64, bool) {
+    // Tokenize all tokens first.
+    let tokens = Vec.new<PpTok>()
+    let at = start
+    let valid = true
+    let done = false
+    while !done {
+        let t = pp_next_token(l, s, at)
+        tokens.push(t)
+        if t.kind is .Eof { break }
+        if t.kind is .Bad {
+            let ch = if t.len > 0u64 && t.at < s.len() {
+                let cp = scalar_at(s, t.at)
+                std.text.from_scalar(cp)
+            } else { "" }
+            let pair = util.fscomp.pplex_unexpected_char(ch)
+            // pplexUnexpectedChar has no error number (uses 3182? unnumbered in fscomp)
+            let (num, msg) = pair
+            l.add_error(num, msg, lex_make_range(l.file_index, range_start_line, range_start_col, range_start_line, range_start_col + s.len().to_i32()))
+            valid = false
+            break
+        }
+        at = t.at + t.len
+    }
+    if !valid {
+        // Missing expression error is not emitted when lexer already failed? ppparser EOF gives incomplete expr.
+        let pair = util.fscomp.pppars_incomplete_expression()
+        let (num, msg) = pair
+        l.add_error(num, msg, lex_make_range(l.file_index, range_start_line, range_start_col, range_start_line, range_start_col + s.len().to_i32()))
+        return (false, tokens.len(), false)
+    }
+    let count = tokens.len()
+    // Implement a small shunting-yard evaluator over the token array.
+    let vals = Vec.new<bool>()
+    let ops = Vec.new<u8>()
+    // ops: 1='(' 2='!' 3='&&' 4='||'
+    let expect_operand = true
+    let i = 0u64
+    while i < count {
+        let t = tokens[i]
+        if t.kind is .Eof {
+            if expect_operand && i == 0u64 {
+                let pair = util.fscomp.pppars_incomplete_expression()
+                let (num, msg) = pair
+                l.add_error(num, msg, lex_make_range(l.file_index, range_start_line, range_start_col, range_start_line, range_start_col + s.len().to_i32()))
+                return (false, 0u64, false)
+            }
+            break
+        } else if t.kind is .Ident {
+            if !expect_operand {
+                // Unexpected token; report incomplete expression.
+                let pair = util.fscomp.pppars_incomplete_expression()
+                let (num, msg) = pair
+                l.add_error(num, msg, lex_make_range(l.file_index, range_start_line, range_start_col, range_start_line, range_start_col + s.len().to_i32()))
+                return (false, i, false)
+            }
+            let name = if t.at + t.len <= s.len() { s[t.at..t.at + t.len].clone() } else { "" }
+            vals.push(l.define_is_set(name))
+            expect_operand = false
+        } else if t.kind is .Not {
+            if !expect_operand {
+                let pair = util.fscomp.pppars_unexpected_token("!")
+                let (num, msg) = pair
+                l.add_error(num, msg, lex_make_range(l.file_index, range_start_line, range_start_col, range_start_line, range_start_col + s.len().to_i32()))
+                return (false, i, false)
+            }
+            ops.push(2u8)
+        } else if t.kind is .LParen {
+            if !expect_operand {
+                let pair = util.fscomp.pppars_incomplete_expression()
+                let (num, msg) = pair
+                l.add_error(num, msg, lex_make_range(l.file_index, range_start_line, range_start_col, range_start_line, range_start_col + s.len().to_i32()))
+                return (false, i, false)
+            }
+            ops.push(1u8)
+        } else if t.kind is .RParen {
+            if expect_operand {
+                let pair = util.fscomp.pppars_unexpected_token(")")
+                let (num, msg) = pair
+                l.add_error(num, msg, lex_make_range(l.file_index, range_start_line, range_start_col, range_start_line, range_start_col + s.len().to_i32()))
+                return (false, i, false)
+            }
+            let found = false
+            while ops.len() > 0u64 && !found {
+                let op = ops.pop() ?? 0u8
+                if op == 1u8 { found = true } else { pp_apply_op(mut l, mut vals, op, range_start_line, range_start_col, s.len()) }
+            }
+            if !found {
+                let pair = util.fscomp.pppars_unexpected_token(")")
+                let (num, msg) = pair
+                l.add_error(num, msg, lex_make_range(l.file_index, range_start_line, range_start_col, range_start_line, range_start_col + s.len().to_i32()))
+                return (false, i, false)
+            }
+        } else if t.kind is .And || t.kind is .Or {
+            if expect_operand {
+                let opname = if t.kind is .And { "&&" } else { "||" }
+                let pair = util.fscomp.pppars_unexpected_token(opname)
+                let (num, msg) = pair
+                l.add_error(num, msg, lex_make_range(l.file_index, range_start_line, range_start_col, range_start_line, range_start_col + s.len().to_i32()))
+                return (false, i, false)
+            }
+            // Op codes in `ops`: 1='(', 2='!', 3='&&', 4='||'.
+            // Precedence: ! highest, then &&, then ||.
+            let prec: u8 = if t.kind is .And { 3u8 } else { 4u8 }
+            let applying = true
+            while applying && ops.len() > 0u64 {
+                let top = ops[ops.len() - 1u64]
+                let should_pop = if top == 1u8 {
+                    false
+                } else if top == 2u8 {
+                    true
+                } else if top == 3u8 {
+                    prec == 4u8
+                } else {
+                    false
+                }
+                if should_pop {
+                    let op = ops.pop() ?? 0u8
+                    pp_apply_op(mut l, mut vals, op, range_start_line, range_start_col, s.len())
+                } else {
+                    break
+                }
+            }
+            ops.push(prec)
+            expect_operand = true
+        }
+        i += 1u64
+    }
+    if expect_operand {
+        let pair = util.fscomp.pppars_incomplete_expression()
+        let (num, msg) = pair
+        l.add_error(num, msg, lex_make_range(l.file_index, range_start_line, range_start_col, range_start_line, range_start_col + s.len().to_i32()))
+        return (false, i, false)
+    }
+    while ops.len() > 0u64 {
+        let op = ops.pop() ?? 0u8
+        if op == 1u8 {
+            let pair = util.fscomp.pppars_missing_token(")")
+            let (num, msg) = pair
+            l.add_error(num, msg, lex_make_range(l.file_index, range_start_line, range_start_col, range_start_line, range_start_col + s.len().to_i32()))
+            return (false, i, false)
+        }
+        pp_apply_op(mut l, mut vals, op, range_start_line, range_start_col, s.len())
+    }
+    if vals.len() != 1u64 {
+        let pair = util.fscomp.pppars_incomplete_expression()
+        let (num, msg) = pair
+        l.add_error(num, msg, lex_make_range(l.file_index, range_start_line, range_start_col, range_start_line, range_start_col + s.len().to_i32()))
+        return (false, i, false)
+    }
+    let result = vals[0]
+    (result, count, true)
+}
+
+priv fn pp_apply_op(mut l: Lexer, mut vals: Vec<bool>, op: u8, sline: i32, scol: i32, slen: u64) {
+    if op == 2u8 {
+        if vals.len() == 0u64 {
+            let pair = util.fscomp.pppars_incomplete_expression()
+            let (num, msg) = pair
+            l.add_error(num, msg, lex_make_range(l.file_index, sline, scol, sline, scol + slen.to_i32()))
+        } else {
+            let v = vals.pop() ?? false
+            vals.push(!v)
+        }
+        return
+    }
+    if vals.len() < 2u64 {
+        let pair = util.fscomp.pppars_incomplete_expression()
+        let (num, msg) = pair
+        l.add_error(num, msg, lex_make_range(l.file_index, sline, scol, sline, scol + slen.to_i32()))
+        return
+    }
+    let b = vals.pop() ?? false
+    let a = vals.pop() ?? false
+    if op == 3u8 { vals.push(a && b) } else { vals.push(a || b) }
+}
+
+priv struct PpAstParser {
+    tokens: Vec<PpTok>,
+    idx: u64,
+    text: str,
+}
+
+priv fn pp_ast_or(mut p: PpAstParser) -> LexerIfdefExpression {
+    let left = pp_ast_and(mut p)
+    while p.idx < p.tokens.len() && p.tokens[p.idx].kind is .Or {
+        p.idx += 1u64
+        let right = pp_ast_and(mut p)
+        left = LexerIfdefExpression.IfdefOr(left, right)
+    }
+    left
+}
+
+priv fn pp_ast_and(mut p: PpAstParser) -> LexerIfdefExpression {
+    let left = pp_ast_unary(mut p)
+    while p.idx < p.tokens.len() && p.tokens[p.idx].kind is .And {
+        p.idx += 1u64
+        let right = pp_ast_unary(mut p)
+        left = LexerIfdefExpression.IfdefAnd(left, right)
+    }
+    left
+}
+
+priv fn pp_ast_unary(mut p: PpAstParser) -> LexerIfdefExpression {
+    if p.idx >= p.tokens.len() {
+        return LexerIfdefExpression.IfdefId("".clone())
+    }
+    let t = p.tokens[p.idx]
+    if t.kind is .Not {
+        p.idx += 1u64
+        let inner = pp_ast_unary(mut p)
+        return LexerIfdefExpression.IfdefNot(inner)
+    }
+    if t.kind is .LParen {
+        p.idx += 1u64
+        let inner = pp_ast_or(mut p)
+        if p.idx < p.tokens.len() && p.tokens[p.idx].kind is .RParen { p.idx += 1u64 }
+        return inner
+    }
+    p.idx += 1u64
+    if p.idx <= p.tokens.len() && t.at + t.len <= p.text.len() {
+        let name = p.text[t.at..t.at + t.len].clone()
+        return LexerIfdefExpression.IfdefId(name)
+    }
+    LexerIfdefExpression.IfdefId("".clone())
+}
+
+priv fn parse_pp_expr_ast(l: Lexer, s: str, start: u64) -> LexerIfdefExpression {
+    let tokens = Vec.new<PpTok>()
+    let at = start
+    let done = false
+    while !done {
+        let t = pp_next_token(l, s, at)
+        if t.kind is .Eof { break }
+        tokens.push(t)
+        at = t.at + t.len
+    }
+    let p = PpAstParser { tokens, idx: 0u64, text: s.clone() }
+    pp_ast_or(mut p)
+}
+
+/// Parse the expression inside a full `#if ...` / `#elif ...` lexeme.
+/// Returns the evaluated value and the expression tree for directive trivia.
+priv fn Lexer.eval_ifdef_expression(mut l: Lexer, lexed: str, sline: i32, scol: i32) -> (bool, LexerIfdefExpression) {
+    // The generated pplexer sees the entire directive text beginning at column 0,
+    // including optional leading whitespace and the "#if"/"#elif" keyword.
+    let n = lexed.len()
+    let i = 0u64
+    while i < n {
+        let b = lexed.byte(i)
+        if b == 32u8 || b == 9u8 { i += 1u64 } else { break }
+    }
+    let pre: u64 = if i + 3u64 <= n && lexed.byte(i) == 35u8 && lexed.byte(i + 1u64) == 105u8 && lexed.byte(i + 2u64) == 102u8 {
+        3u64
+    } else if i + 4u64 <= n && lexed.byte(i) == 35u8 && lexed.byte(i + 1u64) == 101u8 && lexed.byte(i + 2u64) == 108u8 && lexed.byte(i + 3u64) == 105u8 && i + 4u64 <= n && lexed.byte(i + 4u64) == 102u8 {
+        5u64
+    } else {
+        let pair = util.fscomp.pppars_missing_token("#if/#elif")
+        let (num, msg) = pair
+        l.add_error(num, msg, lex_make_range(l.file_index, sline, scol, sline, scol + n.to_i32()))
+        return (false, LexerIfdefExpression.IfdefId("".clone()))
+    }
+    let start = i + pre
+    let (res, _cnt, ok) = l.parse_pp_expr(lexed, start, sline, scol)
+    if !ok { return (res, LexerIfdefExpression.IfdefId("".clone())) }
+    let expr = parse_pp_expr_ast(l, lexed, start)
+    (res, expr)
+}
+
+// ---------------------------------------------------------------------------
+// Numeric and character literal regex matching
+// ---------------------------------------------------------------------------
+
+priv fn byte_eq(s: str, at: u64, c: u8) -> bool {
+    at < s.len() && s.byte(at) == c
+}
+
+priv fn byte2_eq(s: str, at: u64, c1: u8, c2: u8) -> bool {
+    at + 1u64 < s.len() && s.byte(at) == c1 && s.byte(at + 1u64) == c2
+}
+
+priv fn numeric_candidate(s: str, pos: u64) -> NumMatch {
+    let best = NumMatch { len: 0u64, alt: 0u32 }
+    let int_len = match_integer(s, pos)
+    let x_len = match_xinteger(s, pos)
+    let base = if x_len > int_len { x_len } else { int_len }
+    let flt_len = match_float(s, pos)
+    let fbase = if flt_len > base { flt_len } else { base }
+    let mut_len = best.len
+    let alt = best.alt
+
+    // 0: int8
+    if int_len > 0u64 && byte_eq(s, pos + int_len, 121u8) {
+        if int_len + 1u64 > mut_len { mut_len = int_len + 1u64; alt = 0u32 }
+    }
+    // 1: xint8
+    if x_len > 0u64 && byte_eq(s, pos + x_len, 121u8) {
+        if x_len + 1u64 > mut_len { mut_len = x_len + 1u64; alt = 1u32 }
+    }
+    // 2: uint8
+    if base > 0u64 && byte2_eq(s, pos + base, 117u8, 121u8) {
+        if base + 2u64 > mut_len { mut_len = base + 2u64; alt = 2u32 }
+    }
+    // 3: int16 / xint16
+    if base > 0u64 && byte_eq(s, pos + base, 115u8) {
+        if base + 1u64 > mut_len { mut_len = base + 1u64; alt = 3u32 }
+    }
+    // 4: uint16
+    if base > 0u64 && byte2_eq(s, pos + base, 117u8, 115u8) {
+        if base + 2u64 > mut_len { mut_len = base + 2u64; alt = 4u32 }
+    }
+    // 5: int '..'
+    if int_len > 0u64 && byte2_eq(s, pos + int_len, 46u8, 46u8) {
+        if int_len + 2u64 > mut_len { mut_len = int_len + 2u64; alt = 5u32 }
+    }
+    // 6: xint | int
+    if base > 0u64 {
+        if base > mut_len { mut_len = base; alt = 6u32 }
+    }
+    // 7: xint32 | int32
+    if base > 0u64 && byte_eq(s, pos + base, 108u8) {
+        if base + 1u64 > mut_len { mut_len = base + 1u64; alt = 7u32 }
+    }
+    // 8: uint32
+    if base > 0u64 && byte_eq(s, pos + base, 117u8) {
+        if base + 1u64 > mut_len { mut_len = base + 1u64; alt = 8u32 }
+    }
+    // 9: uint32l
+    if base > 0u64 && byte2_eq(s, pos + base, 117u8, 108u8) {
+        if base + 2u64 > mut_len { mut_len = base + 2u64; alt = 9u32 }
+    }
+    // 10: int64
+    if base > 0u64 && byte_eq(s, pos + base, 76u8) {
+        if base + 1u64 > mut_len { mut_len = base + 1u64; alt = 10u32 }
+    }
+    // 11: uint64
+    if base > 0u64 && (byte_eq(s, pos + base, 117u8) || byte_eq(s, pos + base, 85u8)) && byte_eq(s, pos + base + 1u64, 76u8) {
+        if base + 2u64 > mut_len { mut_len = base + 2u64; alt = 11u32 }
+    }
+    // 12: nativeint
+    if base > 0u64 && byte_eq(s, pos + base, 110u8) {
+        if base + 1u64 > mut_len { mut_len = base + 1u64; alt = 12u32 }
+    }
+    // 13: unativeint
+    if base > 0u64 && byte2_eq(s, pos + base, 117u8, 110u8) {
+        if base + 2u64 > mut_len { mut_len = base + 2u64; alt = 13u32 }
+    }
+    // 14: ieee32
+    if fbase > 0u64 && (byte_eq(s, pos + fbase, 102u8) || byte_eq(s, pos + fbase, 70u8)) {
+        if fbase + 1u64 > mut_len { mut_len = fbase + 1u64; alt = 14u32 }
+    }
+    // 15: ieee64
+    if flt_len > 0u64 {
+        if flt_len > mut_len { mut_len = flt_len; alt = 15u32 }
+    }
+    // 16: decimal
+    if fbase > 0u64 && (byte_eq(s, pos + fbase, 109u8) || byte_eq(s, pos + fbase, 77u8)) {
+        if fbase + 1u64 > mut_len { mut_len = fbase + 1u64; alt = 16u32 }
+    }
+    // 17: xieee32
+    if x_len > 0u64 && byte2_eq(s, pos + x_len, 108u8, 102u8) {
+        if x_len + 2u64 > mut_len { mut_len = x_len + 2u64; alt = 17u32 }
+    }
+    // 18: xieee64
+    if x_len > 0u64 && byte2_eq(s, pos + x_len, 76u8, 70u8) {
+        if x_len + 2u64 > mut_len { mut_len = x_len + 2u64; alt = 18u32 }
+    }
+    // 19: bignum
+    if int_len > 0u64 && int_len + 1u64 > mut_len && pos + int_len < s.len() {
+        let c = s.byte(pos + int_len)
+        if c == 73u8 || c == 78u8 || c == 90u8 || c == 81u8 || c == 82u8 || c == 71u8 {
+            mut_len = int_len + 1u64
+            alt = 19u32
+        }
+    }
+    // 20: invalid numeric (int | xint | float) ident_char+
+    let bad_len = numeric_invalid_len(s, pos, int_len, x_len, flt_len)
+    if bad_len > mut_len {
+        mut_len = bad_len
+        alt = 20u32
+    }
+    NumMatch { len: mut_len, alt: alt }
+}
+
+priv fn numeric_invalid_len(s: str, pos: u64, int_len: u64, x_len: u64, flt_len: u64) -> u64 {
+    let best = 0u64
+    if int_len > 0u64 {
+        let ic = match_ident_chars_plus(s, pos + int_len)
+        if ic > 0u64 && int_len + ic > best { best = int_len + ic }
+    }
+    if x_len > 0u64 {
+        let ic = match_ident_chars_plus(s, pos + x_len)
+        if ic > 0u64 && x_len + ic > best { best = x_len + ic }
+    }
+    if flt_len > 0u64 {
+        let ic = match_ident_chars_plus(s, pos + flt_len)
+        if ic > 0u64 && flt_len + ic > best { best = flt_len + ic }
+    }
+    best
+}
+
+priv fn is_escape_char_letter(b: u8) -> bool {
+    b == 92u8 || b == 34u8 || b == 39u8 || b == 97u8 || b == 102u8 || b == 118u8
+        || b == 110u8 || b == 116u8 || b == 98u8 || b == 114u8
+}
+
+priv fn match_simple_char(s: str, pos: u64) -> u64 {
+    if !byte_eq(s, pos, 39u8) { return 0u64 }
+    let n = s.len()
+    let i = pos + 1u64
+    if i >= n { return 0u64 }
+    let b = s.byte(i)
+    let after = 0u64
+    if b == 92u8 {
+        if i + 1u64 >= n || !is_escape_char_letter(s.byte(i + 1u64)) { return 0u64 }
+        after = i + 2u64
+    } else if b == 10u8 || b == 13u8 || b == 9u8 || b == 8u8 {
+        return 0u64
+    } else {
+        let bl = scalar_len_at(s, i)
+        let cp = scalar_at(s, i)
+        if cp > 0xFFFFu32 { return 0u64 }
+        after = i + bl
+    }
+    if after < n && s.byte(after) == 39u8 { after + 1u64 - pos } else { 0u64 }
+}
+
+priv fn match_trigraph(s: str, pos: u64) -> u64 {
+    // '\' digit digit digit '\''
+    if !byte_eq(s, pos, 39u8) || !byte_eq(s, pos + 1u64, 92u8) { return 0u64 }
+    let a = pos + 2u64
+    if a + 3u64 >= s.len() { return 0u64 }
+    let d0 = s.byte(a)
+    let d1 = s.byte(a + 1u64)
+    let d2 = s.byte(a + 2u64)
+    if !is_ascii_digit_byte(d0) || !is_ascii_digit_byte(d1) || !is_ascii_digit_byte(d2) { return 0u64 }
+    if s.byte(a + 3u64) != 39u8 { return 0u64 }
+    a + 4u64 - pos
+}
+
+priv fn match_hex_short(s: str, pos: u64) -> u64 {
+    // '\' 'x' hex hex '\''
+    if !byte_eq(s, pos, 39u8) || !byte_eq(s, pos + 1u64, 92u8) || !byte_eq(s, pos + 2u64, 120u8) { return 0u64 }
+    let a = pos + 3u64
+    if a + 2u64 >= s.len() { return 0u64 }
+    if !is_ascii_hex_byte(s.byte(a)) || !is_ascii_hex_byte(s.byte(a + 1u64)) { return 0u64 }
+    if s.byte(a + 2u64) != 39u8 { return 0u64 }
+    a + 3u64 - pos
+}
+
+priv fn match_unicode_short(s: str, pos: u64) -> u64 {
+    // '\' 'u' hex hex hex hex '\''
+    if !byte_eq(s, pos, 39u8) || !byte_eq(s, pos + 1u64, 92u8) || !byte_eq(s, pos + 2u64, 117u8) { return 0u64 }
+    let a = pos + 3u64
+    if a + 4u64 >= s.len() { return 0u64 }
+    let i = 0u64
+    while i < 4u64 {
+        if !is_ascii_hex_byte(s.byte(a + i)) { return 0u64 }
+        i += 1u64
+    }
+    if s.byte(a + 4u64) != 39u8 { return 0u64 }
+    a + 5u64 - pos
+}
+
+priv fn match_unicode_long(s: str, pos: u64) -> u64 {
+    // '\' 'U' 8 hex '\''
+    if !byte_eq(s, pos, 39u8) || !byte_eq(s, pos + 1u64, 92u8) || !byte_eq(s, pos + 2u64, 85u8) { return 0u64 }
+    let a = pos + 3u64
+    if a + 8u64 >= s.len() { return 0u64 }
+    let i = 0u64
+    while i < 8u64 {
+        if !is_ascii_hex_byte(s.byte(a + i)) { return 0u64 }
+        i += 1u64
+    }
+    if s.byte(a + 8u64) != 39u8 { return 0u64 }
+    a + 9u64 - pos
+}
+
+priv fn char_candidate(s: str, pos: u64) -> NumMatch {
+    let best_len = 0u64
+    let best_alt = 0u32
+    if s.byte(pos) != 39u8 { return NumMatch { len: 0u64, alt: 0u32 } }
+    let l0 = match_simple_char(s, pos)
+    if l0 > 0u64 { best_len = l0; best_alt = 0u32 }
+    if l0 > 0u64 && byte_eq(s, pos + l0, 66u8) {
+        if l0 + 1u64 > best_len { best_len = l0 + 1u64; best_alt = 1u32 }
+    }
+    let l2 = match_trigraph(s, pos)
+    if l2 > 0u64 {
+        if l2 > best_len { best_len = l2; best_alt = 2u32 }
+        if byte_eq(s, pos + l2, 66u8) && l2 + 1u64 > best_len {
+            best_len = l2 + 1u64
+            best_alt = 3u32
+        }
+    }
+    let l4 = match_unicode_short(s, pos)
+    if l4 > 0u64 {
+        if l4 > best_len { best_len = l4; best_alt = 4u32 }
+        if byte_eq(s, pos + l4, 66u8) && l4 + 1u64 > best_len {
+            best_len = l4 + 1u64
+            best_alt = 5u32
+        }
+    }
+    let l6 = match_hex_short(s, pos)
+    if l6 > 0u64 {
+        if l6 > best_len { best_len = l6; best_alt = 6u32 }
+        if byte_eq(s, pos + l6, 66u8) && l6 + 1u64 > best_len {
+            best_len = l6 + 1u64
+            best_alt = 7u32
+        }
+    }
+    let l8 = match_unicode_long(s, pos)
+    if l8 > 0u64 {
+        if l8 > best_len { best_len = l8; best_alt = 8u32 }
+        if byte_eq(s, pos + l8, 66u8) && l8 + 1u64 > best_len {
+            best_len = l8 + 1u64
+            best_alt = 9u32
+        }
+    }
+    NumMatch { len: best_len, alt: best_alt }
+}
+
+// ---------------------------------------------------------------------------
+// Raw (skip=false) main token scanner
+// ---------------------------------------------------------------------------
+
+priv fn Lexer.raw_candidate(l: Lexer, pos: u64) -> LexMatch {
+    let s = l.source
+    let n = s.len()
+    let best_len = 0u64
+    let best_rule = R_UNEXPECTED
+    if pos >= n { return LexMatch { len: 0u64, rule: R_UNEXPECTED } }
+
+    let idl = match_ident(s, pos)
+    if idl > best_len { best_len = idl; best_rule = R_IDENT }
+    let p = match_lit(s, pos, "do!")
+    if p > best_len { best_len = p; best_rule = R_DO_BANG }
+    p = match_lit(s, pos, "yield!")
+    if p > best_len { best_len = p; best_rule = R_YIELD_BANG }
+    p = match_lit(s, pos, "return!")
+    if p > best_len { best_len = p; best_rule = R_RETURN_BANG }
+    p = match_lit(s, pos, "match!")
+    if p > best_len { best_len = p; best_rule = R_MATCH_BANG }
+    p = match_lit(s, pos, "and!")
+    if p > best_len { best_len = p; best_rule = R_AND_BANG }
+    p = match_lit(s, pos, "while!")
+    if p > best_len { best_len = p; best_rule = R_WHILE_BANG }
+    if idl > 0u64 && byte_eq(s, pos + idl, 33u8) {
+        if idl + 1u64 > best_len { best_len = idl + 1u64; best_rule = R_IDENT_BANG }
+    }
+    if idl > 0u64 && byte_eq(s, pos + idl, 35u8) {
+        if idl + 1u64 > best_len { best_len = idl + 1u64; best_rule = R_IDENT_HASH }
+    }
+    let nm = numeric_candidate(s, pos)
+    if nm.len > best_len { best_len = nm.len; best_rule = R_NUMERIC + nm.alt }
+    let cm = char_candidate(s, pos)
+    if cm.len > best_len { best_len = cm.len; best_rule = R_CHAR + cm.alt }
+    p = match_lit(s, pos, "(*)")
+    if p > best_len { best_len = p; best_rule = R_LPAREN_STAR_RPAREN }
+    p = match_lit(s, pos, "(*")
+    if p > best_len { best_len = p; best_rule = R_LPAREN_STAR }
+    // String openers.
+    if byte_eq(s, pos, 34u8) && 1u64 > best_len {
+        best_len = 1u64
+        best_rule = R_DQUOTE
+    }
+    p = match_lit(s, pos, "$\"\"\"")
+    if p > best_len { best_len = p; best_rule = R_DOLLAR_TRIPLE }
+    // ('$'+) '"""'
+    let dollars = 0u64
+    while pos + dollars < n && s.byte(pos + dollars) == 36u8 { dollars += 1u64 }
+    if dollars >= 1u64 && pos + dollars + 3u64 <= n
+        && s.byte(pos + dollars) == 34u8 && s.byte(pos + dollars + 1u64) == 34u8 && s.byte(pos + dollars + 2u64) == 34u8
+    {
+        if dollars + 3u64 > best_len { best_len = dollars + 3u64; best_rule = R_EXT_INTERP }
+    }
+    p = match_lit(s, pos, "$\"")
+    if p > best_len { best_len = p; best_rule = R_DOLLAR_QUOTE }
+    p = match_lit(s, pos, "\"\"\"")
+    if p > best_len { best_len = p; best_rule = R_TRIPLE_QUOTE }
+    p = match_lit(s, pos, "@\"")
+    if p > best_len { best_len = p; best_rule = R_AT_QUOTE }
+    p = match_lit(s, pos, "$\"")
+    // ($@" | @$") '"'  -- handled via explicit forms
+    p = match_lit(s, pos, "$@\"")
+    if p > best_len { best_len = p; best_rule = R_VERBATIM_INTERP }
+    p = match_lit(s, pos, "@$\"")
+    if p > best_len { best_len = p; best_rule = R_VERBATIM_INTERP }
+    // truewhite+
+    let sp = 0u64
+    while pos + sp < n && s.byte(pos + sp) == 32u8 { sp += 1u64 }
+    if sp > best_len { best_len = sp; best_rule = R_TRUEWHITE }
+    // offwhite+
+    let tb = 0u64
+    while pos + tb < n && s.byte(pos + tb) == 9u8 { tb += 1u64 }
+    if tb > best_len { best_len = tb; best_rule = R_OFFWHITE }
+    // // op_char*
+    if pos + 1u64 < n && s.byte(pos) == 47u8 && s.byte(pos + 1u64) == 47u8 {
+        let k = pos + 2u64
+        let end = loop (i: u64 = k) {
+            if i >= n || !lex_is_op_char_byte(s.byte(i)) { break i }
+            continue(i + 1u64)
+        }
+        let ln = end - pos
+        if ln > best_len { best_len = ln; best_rule = R_LINE_COMMENT }
+    }
+    let nl = l.newline_len()
+    if nl > 0u64 && nl > best_len { best_len = nl; best_rule = R_NEWLINE }
+    // Backtick identifiers.
+    if byte_eq(s, pos, 96u8) {
+        let bt = backtick_candidate(s, pos)
+        if bt.len > best_len { best_len = bt.len; best_rule = R_BACKTICK_VALID + bt.alt }
+    }
+    // #: anystring
+    if pos + 1u64 < n && s.byte(pos) == 35u8 && s.byte(pos + 1u64) == 58u8 {
+        let end = loop (i: u64 = pos + 2u64) {
+            if i >= n || s.byte(i) == 10u8 || s.byte(i) == 13u8 { break i }
+            continue(i + 1u64)
+        }
+        let ln = end - pos
+        if ln > best_len { best_len = ln; best_rule = R_HASH_COLON }
+    }
+    p = match_hash_line(s, pos)
+    if p > best_len { best_len = p; best_rule = R_HASH_LINE }
+    // Punctuation/string-quotation openers in lex.fsl order.
+    consider_punct(mut best_len, mut best_rule, s, pos)
+    // Operator families.
+    let opm = op_candidate(s, pos)
+    if opm.len > best_len { best_len = opm.len; best_rule = opm.rule }
+    // Funky operator names.
+    let fk = funky_candidate(s, pos)
+    if fk > best_len { best_len = fk; best_rule = R_FUNKY }
+    // #! op_char*
+    if pos + 1u64 < n && s.byte(pos) == 35u8 && s.byte(pos + 1u64) == 33u8 {
+        let end = loop (i: u64 = pos + 2u64) {
+            if i >= n || !lex_is_op_char_byte(s.byte(i)) { break i }
+            continue(i + 1u64)
+        }
+        if end - pos > best_len { best_len = end - pos; best_rule = R_SHEBANG }
+    }
+    // #light / #indent directives.
+    p = match_hash_light_line(s, pos)
+    if p > best_len { best_len = p; best_rule = R_LIGHT_LINE }
+    p = match_hash_light_on(s, pos, true)
+    if p > best_len { best_len = p; best_rule = R_LIGHT_ON }
+    p = match_hash_light_on(s, pos, false)
+    if p > best_len { best_len = p; best_rule = R_LIGHT_OFF }
+    // #if/#else/#elif/#endif.
+    p = match_hash_if_full(s, pos, 3u64)
+    if p > best_len { best_len = p; best_rule = R_HASH_IF }
+    p = match_hash_else_full(s, pos, false)
+    if p > best_len { best_len = p; best_rule = R_HASH_ELSE }
+    p = match_hash_if_full(s, pos, 5u64)
+    if p > best_len { best_len = p; best_rule = R_HASH_ELIF }
+    p = match_hash_else_full(s, pos, true)
+    if p > best_len { best_len = p; best_rule = R_HASH_ENDIF }
+    p = match_lit(s, pos, "#if")
+    if p > best_len { best_len = p; best_rule = R_HASH_IF_BARE }
+    p = match_lit(s, pos, "#elif")
+    if p > best_len { best_len = p; best_rule = R_HASH_ELIF_BARE }
+    p = match_hash_ident(s, pos)
+    if p > best_len { best_len = p; best_rule = R_HASH_IDENT }
+    p = match_warn_directive(s, pos)
+    if p > best_len { best_len = p; best_rule = R_WARN_DIRECTIVE }
+
+    if best_len == 0u64 {
+        let bl = scalar_len_at(s, pos)
+        return LexMatch { len: bl, rule: R_UNEXPECTED }
+    }
+    LexMatch { len: best_len, rule: best_rule }
+}
+
+priv fn consider_punct(mut best_len: u64, mut best_rule: u32, s: str, pos: u64) {
+    let p = 0u64
+    p = match_lit(s, pos, "<@")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_LQUOTE }
+    p = match_lit(s, pos, "<@@")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_LQUOTE_RAW }
+    p = match_lit(s, pos, "@>")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_RQUOTE }
+    p = match_lit(s, pos, "@@>")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_RQUOTE_RAW }
+    p = match_lit(s, pos, "@>|}")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_RQUOTE_BAR_RBRACE }
+    p = match_lit(s, pos, "@@>|}")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_RQUOTE_BAR_RBRACE_RAW }
+    p = match_lit(s, pos, "#")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_HASH }
+    p = match_lit(s, pos, "&")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_AMP }
+    p = match_lit(s, pos, "&&")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_AMP_AMP }
+    p = match_lit(s, pos, "||")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_BAR_BAR }
+    p = match_lit(s, pos, "'")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_QUOTE }
+    p = match_lit(s, pos, "(")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_LPAREN }
+    p = match_lit(s, pos, ")")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_RPAREN }
+    p = match_lit(s, pos, "*")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_STAR }
+    p = match_lit(s, pos, ",")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_COMMA }
+    p = match_lit(s, pos, "->")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_RARROW }
+    p = match_lit(s, pos, "?")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_QMARK }
+    p = match_lit(s, pos, "??")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_QMARK_QMARK }
+    p = match_lit(s, pos, "..")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_DOT_DOT }
+    p = match_lit(s, pos, "..^")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_DOT_DOT_HAT }
+    p = match_lit(s, pos, "...")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_DOT_DOT_DOT }
+    p = match_lit(s, pos, ".")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_DOT }
+    p = match_lit(s, pos, ":")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_COLON }
+    p = match_lit(s, pos, "::")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_COLON_COLON }
+    p = match_lit(s, pos, ":>")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_COLON_GREATER }
+    p = match_lit(s, pos, "@>.")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_RQUOTE_DOT }
+    p = match_lit(s, pos, "@@>.")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_RQUOTE_DOT_RAW }
+    p = match_lit(s, pos, ">|]")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_GREATER_BAR_RBRACK }
+    p = match_lit(s, pos, ":?>")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_COLON_QMARK_GREATER }
+    p = match_lit(s, pos, ":?")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_COLON_QMARK }
+    p = match_lit(s, pos, ":=")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_COLON_EQUALS }
+    p = match_lit(s, pos, ";;")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_SEMI_SEMI }
+    p = match_lit(s, pos, ";")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_SEMI }
+    p = match_lit(s, pos, "<-")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_LARROW }
+    p = match_lit(s, pos, "=")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_EQUALS }
+    p = match_lit(s, pos, "[")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_LBRACK }
+    p = match_lit(s, pos, "[|")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_LBRACK_BAR }
+    p = match_lit(s, pos, "{|")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_LBRACE_BAR }
+    p = match_lit(s, pos, "<")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_LESS }
+    p = match_lit(s, pos, ">")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_GREATER }
+    p = match_lit(s, pos, ">|}")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_GREATER_BAR_RBRACE }
+    p = match_lit(s, pos, "[<")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_LBRACK_LESS }
+    p = match_lit(s, pos, "]")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_RBRACK }
+    p = match_lit(s, pos, "|]")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_BAR_RBRACK }
+    p = match_lit(s, pos, "|}")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_BAR_RBRACE }
+    p = match_lit(s, pos, ">]")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_GREATER_RBRACK }
+    p = match_lit(s, pos, "{")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_LBRACE }
+    p = match_lit(s, pos, "|")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_BAR }
+    p = match_lit(s, pos, "}")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_RBRACE }
+    p = match_lit(s, pos, "$")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_DOLLAR }
+    p = match_lit(s, pos, "%")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_PERCENT }
+    p = match_lit(s, pos, "%%")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_PERCENT_PERCENT }
+    p = match_lit(s, pos, "-")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_MINUS }
+    p = match_lit(s, pos, "~")
+    if p > best_len { best_len = p; best_rule = R_PUNCT + P_TILDE }
+}
+
+priv fn op_candidate(s: str, pos: u64) -> LexMatch {
+    let best_len = 0u64
+    let best_rule = R_UNEXPECTED
+    let p = 0u64
+    p = match_operator_rule(s, pos, OpCores { a: "**", b: "", c: "", d: "" })
+    if p > best_len { best_len = p; best_rule = R_OP_STARSTAR }
+    p = match_operator_rule(s, pos, OpCores { a: "*", b: "/", c: "%", d: "" })
+    if p > best_len { best_len = p; best_rule = R_OP_STARDIVMOD }
+    p = match_operator_rule(s, pos, OpCores { a: "+", b: "-", c: "", d: "" })
+    if p > best_len { best_len = p; best_rule = R_OP_PLUSMINUS }
+    p = match_operator_rule(s, pos, OpCores { a: "@", b: "^", c: "", d: "" })
+    if p > best_len { best_len = p; best_rule = R_OP_ATHAT }
+    // '=' immediately followed by an interpolated-string opener: matches the full
+    // opener for longest-match purposes but consumes only the '='.
+    let eq_special = eq_before_string_len(s, pos)
+    if eq_special > best_len { best_len = eq_special; best_rule = R_EQ_BEFORE_STRING }
+    p = match_operator_rule(s, pos, OpCores { a: "=", b: "!=", c: "<", d: "$" })
+    if p > best_len { best_len = p; best_rule = R_OP_COMPARE }
+    p = match_operator_rule(s, pos, OpCores { a: ">", b: "", c: "", d: "" })
+    if p > best_len { best_len = p; best_rule = R_OP_GREATER }
+    p = match_operator_rule(s, pos, OpCores { a: "&", b: "", c: "", d: "" })
+    if p > best_len { best_len = p; best_rule = R_OP_AMP }
+    p = match_operator_rule(s, pos, OpCores { a: "|", b: "", c: "", d: "" })
+    if p > best_len { best_len = p; best_rule = R_OP_BAR }
+    p = match_operator_rule(s, pos, OpCores { a: "!", b: "~", c: "", d: "" })
+    if p > best_len { best_len = p; best_rule = R_OP_PREFIX }
+    LexMatch { len: best_len, rule: best_rule }
+}
+
+priv fn eq_before_string_len(s: str, pos: u64) -> u64 {
+    if !byte_eq(s, pos, 61u8) { return 0u64 }
+    if byte2_eq(s, pos + 1u64, 36u8, 34u8) { return 3u64 }
+    let dollars = 0u64
+    let i = pos + 1u64
+    while i < s.len() && s.byte(i) == 36u8 { dollars += 1u64; i += 1u64 }
+    if dollars >= 1u64 && i + 3u64 <= s.len()
+        && s.byte(i) == 34u8 && s.byte(i + 1u64) == 34u8 && s.byte(i + 2u64) == 34u8
+    {
+        return 1u64 + dollars + 3u64
+    }
+    if pos + 3u64 < s.len() && s.byte(pos + 1u64) == 36u8 && s.byte(pos + 2u64) == 64u8 && s.byte(pos + 3u64) == 34u8 {
+        return 4u64
+    }
+    if pos + 3u64 < s.len() && s.byte(pos + 1u64) == 64u8 && s.byte(pos + 2u64) == 36u8 && s.byte(pos + 3u64) == 34u8 {
+        return 4u64
+    }
+    0u64
+}
+
+priv fn funky_candidate(s: str, pos: u64) -> u64 {
+    let best = 0u64
+    let p = 0u64
+    p = match_lit(s, pos, ".[]<-"); if p > best { best = p }
+    p = match_lit(s, pos, ".[,]<-"); if p > best { best = p }
+    p = match_lit(s, pos, ".[,,]<-"); if p > best { best = p }
+    p = match_lit(s, pos, ".[,,,]<-"); if p > best { best = p }
+    p = match_lit(s, pos, ".[,,,]"); if p > best { best = p }
+    p = match_lit(s, pos, ".[,,]"); if p > best { best = p }
+    p = match_lit(s, pos, ".[,]"); if p > best { best = p }
+    p = match_lit(s, pos, ".[..,..,..,..]"); if p > best { best = p }
+    p = match_lit(s, pos, ".[..,..,..]"); if p > best { best = p }
+    p = match_lit(s, pos, ".[..,..]"); if p > best { best = p }
+    p = match_lit(s, pos, ".[..]"); if p > best { best = p }
+    p = match_lit(s, pos, ".[]"); if p > best { best = p }
+    p = match_lit(s, pos, ".()<-"); if p > best { best = p }
+    p = match_lit(s, pos, ".()"); if p > best { best = p }
+    best
+}
+
+priv fn backtick_candidate(s: str, pos: u64) -> NumMatch {
+    let n = s.len()
+    let best_len = 0u64
+    let best_alt = 0u32
+    if pos + 1u64 < n && s.byte(pos) == 96u8 && s.byte(pos + 1u64) == 96u8 {
+        let i = pos + 2u64
+        let items = 0u64
+        let scanning = true
+        while scanning && i < n {
+            let b = s.byte(i)
+            if b == 96u8 {
+                let has_next = i + 1u64 < n
+                let next = if has_next { s.byte(i + 1u64) } else { 255u8 }
+                let next_valid = has_next && next != 96u8 && next != 10u8 && next != 13u8 && next != 9u8
+                if items > 0u64 && i + 1u64 - pos > best_len {
+                    best_len = i + 1u64 - pos
+                    best_alt = 1u32
+                }
+                if next == 96u8 {
+                    if items > 0u64 && i + 2u64 - pos > best_len {
+                        best_len = i + 2u64 - pos
+                        best_alt = 0u32
+                    }
+                    break
+                }
+                if next_valid {
+                    i += 2u64
+                    items += 1u64
+                } else {
+                    break
+                }
+            } else if b == 10u8 || b == 13u8 || b == 9u8 {
+                break
+            } else {
+                i += scalar_len_at(s, i)
+                items += 1u64
+            }
+        }
+        if items > 0u64 && i - pos > best_len {
+            best_len = i - pos
+            best_alt = 2u32
+        }
+    }
+    let run = 0u64
+    while pos + run < n && run < 4u64 && s.byte(pos + run) == 96u8 { run += 1u64 }
+    if run > 0u64 && run > best_len {
+        best_len = run
+        best_alt = 3u32
+    }
+    NumMatch { len: best_len, alt: best_alt }
+}
+
+priv fn match_anywhite_run(s: str, pos: u64) -> u64 {
+    let n = s.len()
+    let end = loop (i: u64 = pos) {
+        if i >= n { break i }
+        let b = s.byte(i)
+        if b == 32u8 || b == 9u8 { continue(i + 1u64) }
+        break i
+    }
+    end - pos
+}
+
+priv fn match_hash_line(s: str, pos: u64) -> u64 {
+    let n = s.len()
+    if pos >= n || s.byte(pos) != 35u8 { return 0u64 }
+    // Alternative 1: '#' anywhite* digit+
+    // Alternative 2: "#line" anywhite+ digit+
+    let i = pos + 1u64
+    let i1 = i + match_anywhite_run(s, i)
+    let ok1 = i1 < n && is_ascii_digit_byte(s.byte(i1))
+    let p_line = match_lit(s, pos, "#line")
+    let ok2 = if p_line == 5u64 {
+        let w = match_anywhite_run(s, pos + 5u64)
+        w > 0u64 && pos + 5u64 + w < n && is_ascii_digit_byte(s.byte(pos + 5u64 + w))
+    } else { false }
+    let digits_at = if ok1 { i1 } else if ok2 { pos + 5u64 + match_anywhite_run(s, pos + 5u64) } else { return 0u64 }
+    let d = match_integer(s, digits_at)
+    if d == 0u64 { return 0u64 }
+    let a = digits_at + d
+    let b = a + match_anywhite_run(s, a)
+    let c = b
+    // Optional '@'? '"' [^'\n''\r''"']+ '"'
+    if c < n && (s.byte(c) == 64u8 || s.byte(c) == 34u8) {
+        let q = if s.byte(c) == 64u8 { c + 1u64 } else { c }
+        if q < n && s.byte(q) == 34u8 {
+            let k = q + 1u64
+            let closed = false
+            while k < n {
+                let ch = s.byte(k)
+                if ch == 34u8 { closed = true; break }
+                if ch == 10u8 || ch == 13u8 { break }
+                k += 1u64
+            }
+            if closed && k > q + 1u64 {
+                c = k + 1u64
+            }
+        }
+    }
+    let d2 = c + match_anywhite_run(s, c)
+    let nl = if d2 < n && s.byte(d2) == 10u8 { 1u64 } else if d2 + 1u64 < n && s.byte(d2) == 13u8 && s.byte(d2 + 1u64) == 10u8 { 2u64 } else { 0u64 }
+    if nl == 0u64 { return 0u64 }
+    d2 + nl - pos
+}
+
+priv fn match_hash_light_line(s: str, pos: u64) -> u64 {
+    let n = s.len()
+    let p = match_lit(s, pos, "#light")
+    if p == 0u64 { return 0u64 }
+    let a = pos + p
+    let b = a + match_anywhite_run(s, a)
+    let nl = if b < n && s.byte(b) == 10u8 { 1u64 } else if b + 1u64 < n && s.byte(b) == 13u8 && s.byte(b + 1u64) == 10u8 { 2u64 } else { 0u64 }
+    if nl == 0u64 { return 0u64 }
+    b + nl - pos
+}
+
+priv fn match_hash_light_on(s: str, pos: u64, on: bool) -> u64 {
+    let p1 = match_lit(s, pos, "#indent")
+    let p2 = match_lit(s, pos, "#light")
+    let p = if p1 > 0u64 { p1 } else { p2 }
+    if p == 0u64 { return 0u64 }
+    let a = pos + p
+    let w = match_anywhite_run(s, a)
+    if w == 0u64 { return 0u64 }
+    let lit = if on { "\"on\"" } else { "\"off\"" }
+    let q = match_lit(s, a + w, lit)
+    if q == 0u64 { return 0u64 }
+    a + w + q - pos
+}
+
+priv fn match_hash_if_full(s: str, pos: u64, kw_len: u64) -> u64 {
+    let n = s.len()
+    let w = match_anywhite_run(s, pos)
+    let a = pos + w
+    let kw = if kw_len == 3u64 { "#if" } else { "#elif" }
+    let p = match_lit(s, a, kw)
+    if p == 0u64 { return 0u64 }
+    let b = a + p
+    let w2 = match_anywhite_run(s, b)
+    if w2 == 0u64 { return 0u64 }
+    let end = loop (i: u64 = b + w2) {
+        if i >= n || s.byte(i) == 10u8 || s.byte(i) == 13u8 { break i }
+        continue(i + 1u64)
+    }
+    end - pos
+}
+
+priv fn match_hash_else_full(s: str, pos: u64, is_endif: bool) -> u64 {
+    let n = s.len()
+    let w = match_anywhite_run(s, pos)
+    let a = pos + w
+    let kw = if is_endif { "#endif" } else { "#else" }
+    let p = match_lit(s, a, kw)
+    if p == 0u64 { return 0u64 }
+    let b = a + p
+    let w2 = match_anywhite_run(s, b)
+    let c = b + w2
+    if c + 1u64 < n && s.byte(c) == 47u8 && s.byte(c + 1u64) == 47u8 {
+        let end = loop (i: u64 = c + 2u64) {
+            if i >= n || s.byte(i) == 10u8 || s.byte(i) == 13u8 { break i }
+            continue(i + 1u64)
+        }
+        return end - pos
+    }
+    c - pos
+}
+
+priv fn match_hash_ident(s: str, pos: u64) -> u64 {
+    let n = s.len()
+    let w = match_anywhite_run(s, pos)
+    let a = pos + w
+    if a >= n || s.byte(a) != 35u8 { return 0u64 }
+    let p_if = match_lit(s, a, "#if")
+    let p_else = match_lit(s, a, "#else")
+    let p_elif = match_lit(s, a, "#elif")
+    let p_endif = match_lit(s, a, "#endif")
+    let p = if p_endif > 0u64 { p_endif } else if p_elif > 0u64 { p_elif } else if p_else > 0u64 { p_else } else if p_if > 0u64 { p_if } else { 0u64 }
+    if p == 0u64 { return 0u64 }
+    let ic = match_ident_chars_plus(s, a + p)
+    if ic == 0u64 { return 0u64 }
+    a + p + ic - pos
+}
+
+priv fn match_warn_directive(s: str, pos: u64) -> u64 {
+    let n = s.len()
+    let w = match_anywhite_run(s, pos)
+    let a = pos + w
+    let p1 = match_lit(s, a, "#nowarn")
+    let p2 = match_lit(s, a, "#warnon")
+    let p = if p1 > 0u64 { p1 } else { p2 }
+    if p == 0u64 { return 0u64 }
+    let end = loop (i: u64 = a + p) {
+        if i >= n || s.byte(i) == 10u8 || s.byte(i) == 13u8 { break i }
+        continue(i + 1u64)
+    }
+    end - pos
+}
+
+// ---------------------------------------------------------------------------
+// Keyword / identifier actions
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct KeywordResult {
+    kind: TokenKind,
+    payload_kind: u32, // 0 none, 1 bool payload, 2 text payload, 3 keyword string
+    flag: bool,
+    warn_reserved: bool,
+}
+
+priv fn keyword_result(s: str) -> KeywordResult {
+    let r = KeywordResult { kind: .Identifier, payload_kind: 0u32, flag: false, warn_reserved: false }
+    if s == "abstract" { r.kind = .Abstract }
+    else if s == "and" { r.kind = .And }
+    else if s == "as" { r.kind = .As }
+    else if s == "assert" { r.kind = .Assert }
+    else if s == "base" { r.kind = .Base }
+    else if s == "begin" { r.kind = .Begin }
+    else if s == "class" { r.kind = .Class }
+    else if s == "const" { r.kind = .Const }
+    else if s == "default" { r.kind = .Default }
+    else if s == "delegate" { r.kind = .Delegate }
+    else if s == "do" { r.kind = .Do }
+    else if s == "done" { r.kind = .Done }
+    else if s == "downcast" { r.kind = .Downcast }
+    else if s == "downto" { r.kind = .DownTo }
+    else if s == "elif" { r.kind = .Elif }
+    else if s == "else" { r.kind = .Else }
+    else if s == "end" { r.kind = .End }
+    else if s == "exception" { r.kind = .Exception }
+    else if s == "extern" { r.kind = .Extern }
+    else if s == "false" { r.kind = .False }
+    else if s == "finally" { r.kind = .Finally }
+    else if s == "fixed" { r.kind = .Fixed }
+    else if s == "for" { r.kind = .For }
+    else if s == "fun" { r.kind = .Fun }
+    else if s == "function" { r.kind = .Function }
+    else if s == "global" { r.kind = .Global }
+    else if s == "if" { r.kind = .If }
+    else if s == "in" { r.kind = .In }
+    else if s == "inherit" { r.kind = .Inherit }
+    else if s == "inline" { r.kind = .Inline }
+    else if s == "interface" { r.kind = .Interface }
+    else if s == "internal" { r.kind = .Internal }
+    else if s == "lazy" { r.kind = .Lazy }
+    else if s == "let" { r.kind = .Let; r.payload_kind = 1u32; r.flag = false }
+    else if s == "match" { r.kind = .Match }
+    else if s == "member" { r.kind = .Member }
+    else if s == "mod" { r.kind = .InfixMod; r.payload_kind = 2u32 }
+    else if s == "module" { r.kind = .Module }
+    else if s == "mutable" { r.kind = .Mutable }
+    else if s == "namespace" { r.kind = .Namespace }
+    else if s == "new" { r.kind = .New }
+    else if s == "null" { r.kind = .Null }
+    else if s == "of" { r.kind = .Of }
+    else if s == "open" { r.kind = .Open }
+    else if s == "or" { r.kind = .Or }
+    else if s == "override" { r.kind = .Override }
+    else if s == "private" { r.kind = .Private }
+    else if s == "public" { r.kind = .Public }
+    else if s == "rec" { r.kind = .Rec }
+    else if s == "return" { r.kind = .Yield; r.payload_kind = 1u32; r.flag = false }
+    else if s == "sig" { r.kind = .Sig }
+    else if s == "static" { r.kind = .Static }
+    else if s == "struct" { r.kind = .Struct }
+    else if s == "then" { r.kind = .Then }
+    else if s == "to" { r.kind = .To }
+    else if s == "true" { r.kind = .True }
+    else if s == "try" { r.kind = .Try }
+    else if s == "type" { r.kind = .Type }
+    else if s == "upcast" { r.kind = .Upcast }
+    else if s == "use" { r.kind = .Let; r.payload_kind = 1u32; r.flag = true }
+    else if s == "val" { r.kind = .Val }
+    else if s == "void" { r.kind = .Void }
+    else if s == "when" { r.kind = .When }
+    else if s == "while" { r.kind = .While }
+    else if s == "with" { r.kind = .With }
+    else if s == "yield" { r.kind = .Yield; r.payload_kind = 1u32; r.flag = true }
+    else if s == "_" { r.kind = .Underscore }
+    else if s == "__token_OBLOCKSEP" { r.kind = .OffsideBlockSep }
+    else if s == "__token_OWITH" { r.kind = .OffsideWith }
+    else if s == "__token_ODECLEND" { r.kind = .OffsideDeclEnd }
+    else if s == "__token_OTHEN" { r.kind = .OffsideThen }
+    else if s == "__token_OELSE" { r.kind = .OffsideElse }
+    else if s == "__token_OEND" { r.kind = .OffsideEnd }
+    else if s == "__token_ODO" { r.kind = .OffsideDo }
+    else if s == "__token_OLET" { r.kind = .OffsideLet; r.payload_kind = 1u32; r.flag = true }
+    else if s == "__token_constraint" { r.kind = .Constraint }
+    else if s == "break" || s == "checked" || s == "component" || s == "constraint" || s == "continue"
+        || s == "fori" || s == "include" || s == "mixin" || s == "parallel" || s == "params"
+        || s == "process" || s == "protected" || s == "pure" || s == "sealed" || s == "trait"
+        || s == "tailcall" || s == "virtual"
+    {
+        r.kind = .Identifier
+        r.warn_reserved = true
+    }
+    r
+}
+
+priv fn source_dir_of(file_name: str) -> str {
+    let n = file_name.len()
+    let slash = -1i64
+    let i = 0u64
+    while i < n {
+        let b = file_name.byte(i)
+        if b == 47u8 || b == 92u8 { slash = i.to_i64() }
+        i += 1u64
+    }
+    if slash < 0i64 { "" } else { file_name[0u64..slash.to_u64()].clone() }
+}
+
+priv fn source_file_of(file_name: str) -> str {
+    let n = file_name.len()
+    let slash = -1i64
+    let i = 0u64
+    while i < n {
+        let b = file_name.byte(i)
+        if b == 47u8 || b == 92u8 { slash = i.to_i64() }
+        i += 1u64
+    }
+    if slash < 0i64 { file_name.clone() } else { file_name[slash.to_u64() + 1u64..n].clone() }
+}
+
+priv fn i32_to_str(x: i32) -> str {
+    let out = ""
+    std.text.push_i64(mut out, x.to_i64())
+    out
+}
+
+priv fn Lexer.string_contains_at(l: Lexer, s: str) -> bool {
+    let i = 0u64
+    while i < s.len() {
+        if s.byte(i) == 64u8 { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn Lexer.keyword_or_identifier(mut l: Lexer, s: str, range: util.Range) -> (TokenKind, TokenPayload) {
+    let kr = keyword_result(s)
+    if kr.warn_reserved {
+        let msg = util.fscomp.lexhlp_identifier_reserved(s)
+        l.add_warning(46u32, msg, range)
+        return (.Identifier, .Text(s.clone()))
+    }
+    if s == "__SOURCE_DIRECTORY__" || s == "__SOURCE_FILE__" || s == "__LINE__" {
+        let val = if s == "__LINE__" {
+            i32_to_str(range.start_line())
+        } else if s == "__SOURCE_FILE__" {
+            source_file_of(l.file_name)
+        } else {
+            source_dir_of(l.file_name)
+        }
+        return (.KeywordString, .KeywordString { name: s.clone(), value: val })
+    }
+    if kr.kind is .Identifier {
+        if l.string_contains_at(s) {
+            let (num, msg) = util.fscomp.lexhlp_identifiers_containing_at_symbol_reserved()
+            l.add_warning(num, msg, range)
+        }
+        return (.Identifier, .Text(s.clone()))
+    }
+    if kr.payload_kind == 1u32 {
+        return (kr.kind, .Bool(kr.flag))
+    }
+    if kr.payload_kind == 2u32 {
+        return (kr.kind, .Text(s.clone()))
+    }
+    (kr.kind, .None)
+}
+
+priv fn Lexer.identifier_payload(mut l: Lexer, content: str, range: util.Range) -> TokenPayload {
+    if l.string_contains_at(content) {
+        let (num, msg) = util.fscomp.lexhlp_identifiers_containing_at_symbol_reserved()
+        l.add_warning(num, msg, range)
+    }
+    .Text(content.clone())
+}
+
+// ---------------------------------------------------------------------------
+// Literal actions (numbers and chars)
+// ---------------------------------------------------------------------------
+
+priv fn Lexer.numeric_action(mut l: Lexer, alt: u32, text: str, range: util.Range) -> (TokenKind, TokenPayload) {
+    let n = text.len()
+    if alt == 0u32 || alt == 1u32 {
+        let body = text[0u64..n - 1u64].clone()
+        let res = try { util.parse_int8_token(body)? } catch {
+            std.Malformed { .. } => { let (num, msg) = if alt == 1u32 { util.fscomp.lex_outside_eight_bit_signed_hex() } else { util.fscomp.lex_outside_eight_bit_signed() }; l.add_error(num, msg, range); util.IntLit<i8> { value: 0i8, bad_max: false } },
+            std.Overflow {} => { let (num, msg) = if alt == 1u32 { util.fscomp.lex_outside_eight_bit_signed_hex() } else { util.fscomp.lex_outside_eight_bit_signed() }; l.add_error(num, msg, range); util.IntLit<i8> { value: 0i8, bad_max: false } },
+        }
+        return (.Int8, .Int8 { value: res.value, bad_max: res.bad_max })
+    }
+    if alt == 2u32 {
+        let body = text[0u64..n - 2u64].clone()
+        let res = try { util.parse_uint8_token(body)? } catch {
+            std.Malformed { .. } => { let (num, msg) = util.fscomp.lex_outside_eight_bit_unsigned(); l.add_error(num, msg, range); 0u8 },
+            std.Overflow {} => { let (num, msg) = util.fscomp.lex_outside_eight_bit_unsigned(); l.add_error(num, msg, range); 0u8 },
+        }
+        return (.UInt8, .UInt8(res))
+    }
+    if alt == 3u32 {
+        let body = text[0u64..n - 1u64].clone()
+        let res = try { util.parse_int16_token(body)? } catch {
+            std.Malformed { .. } => { let (num, msg) = util.fscomp.lex_outside_sixteen_bit_signed(); l.add_error(num, msg, range); util.IntLit<i16> { value: 0i16, bad_max: false } },
+            std.Overflow {} => { let (num, msg) = util.fscomp.lex_outside_sixteen_bit_signed(); l.add_error(num, msg, range); util.IntLit<i16> { value: 0i16, bad_max: false } },
+        }
+        return (.Int16, .Int16 { value: res.value, bad_max: res.bad_max })
+    }
+    if alt == 4u32 {
+        let body = text[0u64..n - 2u64].clone()
+        let res = try { util.parse_uint16_token(body)? } catch {
+            std.Malformed { .. } => { let (num, msg) = util.fscomp.lex_outside_sixteen_bit_unsigned(); l.add_error(num, msg, range); 0u16 },
+            std.Overflow {} => { let (num, msg) = util.fscomp.lex_outside_sixteen_bit_unsigned(); l.add_error(num, msg, range); 0u16 },
+        }
+        return (.UInt16, .UInt16(res))
+    }
+    if alt == 5u32 {
+        let body = text[0u64..n - 2u64].clone()
+        let res = try { util.parse_int32_token(body)? } catch {
+            std.Malformed { .. } => { let (num, msg) = util.fscomp.lex_outside_thirty_two_bit_signed(); l.add_error(num, msg, range); util.IntLit<i32> { value: 0i32, bad_max: false } },
+            std.Overflow {} => { let (num, msg) = util.fscomp.lex_outside_thirty_two_bit_signed(); l.add_error(num, msg, range); util.IntLit<i32> { value: 0i32, bad_max: false } },
+        }
+        return (.Int32DotDot, .Int32 { value: res.value, bad_max: res.bad_max })
+    }
+    if alt == 6u32 || alt == 7u32 {
+        let body = if alt == 7u32 { text[0u64..n - 1u64].clone() } else { text.clone() }
+        let res = try { util.parse_int32_token(body)? } catch {
+            std.Malformed { .. } => { let (num, msg) = util.fscomp.lex_outside_thirty_two_bit_signed(); l.add_error(num, msg, range); util.IntLit<i32> { value: 0i32, bad_max: false } },
+            std.Overflow {} => { let (num, msg) = util.fscomp.lex_outside_thirty_two_bit_signed(); l.add_error(num, msg, range); util.IntLit<i32> { value: 0i32, bad_max: false } },
+        }
+        return (.Int32, .Int32 { value: res.value, bad_max: res.bad_max })
+    }
+    if alt == 8u32 || alt == 9u32 {
+        let trim = if alt == 9u32 { 2u64 } else { 1u64 }
+        let body = text[0u64..n - trim].clone()
+        let res = try { util.parse_uint32_token(body)? } catch {
+            std.Malformed { .. } => { let (num, msg) = util.fscomp.lex_outside_thirty_two_bit_unsigned(); l.add_error(num, msg, range); 0u32 },
+            std.Overflow {} => { let (num, msg) = util.fscomp.lex_outside_thirty_two_bit_unsigned(); l.add_error(num, msg, range); 0u32 },
+        }
+        return (.UInt32, .UInt32(res))
+    }
+    if alt == 10u32 {
+        let body = text[0u64..n - 1u64].clone()
+        let res = try { util.parse_int64_token(body)? } catch {
+            std.Malformed { .. } => { let (num, msg) = util.fscomp.lex_outside_sixty_four_bit_signed(); l.add_error(num, msg, range); util.IntLit<i64> { value: 0i64, bad_max: false } },
+            std.Overflow {} => { let (num, msg) = util.fscomp.lex_outside_sixty_four_bit_signed(); l.add_error(num, msg, range); util.IntLit<i64> { value: 0i64, bad_max: false } },
+        }
+        return (.Int64, .Int64 { value: res.value, bad_max: res.bad_max })
+    }
+    if alt == 11u32 {
+        let body = text[0u64..n - 2u64].clone()
+        let res = try { util.parse_uint64_token(body)? } catch {
+            std.Malformed { .. } => { let (num, msg) = util.fscomp.lex_outside_sixty_four_bit_unsigned(); l.add_error(num, msg, range); 0u64 },
+            std.Overflow {} => { let (num, msg) = util.fscomp.lex_outside_sixty_four_bit_unsigned(); l.add_error(num, msg, range); 0u64 },
+        }
+        return (.UInt64, .UInt64(res))
+    }
+    if alt == 12u32 {
+        let body = text[0u64..n - 1u64].clone()
+        let res = try { util.parse_nativeint_token(body)? } catch {
+            std.Malformed { .. } => { let (num, msg) = util.fscomp.lex_outside_native_signed(); l.add_error(num, msg, range); util.IntLit<i64> { value: 0i64, bad_max: false } },
+            std.Overflow {} => { let (num, msg) = util.fscomp.lex_outside_native_signed(); l.add_error(num, msg, range); util.IntLit<i64> { value: 0i64, bad_max: false } },
+        }
+        return (.NativeInt, .NativeInt { value: res.value, bad_max: res.bad_max })
+    }
+    if alt == 13u32 {
+        let body = text[0u64..n - 2u64].clone()
+        let res = try { util.parse_unativeint_token(body)? } catch {
+            std.Malformed { .. } => { let (num, msg) = util.fscomp.lex_outside_native_unsigned(); l.add_error(num, msg, range); 0u64 },
+            std.Overflow {} => { let (num, msg) = util.fscomp.lex_outside_native_unsigned(); l.add_error(num, msg, range); 0u64 },
+        }
+        return (.UNativeInt, .UNativeInt(res))
+    }
+    if alt == 14u32 {
+        let body = text[0u64..n - 1u64].clone()
+        let bits = try { util.parse_f32_literal(body)?.to_bits() } catch {
+            std.Malformed { .. } => { let (num, msg) = util.fscomp.lex_invalid_float(); l.add_error(num, msg, range); 0u32 },
+        }
+        return (.Ieee32, .Ieee32(bits))
+    }
+    if alt == 15u32 {
+        let bits = try { util.parse_f64_literal(text)?.to_bits() } catch {
+            std.Malformed { .. } => { let (num, msg) = util.fscomp.lex_invalid_float(); l.add_error(num, msg, range); 0u64 },
+        }
+        return (.Ieee64, .Ieee64(bits))
+    }
+    if alt == 16u32 {
+        let dec = try { util.parse_decimal_literal(text)? } catch {
+            std.Malformed { .. } => { let (num, msg) = util.fscomp.lex_outside_decimal(); l.add_error(num, msg, range); util.Decimal.zero() },
+            std.Overflow {} => { let (num, msg) = util.fscomp.lex_outside_decimal(); l.add_error(num, msg, range); util.Decimal.zero() },
+        }
+        return (.Decimal, .Decimal(dec))
+    }
+    if alt == 17u32 {
+        let body = text[0u64..n - 2u64].clone()
+        let bits = try { util.parse_f32_hex_bits(body)? } catch {
+            std.Malformed { .. } => { let (num, msg) = util.fscomp.lex_invalid_float(); l.add_error(num, msg, range); 0u32 },
+            std.Overflow {} => { let (num, msg) = util.fscomp.lex_outside_thirty_two_bit_float(); l.add_error(num, msg, range); 0u32 },
+        }
+        return (.Ieee32, .Ieee32(bits))
+    }
+    if alt == 18u32 {
+        let body = text[0u64..n - 2u64].clone()
+        let bits = try { util.parse_f64_hex_bits(body)? } catch {
+            std.Malformed { .. } => { let (num, msg) = util.fscomp.lex_invalid_float(); l.add_error(num, msg, range); 0u64 },
+            std.Overflow {} => { let (num, msg) = util.fscomp.lex_invalid_float(); l.add_error(num, msg, range); 0u64 },
+        }
+        return (.Ieee64, .Ieee64(bits))
+    }
+    if alt == 19u32 {
+        let digits = text[0u64..n - 1u64].clone().replace("_", "")
+        let suffix = text[n - 1u64..n].clone()
+        return (.BigNumber, .BigNum { digits: digits, suffix: suffix })
+    }
+    // alt 20: invalid numeric literal
+    let (num, msg) = util.fscomp.lex_invalid_numeric_literal()
+    l.add_error(num, msg, range)
+    (.Int32, .Int32 { value: 0i32, bad_max: false })
+}
+
+priv fn hex_digit_value(b: u8) -> u32 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_u32() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_u32() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_u32() }
+    0u32
+}
+
+priv fn hex_val(s: str, from: u64, count: u64) -> u32 {
+    let v = 0u32
+    let i = 0u64
+    while i < count {
+        v = (v << 4u32) | hex_digit_value(s.byte(from + i))
+        i += 1u64
+    }
+    v
+}
+
+priv fn escape_simple(b: u8) -> u32 {
+    if b == 92u8 { 92u32 }
+    else if b == 39u8 { 39u32 }
+    else if b == 97u8 { 7u32 }
+    else if b == 102u8 { 12u32 }
+    else if b == 118u8 { 11u32 }
+    else if b == 110u8 { 10u32 }
+    else if b == 116u8 { 9u32 }
+    else if b == 98u8 { 8u32 }
+    else if b == 114u8 { 13u32 }
+    else if b == 34u8 { 34u32 }
+    else { b.to_u32() }
+}
+
+priv fn Lexer.char_action(mut l: Lexer, alt: u32, text: str, range: util.Range) -> (TokenKind, TokenPayload) {
+    if alt == 0u32 || alt == 1u32 {
+        let val = if text.byte(1) == 92u8 { escape_simple(text.byte(2)) } else { scalar_at(text, 1u64) }
+        if alt == 1u32 {
+            if val > 127u32 {
+                let (num, msg) = util.fscomp.lex_invalid_ascii_byte_literal()
+                l.add_error(num, msg, range)
+                return (.UInt8, .UInt8(0u8))
+            }
+            return (.UInt8, .UInt8(val.to_u8()))
+        }
+        return (.Char, .Char(val))
+    }
+    if alt == 2u32 || alt == 3u32 {
+        let d0 = (text.byte(2) - 48u8).to_u32()
+        let d1 = (text.byte(3) - 48u8).to_u32()
+        let d2 = (text.byte(4) - 48u8).to_u32()
+        let x = d0 * 100u32 + d1 * 10u32 + d2
+        if alt == 2u32 {
+            if x > 255u32 {
+                let (num, msg) = util.fscomp.lex_invalid_char_literal()
+                l.add_error(num, msg, range)
+                return (.Char, .Char(x))
+            }
+            return (.Char, .Char(x))
+        }
+        if x > 255u32 {
+            let (num, msg) = util.fscomp.lex_invalid_ascii_byte_literal()
+            l.add_error(num, msg, range)
+            return (.UInt8, .UInt8(0u8))
+        }
+        if x > 127u32 {
+            let (num, msg) = util.fscomp.lex_invalid_trigraph_ascii_byte_literal()
+            l.add_warning(num, msg, range)
+        }
+        return (.UInt8, .UInt8(x.to_u8()))
+    }
+    if alt == 4u32 || alt == 5u32 {
+        let v = hex_val(text, 3u64, 4u64)
+        if alt == 4u32 { return (.Char, .Char(v)) }
+        if v > 127u32 {
+            let (num, msg) = util.fscomp.lex_invalid_ascii_byte_literal()
+            l.add_error(num, msg, range)
+            return (.UInt8, .UInt8(0u8))
+        }
+        return (.UInt8, .UInt8(v.to_u8()))
+    }
+    if alt == 6u32 || alt == 7u32 {
+        let v = hex_val(text, 3u64, 2u64)
+        if alt == 6u32 { return (.Char, .Char(v)) }
+        if v > 127u32 {
+            let (num, msg) = util.fscomp.lex_invalid_ascii_byte_literal()
+            l.add_error(num, msg, range)
+            return (.UInt8, .UInt8(0u8))
+        }
+        return (.UInt8, .UInt8(v.to_u8()))
+    }
+    // alt 8 / 9: \U 8 hex
+    let high = hex_val(text, 3u64, 4u64)
+    let low = hex_val(text, 7u64, 4u64)
+    if alt == 8u32 {
+        if high == 0u32 { return (.Char, .Char(low)) }
+        let (num, msg) = util.fscomp.lex_this_unicode_only_in_string_literals()
+        l.add_error(num, msg, range)
+        return (.Char, .Char(0u32))
+    }
+    if high == 0u32 && low <= 127u32 { return (.UInt8, .UInt8(low.to_u8())) }
+    let (num, msg) = util.fscomp.lex_invalid_ascii_byte_literal()
+    l.add_error(num, msg, range)
+    (.UInt8, .UInt8(0u8))
+}
+
+// ---------------------------------------------------------------------------
+// Raw main token dispatch (skip=false)
+// ---------------------------------------------------------------------------
+
+pub fn Lexer.next_token(mut l: Lexer) -> Token {
+    if l.skip_trivia {
+        let tok = l.next_skip_token()
+        l.store.add_grab_point(tok.range.start())
+        if !(tok.kind is .LBrace || tok.kind is .Equals) {
+            l.store.set_last_non_comment_token_line(tok.range.end_line())
+        }
+        return tok
+    }
+    l.next_raw_token()
+}
+
+priv fn Lexer.next_raw_token(mut l: Lexer) -> Token {
+    let running = true
+    let result = l.eof_token()
+    while running {
+        if l.at_eof() {
+            return l.eof_token()
+        }
+        let start_byte = l.pos
+        let sline = l.line
+        let scol = l.col
+        let m = l.raw_candidate(l.pos)
+        let rule = m.rule
+        let match_len = m.len
+        // Rules that consume input and produce no token loop again.
+        if rule == R_LIGHT_LINE {
+            let nl = l.source.byte(start_byte + match_len - 1u64)
+            let nl_len: u64 = if l.source.byte(start_byte + match_len - 2u64) == 13u8 && nl == 10u8 { 2u64 } else { 1u64 }
+            l.advance_plain(match_len - nl_len)
+            l.advance_newline(nl_len)
+            continue
+        }
+        if rule == R_LIGHT_ON || rule == R_LIGHT_OFF {
+            l.advance_plain(match_len)
+            if rule == R_LIGHT_OFF {
+                let (num, msg) = util.fscomp.ml_compat_light_off_no_longer_supported()
+                l.add_error(num, msg, lex_make_range(l.file_index, sline, scol, l.line, l.col))
+            }
+            continue
+        }
+        // Directive-like leading-whitespace tokens need special start positions.
+        if rule == R_HASH_IDENT {
+            let ws = match_anywhite_run(l.source, start_byte)
+            l.advance_plain(match_len)
+            let hash_byte = start_byte + ws
+            let end_byte = l.pos
+            let payload_text = l.slice(hash_byte + 1u64, end_byte)
+            let tok = l.token_at(hash_byte, sline, scol + ws.to_i32(), end_byte, l.line, l.col, .HashIdent, .Text(payload_text), Option<LexContinuation>.None)
+            return tok
+        }
+        if rule == R_EQ_BEFORE_STRING {
+            l.advance_plain(1u64)
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .Equals, .None, Option<LexContinuation>.None)
+        }
+        // Newline token consumes newline and increments line.
+        if rule == R_NEWLINE {
+            l.advance_newline(match_len)
+            let cont = l.snapshot_token_cont()
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .WhitespaceTrivia, .None, Option<LexContinuation>.Some(cont))
+        }
+        // HashLine consumes trailing newline and increments line.
+        if rule == R_HASH_LINE {
+            let nl = l.source.byte(start_byte + match_len - 1u64)
+            let nl_len: u64 = if l.source.byte(start_byte + match_len - 2u64) == 13u8 && nl == 10u8 { 2u64 } else { 1u64 }
+            l.advance_plain(match_len - nl_len)
+            l.advance_newline(nl_len)
+            let cont = l.snapshot_token_cont()
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .HashLine, .None, Option<LexContinuation>.Some(cont))
+        }
+        // Shebang consumes prefix and returns liner comment token.
+        if rule == R_SHEBANG {
+            l.advance_plain(match_len)
+            let range = lex_make_range(l.file_index, sline, scol, l.line, l.col)
+            if scol != 0i32 || sline != 1i32 {
+                let msg = util.fscomp.lex_hash_bang_must_be_first_in_file()
+                l.add_error(0u32, msg, range)
+            }
+            let cont = l.snapshot_token_cont()
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LineCommentTrivia, .None, Option<LexContinuation>.Some(cont))
+        }
+        // Advance over the matched lexeme for ordinary rule dispatch.
+        l.advance_plain(match_len)
+        let range = lex_make_range(l.file_index, sline, scol, l.line, l.col)
+        let text = l.slice(start_byte, l.pos)
+        if rule == R_IDENT {
+            let (kind, payload) = l.keyword_or_identifier(text, range)
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, kind, payload, Option<LexContinuation>.None)
+        }
+        if rule == R_DO_BANG {
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .DoBang, .None, Option<LexContinuation>.None)
+        }
+        if rule == R_YIELD_BANG {
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .YieldBang, .Bool(true), Option<LexContinuation>.None)
+        }
+        if rule == R_RETURN_BANG {
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .YieldBang, .Bool(false), Option<LexContinuation>.None)
+        }
+        if rule == R_MATCH_BANG {
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .MatchBang, .None, Option<LexContinuation>.None)
+        }
+        if rule == R_AND_BANG {
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .AndBang, .Bool(false), Option<LexContinuation>.None)
+        }
+        if rule == R_WHILE_BANG {
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .WhileBang, .None, Option<LexContinuation>.None)
+        }
+        if rule == R_IDENT_BANG {
+            let base = text[0u64..text.len() - 1u64].clone()
+            let base_res = keyword_result(base)
+            if base_res.kind is .Let {
+                return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .Binder, .Text(base), Option<LexContinuation>.None)
+            }
+            let (num, msg) = util.fscomp.lex_ident_end_in_mark_reserved("!")
+            l.add_error(num, msg, range)
+            let (kind, payload) = l.keyword_or_identifier(text, range)
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, kind, payload, Option<LexContinuation>.None)
+        }
+        if rule == R_IDENT_HASH {
+            let (num, msg) = util.fscomp.lex_ident_end_in_mark_reserved("#")
+            l.add_error(num, msg, range)
+            let (kind, payload) = l.keyword_or_identifier(text, range)
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, kind, payload, Option<LexContinuation>.None)
+        }
+        if rule >= R_NUMERIC && rule < R_NUMERIC + 30u32 {
+            let alt = rule - R_NUMERIC
+            let (kind, payload) = l.numeric_action(alt, text, range)
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, kind, payload, Option<LexContinuation>.None)
+        }
+        if rule >= R_CHAR && rule < R_CHAR + 20u32 {
+            let alt = rule - R_CHAR
+            let (kind, payload) = l.char_action(alt, text, range)
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, kind, payload, Option<LexContinuation>.None)
+        }
+        if rule == R_LPAREN_STAR_RPAREN {
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LParenStarRParen, .None, Option<LexContinuation>.None)
+        }
+        if rule == R_LPAREN_STAR {
+            let cont = match l.snapshot_token_cont() {
+                .Token { ifdef, nesting } => LexContinuation.Comment { ifdef: ifdef, nesting: nesting, n: 1i32, range: range },
+                _ => l.snapshot_token_cont(),
+            }
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .CommentTrivia, .None, Option<LexContinuation>.Some(cont))
+        }
+        if rule == R_DQUOTE {
+            let cont = l.snapshot_string_cont(.SingleQuote, StringKind.string(), 0i32, range)
+            let payload = TokenPayload.StringOpen { style: .SingleQuote, kind: StringKind.string(), delimiter_len: 0i32 }
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .StringText, payload, Option<LexContinuation>.Some(cont))
+        }
+        if rule == R_DOLLAR_TRIPLE {
+            l.interp_delim = 1i32
+            let kind = StringKind.interpolated_first()
+            let cont = l.snapshot_string_cont(.TripleQuote, kind, 1i32, range)
+            let payload = TokenPayload.StringOpen { style: .TripleQuote, kind: kind, delimiter_len: 1i32 }
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .StringText, payload, Option<LexContinuation>.Some(cont))
+        }
+        if rule == R_EXT_INTERP {
+            let dollars = 0u64
+            while dollars < text.len() && text.byte(dollars) == 36u8 { dollars += 1u64 }
+            l.interp_delim = dollars.to_i32()
+            let kind = StringKind.interpolated_first()
+            let cont = l.snapshot_string_cont(.ExtendedInterpolated, kind, l.interp_delim, range)
+            let payload = TokenPayload.StringOpen { style: .ExtendedInterpolated, kind: kind, delimiter_len: l.interp_delim }
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .StringText, payload, Option<LexContinuation>.Some(cont))
+        }
+        if rule == R_DOLLAR_QUOTE {
+            let kind = StringKind.interpolated_first()
+            let cont = l.snapshot_string_cont(.SingleQuote, kind, l.interp_delim, range)
+            let payload = TokenPayload.StringOpen { style: .SingleQuote, kind: kind, delimiter_len: l.interp_delim }
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .StringText, payload, Option<LexContinuation>.Some(cont))
+        }
+        if rule == R_TRIPLE_QUOTE {
+            l.interp_delim = 0i32
+            let kind = StringKind.string()
+            let cont = l.snapshot_string_cont(.TripleQuote, kind, 0i32, range)
+            let payload = TokenPayload.StringOpen { style: .TripleQuote, kind: kind, delimiter_len: 0i32 }
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .StringText, payload, Option<LexContinuation>.Some(cont))
+        }
+        if rule == R_AT_QUOTE {
+            let kind = StringKind.string()
+            let cont = l.snapshot_string_cont(.Verbatim, kind, l.interp_delim, range)
+            let payload = TokenPayload.StringOpen { style: .Verbatim, kind: kind, delimiter_len: l.interp_delim }
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .StringText, payload, Option<LexContinuation>.Some(cont))
+        }
+        if rule == R_VERBATIM_INTERP {
+            let kind = StringKind.interpolated_first()
+            let cont = l.snapshot_string_cont(.Verbatim, kind, l.interp_delim, range)
+            let payload = TokenPayload.StringOpen { style: .Verbatim, kind: kind, delimiter_len: l.interp_delim }
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .StringText, payload, Option<LexContinuation>.Some(cont))
+        }
+        if rule == R_TRUEWHITE {
+            let cont = l.snapshot_token_cont()
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .WhitespaceTrivia, .None, Option<LexContinuation>.Some(cont))
+        }
+        if rule == R_OFFWHITE {
+            let (num, msg) = util.fscomp.lex_tabs_not_allowed()
+            l.add_error(num, msg, range)
+            let cont = l.snapshot_token_cont()
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .WhitespaceTrivia, .None, Option<LexContinuation>.Some(cont))
+        }
+        if rule == R_LINE_COMMENT {
+            let cont = match l.snapshot_token_cont() {
+                .Token { ifdef, nesting } => LexContinuation.SingleLineComment { ifdef: ifdef, nesting: nesting, n: 1i32, range: range },
+                _ => l.snapshot_token_cont(),
+            }
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LineCommentTrivia, .None, Option<LexContinuation>.Some(cont))
+        }
+        if rule >= R_BACKTICK_VALID && rule < R_BACKTICK_VALID + 4u32 {
+            let alt = rule - R_BACKTICK_VALID
+            if alt == 0u32 {
+                let content = l.slice(start_byte + 2u64, l.pos - 2u64)
+                let payload = l.identifier_payload(content, range)
+                return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .Identifier, payload, Option<LexContinuation>.None)
+            }
+            let (num, msg) = util.fscomp.lex_invalid_identifier()
+            l.add_error(num, msg, range)
+            let content = if alt == 1u32 {
+                l.slice(start_byte + 2u64, l.pos - 1u64)
+            } else if alt == 2u32 {
+                l.slice(start_byte + 2u64, l.pos)
+            } else { "" }
+            let payload = l.identifier_payload(content, range)
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .Identifier, payload, Option<LexContinuation>.None)
+        }
+        if rule == R_HASH_COLON {
+            if scol != 0i32 {
+                let (num, msg) = util.fscomp.lex_colon_directive_must_be_first()
+                l.add_error(num, msg, range)
+            }
+            let cont = l.snapshot_token_cont()
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .WhitespaceTrivia, .None, Option<LexContinuation>.Some(cont))
+        }
+        if rule >= R_PUNCT && rule < R_PUNCT + 64u32 {
+            let p = rule - R_PUNCT
+            return l.raw_punct_token(start_byte, sline, scol, p, range, text)
+        }
+        if rule >= R_OP_STARSTAR && rule <= R_OP_PREFIX {
+            let op_text = text
+            if rule == R_OP_GREATER {
+                if op_text.contains("$") {
+                    let msg = util.fscomp.lex_char_not_allowed_in_operator_names("$")
+                    l.add_error(0u32, msg, range)
+                }
+            } else {
+                if op_text.contains(":") {
+                    let msg = util.fscomp.lex_char_not_allowed_in_operator_names(":")
+                    l.add_error(0u32, msg, range)
+                }
+                if op_text.contains("$") {
+                    let msg = util.fscomp.lex_char_not_allowed_in_operator_names("$")
+                    l.add_error(0u32, msg, range)
+                }
+            }
+            let kind: TokenKind = match rule {
+                R_OP_STARSTAR => .InfixStarStarOperator,
+                R_OP_STARDIVMOD => .InfixStarDivideModuloOperator,
+                R_OP_PLUSMINUS => .PlusMinusOperator,
+                R_OP_ATHAT => .InfixAtHatOperator,
+                R_OP_COMPARE => .InfixCompareOperator,
+                R_OP_GREATER => .InfixCompareOperator,
+                R_OP_AMP => .InfixAmpersandOperator,
+                R_OP_BAR => .InfixBarOperator,
+                _ => .PrefixOperator,
+            }
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, kind, .Text(op_text), Option<LexContinuation>.None)
+        }
+        if rule == R_FUNKY {
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .FunkyOperatorName, .Text(text), Option<LexContinuation>.None)
+        }
+        if rule == R_HASH_IF || rule == R_HASH_ELSE || rule == R_HASH_ELIF || rule == R_HASH_ENDIF {
+            return l.raw_hash_directive(rule, start_byte, sline, scol, range, text)
+        }
+        if rule == R_HASH_IF_BARE || rule == R_HASH_ELIF_BARE {
+            if rule == R_HASH_IF_BARE {
+                let (num, msg) = util.fscomp.lex_hash_if_must_have_ident()
+                l.add_error(num, msg, range)
+            } else {
+                let (num, msg) = util.fscomp.lex_hash_elif_must_have_ident()
+                l.add_error(num, msg, range)
+            }
+            let cont = l.snapshot_token_cont()
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .WhitespaceTrivia, .None, Option<LexContinuation>.Some(cont))
+        }
+        if rule == R_WARN_DIRECTIVE {
+            if scol != 0i32 {
+                let (num, msg) = util.fscomp.lex_warn_directive_must_be_first()
+                l.add_error(num, msg, range)
+            }
+            let cont = match l.snapshot_token_cont() {
+                .Token { ifdef, nesting } => LexContinuation.EndLine { ifdef: ifdef, nesting: nesting, cont: EndLineContinuation.Token },
+                _ => l.snapshot_token_cont(),
+            }
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .WarnDirective, .None, Option<LexContinuation>.Some(cont))
+        }
+        // R_UNEXPECTED
+        let msg = util.fscomp.lex_unexpected_char(text)
+        let msg2 = msg.clone()
+        l.add_error(0u32, msg, range)
+        return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg2), Option<LexContinuation>.None)
+    }
+    result
+}
+
+priv fn Lexer.eof_token(l: Lexer) -> Token {
+    let range = lex_make_range(l.file_index, l.line, l.col, l.line, l.col)
+    Token {
+        range: range,
+        kind: .Eof,
+        text: "",
+        payload: .None,
+        cont: Option<LexContinuation>.None,
+    }
+}
+
+priv fn Lexer.raw_punct_token(mut l: Lexer, start_byte: u64, sline: i32, scol: i32, p: u32, range: util.Range, text: str) -> Token {
+    let kind: TokenKind = match p {
+        P_LQUOTE => .LQuote,
+        P_LQUOTE_RAW => .LQuote,
+        P_RQUOTE => .RQuote,
+        P_RQUOTE_RAW => .RQuote,
+        P_RQUOTE_BAR_RBRACE => .RQuoteBarRBrace,
+        P_RQUOTE_BAR_RBRACE_RAW => .RQuoteBarRBrace,
+        P_HASH => .Hash,
+        P_AMP => .Amp,
+        P_AMP_AMP => .AmpAmp,
+        P_BAR_BAR => .BarBar,
+        P_QUOTE => .Quote,
+        P_LPAREN => .LParen,
+        P_RPAREN => .RParen,
+        P_STAR => .Star,
+        P_COMMA => .Comma,
+        P_RARROW => .RArrow,
+        P_QMARK => .QMark,
+        P_QMARK_QMARK => .QMarkQMark,
+        P_DOT_DOT => .DotDot,
+        P_DOT_DOT_HAT => .DotDotHat,
+        P_DOT_DOT_DOT => .DotDotDot,
+        P_DOT => .Dot,
+        P_COLON => .Colon,
+        P_COLON_COLON => .ColonColon,
+        P_COLON_GREATER => .ColonGreater,
+        P_RQUOTE_DOT => .RQuoteDot,
+        P_RQUOTE_DOT_RAW => .RQuoteDot,
+        P_GREATER_BAR_RBRACK => .GreaterBarRBrack,
+        P_COLON_QMARK_GREATER => .ColonQMarkGreater,
+        P_COLON_QMARK => .ColonQMark,
+        P_COLON_EQUALS => .ColonEquals,
+        P_SEMI_SEMI => .SemicolonSemicolon,
+        P_SEMI => .Semicolon,
+        P_LARROW => .LArrow,
+        P_EQUALS => .Equals,
+        P_LBRACK => .LBrack,
+        P_LBRACK_BAR => .LBrackBar,
+        P_LBRACE_BAR => .LBraceBar,
+        P_LESS => .Less,
+        P_GREATER => .Greater,
+        P_GREATER_BAR_RBRACE => .GreaterBarRBrace,
+        P_LBRACK_LESS => .LBrackLess,
+        P_RBRACK => .RBrack,
+        P_BAR_RBRACK => .BarRBrack,
+        P_BAR_RBRACE => .BarRBrace,
+        P_GREATER_RBRACK => .GreaterRBrack,
+        P_LBRACE => .LBrace,
+        P_BAR => .Bar,
+        P_RBRACE => .RBrace,
+        P_DOLLAR => .Dollar,
+        P_PERCENT => .PercentOp,
+        P_PERCENT_PERCENT => .PercentOp,
+        P_MINUS => .Minus,
+        P_TILDE => .Reserved,
+        _ => .Unknown,
+    }
+    if p == P_TILDE {
+        let (num, msg) = util.fscomp.lex_invalid_identifier()
+        l.add_error(num, msg, range)
+        return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, kind, .None, Option<LexContinuation>.None)
+    }
+    if p == P_LBRACK_LESS || p == P_LBRACE || p == P_LBRACE_BAR {
+        let payload = TokenPayload.None
+        let cont = if p == P_LBRACE || p == P_LBRACE_BAR {
+            Option<LexContinuation>.Some(l.snapshot_token_cont())
+        } else if p == P_RBRACE || p == P_RQUOTE_BAR_RBRACE || p == P_RQUOTE_BAR_RBRACE_RAW {
+            Option<LexContinuation>.Some(l.snapshot_token_cont())
+        } else {
+            Option<LexContinuation>.None
+        }
+        return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, kind, payload, cont)
+    }
+    if p == P_RBRACE {
+        let cont = Option<LexContinuation>.Some(l.snapshot_token_cont())
+        return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, kind, .None, cont)
+    }
+    let payload: TokenPayload = match p {
+        P_LQUOTE | P_RQUOTE | P_LESS | P_GREATER => .Bool(false),
+        P_LQUOTE_RAW | P_RQUOTE_RAW | P_RQUOTE_DOT_RAW | P_RQUOTE_BAR_RBRACE_RAW => .Bool(true),
+        P_PERCENT | P_PERCENT_PERCENT => .Text(text.clone()),
+        _ => .None,
+    }
+    let cont = if p == P_RQUOTE_BAR_RBRACE || p == P_RQUOTE_BAR_RBRACE_RAW {
+        Option<LexContinuation>.Some(l.snapshot_token_cont())
+    } else { Option<LexContinuation>.None }
+    l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, kind, payload, cont)
+}
+
+priv fn Lexer.raw_hash_directive(mut l: Lexer, rule: u32, start_byte: u64, sline: i32, scol: i32, range: util.Range, text: str) -> Token {
+    if rule == R_HASH_IF {
+        if scol != 0i32 {
+            let (num, msg) = util.fscomp.lex_hash_if_must_be_first()
+            l.add_error(num, msg, range)
+        }
+        let (_is_true, _expr) = l.eval_ifdef_expression(text, sline, scol)
+        l.ifdef_stack.push(IfDefStackEntry { kind: .If, range: range })
+        let cont = match l.snapshot_token_cont() {
+            .Token { ifdef, nesting } => LexContinuation.EndLine { ifdef: ifdef, nesting: nesting, cont: EndLineContinuation.Token },
+            _ => l.snapshot_token_cont(),
+        }
+        return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .HashIf, .None, Option<LexContinuation>.Some(cont))
+    }
+    if rule == R_HASH_ELSE {
+        if l.ifdef_stack.len() == 0u64 {
+            let msg = util.fscomp.lex_hash_else_no_matching_if()
+            l.add_error(0u32, msg, range)
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg), Option<LexContinuation>.None)
+        }
+        let top_kind = l.ifdef_stack[l.ifdef_stack.len() - 1u64].kind
+        if top_kind is .Else {
+            let msg = util.fscomp.lex_hash_endif_required_for_else()
+            l.add_error(0u32, msg, range)
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg), Option<LexContinuation>.None)
+        }
+        if scol != 0i32 {
+            let (num, msg) = util.fscomp.lex_hash_else_must_be_first()
+            l.add_error(num, msg, range)
+        }
+        let top = l.ifdef_stack.len() - 1u64
+        l.ifdef_stack.truncate(top)
+        l.ifdef_stack.push(IfDefStackEntry { kind: .Else, range: range })
+        let cont = match l.snapshot_token_cont() {
+            .Token { ifdef, nesting } => LexContinuation.EndLine { ifdef: ifdef, nesting: nesting, cont: EndLineContinuation.IfDefSkip { n: 0i32, range: range } },
+            _ => l.snapshot_token_cont(),
+        }
+        return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .HashElse, .None, Option<LexContinuation>.Some(cont))
+    }
+    if rule == R_HASH_ELIF {
+        l.check_preprocessor_elif_lang(range)
+        if l.ifdef_stack.len() == 0u64 {
+            let msg = util.fscomp.lex_hash_elif_no_matching_if()
+            l.add_error(0u32, msg, range)
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg), Option<LexContinuation>.None)
+        }
+        let top_kind = l.ifdef_stack[l.ifdef_stack.len() - 1u64].kind
+        if top_kind is .Else {
+            let msg = util.fscomp.lex_hash_elif_after_else()
+            l.add_error(0u32, msg, range)
+            return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg), Option<LexContinuation>.None)
+        }
+        if scol != 0i32 {
+            let (num, msg) = util.fscomp.lex_hash_elif_must_be_first()
+            l.add_error(num, msg, range)
+        }
+        let (_e, _expr) = l.eval_ifdef_expression(text, sline, scol)
+        let top = l.ifdef_stack.len() - 1u64
+        l.ifdef_stack.truncate(top)
+        l.ifdef_stack.push(IfDefStackEntry { kind: .Elif, range: range })
+        let cont = match l.snapshot_token_cont() {
+            .Token { ifdef, nesting } => LexContinuation.EndLine { ifdef: ifdef, nesting: nesting, cont: EndLineContinuation.IfDefSkip { n: 0i32, range: range } },
+            _ => l.snapshot_token_cont(),
+        }
+        return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .HashElif, .None, Option<LexContinuation>.Some(cont))
+    }
+    // R_HASH_ENDIF
+    if l.ifdef_stack.len() == 0u64 {
+        let msg = util.fscomp.lex_hash_ending_no_matching_if()
+        l.add_error(0u32, msg, range)
+        return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg), Option<LexContinuation>.None)
+    }
+    if scol != 0i32 {
+        let (num, msg) = util.fscomp.lex_hash_endif_must_be_first()
+        l.add_error(num, msg, range)
+    }
+    let top = l.ifdef_stack.len() - 1u64
+    l.ifdef_stack.truncate(top)
+    let cont = match l.snapshot_token_cont() {
+        .Token { ifdef, nesting } => LexContinuation.EndLine { ifdef: ifdef, nesting: nesting, cont: EndLineContinuation.Token },
+        _ => l.snapshot_token_cont(),
+    }
+    l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .HashEndIf, .None, Option<LexContinuation>.Some(cont))
+}
+
+// ---------------------------------------------------------------------------
+// Skip-trivia / compilation mode (skip=true) scanner
+// ---------------------------------------------------------------------------
+
+priv fn Lexer.push_raw_newline_unit(mut buf: util.Utf16, l: Lexer, nl_len: u64) {
+    if nl_len == 2u64 { buf.push_unit(13u16) }
+    buf.push_unit(10u16)
+    let _ = l
+}
+
+priv fn Lexer.skip_line_rest(mut l: Lexer) -> bool {
+    // Skip from current position to and including the next newline. Returns false at EOF.
+    let running = true
+    while running {
+        if l.at_eof() { return false }
+        let nl = l.newline_len()
+        if nl > 0u64 {
+            l.advance_newline(nl)
+            return true
+        }
+        let sl = scalar_len_at(l.source, l.pos)
+        l.advance_plain(sl)
+    }
+    false
+}
+
+priv fn Lexer.skip_regular_string_in_comment(mut l: Lexer) {
+    // Position is just after the opening '"'.
+    let running = true
+    while running {
+        if l.at_eof() { return }
+        if l.source.byte(l.pos) == 34u8 {
+            l.advance_plain(1u64)
+            return
+        }
+        if l.source.byte(l.pos) == 92u8 {
+            let q = l.pos + 1u64
+            if q < l.source.len() && l.source.byte(q) == 10u8 {
+                l.advance_plain(1u64)
+                l.advance_newline(1u64)
+                let w = match_anywhite_run(l.source, l.pos)
+                l.advance_plain(w)
+            } else if q < l.source.len() && l.source.byte(q) == 13u8 && q + 1u64 < l.source.len() && l.source.byte(q + 1u64) == 10u8 {
+                l.advance_plain(1u64)
+                l.advance_newline(2u64)
+                let w = match_anywhite_run(l.source, l.pos)
+                l.advance_plain(w)
+            } else if q < l.source.len() && is_escape_char_letter(l.source.byte(q)) {
+                l.advance_plain(2u64)
+            } else {
+                l.advance_plain(1u64)
+            }
+            continue
+        }
+        let nl = l.newline_len()
+        if nl > 0u64 {
+            l.advance_newline(nl)
+        } else {
+            l.advance_plain(scalar_len_at(l.source, l.pos))
+        }
+    }
+}
+
+priv fn Lexer.skip_triple_string_in_comment(mut l: Lexer) {
+    // Position is just after the opening """.
+    let running = true
+    while running {
+        if l.at_eof() { return }
+        let s = l.source
+        if l.pos + 2u64 < s.len() && s.byte(l.pos) == 34u8 && s.byte(l.pos + 1u64) == 34u8 && s.byte(l.pos + 2u64) == 34u8 {
+            l.advance_plain(3u64)
+            return
+        }
+        let nl = l.newline_len()
+        if nl > 0u64 {
+            l.advance_newline(nl)
+        } else {
+            l.advance_plain(scalar_len_at(s, l.pos))
+        }
+    }
+}
+
+priv fn Lexer.skip_verbatim_string_in_comment(mut l: Lexer) {
+    // Position is just after the opening @".
+    let running = true
+    while running {
+        if l.at_eof() { return }
+        let s = l.source
+        if s.byte(l.pos) == 34u8 {
+            if l.pos + 1u64 < s.len() && s.byte(l.pos + 1u64) == 34u8 {
+                l.advance_plain(2u64)
+            } else {
+                l.advance_plain(1u64)
+                return
+            }
+        } else {
+            let nl = l.newline_len()
+            if nl > 0u64 { l.advance_newline(nl) } else { l.advance_plain(scalar_len_at(s, l.pos)) }
+        }
+    }
+}
+
+priv fn Lexer.skip_block_comment(mut l: Lexer) -> bool {
+    // Position is just after the opening "(*". Returns false on EOF before closing.
+    let depth = 1i32
+    while l.pos < l.source.len() && depth > 0i32 {
+        let s = l.source
+        let b = s.byte(l.pos)
+        if b == 40u8 && l.pos + 2u64 < s.len() && s.byte(l.pos + 1u64) == 42u8 && s.byte(l.pos + 2u64) == 41u8 {
+            l.advance_plain(3u64)
+        } else if b == 40u8 && l.pos + 1u64 < s.len() && s.byte(l.pos + 1u64) == 42u8 {
+            l.advance_plain(2u64)
+            depth += 1i32
+        } else if b == 42u8 && l.pos + 1u64 < s.len() && s.byte(l.pos + 1u64) == 41u8 {
+            l.advance_plain(2u64)
+            depth -= 1i32
+        } else if b == 34u8 {
+            if l.pos + 2u64 < s.len() && s.byte(l.pos + 1u64) == 34u8 && s.byte(l.pos + 2u64) == 34u8 {
+                l.advance_plain(3u64)
+                l.skip_triple_string_in_comment()
+            } else {
+                l.advance_plain(1u64)
+                l.skip_regular_string_in_comment()
+            }
+        } else if b == 64u8 && l.pos + 1u64 < s.len() && s.byte(l.pos + 1u64) == 34u8 {
+            l.advance_plain(2u64)
+            l.skip_verbatim_string_in_comment()
+        } else if b == 39u8 {
+            let cl = match_simple_char(s, l.pos)
+            if cl > 0u64 {
+                l.advance_plain(cl)
+            } else {
+                l.advance_plain(1u64)
+            }
+        } else {
+            let nl = l.newline_len()
+            if nl > 0u64 {
+                l.advance_newline(nl)
+            } else {
+                l.advance_plain(scalar_len_at(s, l.pos))
+            }
+        }
+    }
+    depth == 0i32
+}
+
+// -- String literal finish / scanners ----------------------------------------
+
+priv fn Lexer.finish_string_token(
+    mut l: Lexer,
+    start_byte: u64,
+    sline: i32,
+    scol: i32,
+    buf: util.Utf16,
+    style: StringStyle,
+    kind: StringKind,
+    delim: i32,
+    is_part: bool,
+) -> Token {
+    let cont = Option<LexContinuation>.Some(l.snapshot_token_cont())
+    if kind.is_byte_string {
+        let count_units = buf.unit_len()
+        let larger_one = 0i32
+        let larger_127 = 0i32
+        let bytes = Vec.with_capacity<u8>(count_units)
+        let i = 0u64
+        while i < count_units {
+            let u = buf.code_unit_at(i)
+            if u > 255u16 {
+                larger_one += 1i32
+            } else if u > 127u16 {
+                larger_127 += 1i32
+            }
+            bytes.push((u & 0xFFu16).to_u8())
+            i += 1u64
+        }
+        let range = lex_make_range(l.file_index, sline, scol, l.line, l.col)
+        if kind.is_interpolated {
+            let (num, msg) = util.fscomp.lex_byte_string_may_not_be_interpolated()
+            l.add_error(num, msg, range)
+        } else {
+            if larger_one > 0i32 {
+                let (num, msg) = util.fscomp.lex_byte_array_cannot_encode(larger_one)
+                l.add_error(num, msg, range)
+            }
+            if larger_127 > 0i32 {
+                let (num, msg) = util.fscomp.lex_byte_array_outisde_ascii(larger_127)
+                l.add_warning(num, msg, range)
+            }
+        }
+        let payload = TokenPayload.ByteArrayPart { bytes: bytes, style: style }
+        return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .ByteArray, payload, cont)
+    }
+    if kind.is_interpolated {
+        let tkind: TokenKind = if kind.is_interpolated_first {
+            if is_part { .InterpStringBeginPart } else { .InterpStringBeginEnd }
+        } else if is_part {
+            .InterpStringPart
+        } else {
+            .InterpStringEnd
+        }
+        let payload = TokenPayload.StringPart {
+            value: buf.clone(),
+            style: style,
+            kind: kind,
+            delimiter_len: delim,
+        }
+        return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, tkind, payload, cont)
+    }
+    let payload = TokenPayload.StringPart {
+        value: buf.clone(),
+        style: style,
+        kind: kind,
+        delimiter_len: delim,
+    }
+    l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .String, payload, cont)
+}
+
+priv fn Lexer.push_brace_open_nest(mut l: Lexer, style: StringStyle, delim: i32, range: util.Range) {
+    l.string_nest.push(StringNestEntry {
+        counter: 1i32,
+        style: style,
+        delim_len: delim,
+        has_alt_range: false,
+        alt_range: util.Range.zero(),
+        start_range: range,
+    })
+}
+
+priv fn Lexer.scan_regular_string(mut l: Lexer, start_byte: u64, sline: i32, scol: i32, style: StringStyle, kind_in: StringKind, delim: i32) -> Token {
+    let kind = StringKind {
+        is_byte_string: kind_in.is_byte_string,
+        is_interpolated: kind_in.is_interpolated,
+        is_interpolated_first: kind_in.is_interpolated_first,
+    }
+    let buf = util.Utf16.new()
+    let running = true
+    while running {
+        if l.at_eof() {
+            return l.eof_token()
+        }
+        let s = l.source
+        let b = s.byte(l.pos)
+        if b == 34u8 { // '"'
+            let byte_suffix = l.pos + 1u64 < s.len() && s.byte(l.pos + 1u64) == 66u8
+            let at_line = l.line
+            let at_col = l.col
+            let at_byte = l.pos
+            if byte_suffix { l.advance_plain(2u64) } else { l.advance_plain(1u64) }
+            let _ = at_line
+            let _ = at_col
+            let _ = at_byte
+            if byte_suffix { kind.is_byte_string = true }
+            return l.finish_string_token(start_byte, sline, scol, buf, style, kind, delim, false)
+        }
+        if b == 92u8 { // backslash
+            let q = l.pos + 1u64
+            if q < s.len() && s.byte(q) == 10u8 {
+                l.advance_plain(1u64)
+                l.advance_newline(1u64)
+                let w = match_anywhite_run(s, l.pos)
+                l.advance_plain(w)
+                continue
+            }
+            if q < s.len() && s.byte(q) == 13u8 && q + 1u64 < s.len() && s.byte(q + 1u64) == 10u8 {
+                l.advance_plain(1u64)
+                l.advance_newline(2u64)
+                let w = match_anywhite_run(s, l.pos)
+                l.advance_plain(w)
+                continue
+            }
+            if q < s.len() && is_escape_char_letter(s.byte(q)) {
+                buf.push_unit(escape_simple(s.byte(q)).to_u16())
+                l.advance_plain(2u64)
+                continue
+            }
+            // trigraph \ddd
+            if q + 3u64 <= s.len() && is_ascii_digit_byte(s.byte(q)) && is_ascii_digit_byte(s.byte(q + 1u64)) && is_ascii_digit_byte(s.byte(q + 2u64)) {
+                let d0 = (s.byte(q) - 48u8).to_u32()
+                let d1 = (s.byte(q + 1u64) - 48u8).to_u32()
+                let d2 = (s.byte(q + 2u64) - 48u8).to_u32()
+                let x = d0 * 100u32 + d1 * 10u32 + d2
+                if x > 255u32 {
+                    let lit = l.slice(l.pos, l.pos + 4u64)
+                    let wrapped = x % 256u32
+                    let wnum = wrapped
+                    let mut_str = "\\"
+                    if wnum < 100u32 { mut_str.push("0") }
+                    if wnum < 10u32 { mut_str.push("0") }
+                    std.text.push_u64(mut mut_str, wnum.to_u64())
+                    let (num, msg) = util.fscomp.lex_invalid_char_literal_in_string(lit, mut_str)
+                    l.add_warning(num, msg, lex_make_range(l.file_index, l.line, l.col, l.line, l.col + 4i32))
+                }
+                buf.push_unit((x % 256u32).to_u16())
+                l.advance_plain(4u64)
+                continue
+            }
+            // hexGraphShort \xHH
+            if q + 2u64 < s.len() && s.byte(q) == 120u8 && is_ascii_hex_byte(s.byte(q + 1u64)) && is_ascii_hex_byte(s.byte(q + 2u64)) && s.byte(q + 3u64) == 39u8 {
+                // unreachable guard (char literal) - strings handle below without quote requirement
+            }
+            if q + 2u64 <= s.len() && s.byte(q) == 120u8 && q + 2u64 < s.len() && is_ascii_hex_byte(s.byte(q + 1u64)) && is_ascii_hex_byte(s.byte(q + 2u64)) {
+                let v = hex_val(s, q + 1u64, 2u64)
+                buf.push_unit(v.to_u16())
+                l.advance_plain(4u64)
+                continue
+            }
+            // unicodeGraphShort \uHHHH
+            if q + 4u64 <= s.len() && s.byte(q) == 117u8
+                && is_ascii_hex_byte(s.byte(q + 1u64)) && is_ascii_hex_byte(s.byte(q + 2u64))
+                && is_ascii_hex_byte(s.byte(q + 3u64)) && is_ascii_hex_byte(s.byte(q + 4u64))
+            {
+                let v = hex_val(s, q + 1u64, 4u64)
+                buf.push_unit(v.to_u16())
+                l.advance_plain(6u64)
+                continue
+            }
+            // unicodeGraphLong \UHHHHHHHH
+            if q + 8u64 <= s.len() && s.byte(q) == 85u8 {
+                let ok = is_ascii_hex_byte(s.byte(q + 1u64)) && is_ascii_hex_byte(s.byte(q + 2u64))
+                    && is_ascii_hex_byte(s.byte(q + 3u64)) && is_ascii_hex_byte(s.byte(q + 4u64))
+                    && is_ascii_hex_byte(s.byte(q + 5u64)) && is_ascii_hex_byte(s.byte(q + 6u64))
+                    && is_ascii_hex_byte(s.byte(q + 7u64)) && is_ascii_hex_byte(s.byte(q + 8u64))
+                if ok {
+                    let high = hex_val(s, q + 1u64, 4u64)
+                    let low = hex_val(s, q + 5u64, 4u64)
+                    if high == 0u32 {
+                        buf.push_unit(low.to_u16())
+                    } else if high > 0x10u32 {
+                        let hex_chars = l.slice(q + 1u64, q + 9u64)
+                        let (num, msg) = util.fscomp.lex_invalid_unicode_literal(hex_chars)
+                        l.add_error(num, msg, lex_make_range(l.file_index, l.line, l.col, l.line, l.col + 10i32))
+                    } else {
+                        let cp = high * 0x10000u32 + low
+                        let v = cp - 0x10000u32
+                        buf.push_unit((0xD800u32 + (v >> 10u32)).to_u16())
+                        buf.push_unit((0xDC00u32 + (v & 0x3FFu32)).to_u16())
+                    }
+                    l.advance_plain(10u64)
+                    continue
+                }
+            }
+            // Unknown escape: fallback generic character.
+            buf.push_unit(92u16)
+            l.advance_plain(1u64)
+            continue
+        }
+        // Braces ({{ / {.)
+        if b == 123u8 {
+            if l.pos + 1u64 < s.len() && s.byte(l.pos + 1u64) == 123u8 {
+                l.advance_plain(2u64)
+                if kind.is_interpolated {
+                    buf.push_unit(123u16)
+                } else {
+                    buf.push_unit(123u16)
+                    buf.push_unit(123u16)
+                }
+                continue
+            }
+            let bline = l.line
+            let bcol = l.col
+            let bbyte = l.pos
+            l.advance_plain(1u64)
+            if kind.is_interpolated {
+                let m2 = lex_make_range(l.file_index, bline, bcol, l.line, l.col)
+                l.push_brace_open_nest(style, delim, m2)
+                let _ = bbyte
+                return l.finish_string_token(start_byte, sline, scol, buf, style, kind, delim, true)
+            }
+            buf.push_unit(123u16)
+            continue
+        }
+        if b == 125u8 {
+            if l.pos + 1u64 < s.len() && s.byte(l.pos + 1u64) == 125u8 {
+                l.advance_plain(2u64)
+                if kind.is_interpolated {
+                    buf.push_unit(125u16)
+                } else {
+                    buf.push_unit(125u16)
+                    buf.push_unit(125u16)
+                }
+                continue
+            }
+            if kind.is_interpolated {
+                let eline = l.line
+                let ecol = l.col
+                l.advance_plain(1u64)
+                let (num, msg) = util.fscomp.lex_r_brace_in_interpolated_string()
+                l.add_error(num, msg, lex_make_range(l.file_index, eline, ecol, l.line, l.col))
+                continue
+            }
+            buf.push_unit(125u16)
+            l.advance_plain(1u64)
+            continue
+        }
+        let nl = l.newline_len()
+        if nl > 0u64 {
+            if nl == 2u64 { buf.push_unit(13u16) }
+            buf.push_unit(10u16)
+            l.advance_newline(nl)
+            continue
+        }
+        // Any other scalar character is literal string content.
+        let cp = scalar_at(s, l.pos)
+        buf.push_code_point(cp)
+        l.advance_plain(scalar_len_at(s, l.pos))
+    }
+    l.eof_token()
+}
+
+priv fn Lexer.scan_verbatim_string(mut l: Lexer, start_byte: u64, sline: i32, scol: i32, style: StringStyle, kind_in: StringKind, delim: i32) -> Token {
+    let kind = StringKind {
+        is_byte_string: kind_in.is_byte_string,
+        is_interpolated: kind_in.is_interpolated,
+        is_interpolated_first: kind_in.is_interpolated_first,
+    }
+    let buf = util.Utf16.new()
+    let running = true
+    while running {
+        if l.at_eof() { return l.eof_token() }
+        let s = l.source
+        let b = s.byte(l.pos)
+        if b == 34u8 {
+            if l.pos + 1u64 < s.len() && s.byte(l.pos + 1u64) == 34u8 {
+                buf.push_unit(34u16)
+                l.advance_plain(2u64)
+                continue
+            }
+            let byte_suffix = l.pos + 1u64 < s.len() && s.byte(l.pos + 1u64) == 66u8
+            if byte_suffix { l.advance_plain(2u64) } else { l.advance_plain(1u64) }
+            if byte_suffix { kind.is_byte_string = true }
+            return l.finish_string_token(start_byte, sline, scol, buf, style, kind, delim, false)
+        }
+        if b == 123u8 {
+            if l.pos + 1u64 < s.len() && s.byte(l.pos + 1u64) == 123u8 {
+                l.advance_plain(2u64)
+                if kind.is_interpolated { buf.push_unit(123u16) } else { buf.push_unit(123u16); buf.push_unit(123u16) }
+                continue
+            }
+            let bline = l.line
+            let bcol = l.col
+            l.advance_plain(1u64)
+            if kind.is_interpolated {
+                let m2 = lex_make_range(l.file_index, bline, bcol, l.line, l.col)
+                l.push_brace_open_nest(style, delim, m2)
+                return l.finish_string_token(start_byte, sline, scol, buf, style, kind, delim, true)
+            }
+            buf.push_unit(123u16)
+            continue
+        }
+        if b == 125u8 {
+            if l.pos + 1u64 < s.len() && s.byte(l.pos + 1u64) == 125u8 {
+                l.advance_plain(2u64)
+                if kind.is_interpolated { buf.push_unit(125u16) } else { buf.push_unit(125u16); buf.push_unit(125u16) }
+                continue
+            }
+            if kind.is_interpolated {
+                let eline = l.line
+                let ecol = l.col
+                l.advance_plain(1u64)
+                let (num, msg) = util.fscomp.lex_r_brace_in_interpolated_string()
+                l.add_error(num, msg, lex_make_range(l.file_index, eline, ecol, l.line, l.col))
+                continue
+            }
+            buf.push_unit(125u16)
+            l.advance_plain(1u64)
+            continue
+        }
+        let nl = l.newline_len()
+        if nl > 0u64 {
+            if nl == 2u64 { buf.push_unit(13u16) }
+            buf.push_unit(10u16)
+            l.advance_newline(nl)
+            continue
+        }
+        let cp = scalar_at(s, l.pos)
+        buf.push_code_point(cp)
+        l.advance_plain(scalar_len_at(s, l.pos))
+    }
+    l.eof_token()
+}
+
+priv fn Lexer.scan_triple_string(mut l: Lexer, start_byte: u64, sline: i32, scol: i32, style: StringStyle, kind_in: StringKind, delim: i32) -> Token {
+    let kind = StringKind {
+        is_byte_string: kind_in.is_byte_string,
+        is_interpolated: kind_in.is_interpolated,
+        is_interpolated_first: kind_in.is_interpolated_first,
+    }
+    let buf = util.Utf16.new()
+    let running = true
+    while running {
+        if l.at_eof() { return l.eof_token() }
+        let s = l.source
+        if l.pos + 2u64 < s.len() && s.byte(l.pos) == 34u8 && s.byte(l.pos + 1u64) == 34u8 && s.byte(l.pos + 2u64) == 34u8 {
+            let byte_suffix = l.pos + 3u64 < s.len() && s.byte(l.pos + 3u64) == 66u8
+            if byte_suffix { l.advance_plain(4u64) } else { l.advance_plain(3u64) }
+            if byte_suffix { kind.is_byte_string = true }
+            l.interp_delim = 0i32
+            return l.finish_string_token(start_byte, sline, scol, buf, style, kind, delim, false)
+        }
+        let b = s.byte(l.pos)
+        if b == 123u8 {
+            if l.pos + 1u64 < s.len() && s.byte(l.pos + 1u64) == 123u8 {
+                l.advance_plain(2u64)
+                if kind.is_interpolated { buf.push_unit(123u16) } else { buf.push_unit(123u16); buf.push_unit(123u16) }
+                continue
+            }
+            let bline = l.line
+            let bcol = l.col
+            l.advance_plain(1u64)
+            if kind.is_interpolated {
+                let m2 = lex_make_range(l.file_index, bline, bcol, l.line, l.col)
+                l.push_brace_open_nest(style, delim, m2)
+                return l.finish_string_token(start_byte, sline, scol, buf, style, kind, delim, true)
+            }
+            buf.push_unit(123u16)
+            continue
+        }
+        if b == 125u8 {
+            if l.pos + 1u64 < s.len() && s.byte(l.pos + 1u64) == 125u8 {
+                l.advance_plain(2u64)
+                if kind.is_interpolated { buf.push_unit(125u16) } else { buf.push_unit(125u16); buf.push_unit(125u16) }
+                continue
+            }
+            if kind.is_interpolated {
+                let eline = l.line
+                let ecol = l.col
+                l.advance_plain(1u64)
+                let (num, msg) = util.fscomp.lex_r_brace_in_interpolated_string()
+                l.add_error(num, msg, lex_make_range(l.file_index, eline, ecol, l.line, l.col))
+                continue
+            }
+            buf.push_unit(125u16)
+            l.advance_plain(1u64)
+            continue
+        }
+        let nl = l.newline_len()
+        if nl > 0u64 {
+            if nl == 2u64 { buf.push_unit(13u16) }
+            buf.push_unit(10u16)
+            l.advance_newline(nl)
+            continue
+        }
+        let cp = scalar_at(s, l.pos)
+        buf.push_code_point(cp)
+        l.advance_plain(scalar_len_at(s, l.pos))
+    }
+    l.eof_token()
+}
+
+priv fn Lexer.scan_extended_string(mut l: Lexer, start_byte: u64, sline: i32, scol: i32, style: StringStyle, kind_in: StringKind, delim_in: i32) -> Token {
+    let kind = StringKind {
+        is_byte_string: kind_in.is_byte_string,
+        is_interpolated: kind_in.is_interpolated,
+        is_interpolated_first: kind_in.is_interpolated_first,
+    }
+    let delim = delim_in
+    let buf = util.Utf16.new()
+    let running = true
+    while running {
+        if l.at_eof() { return l.eof_token() }
+        let s = l.source
+        if l.pos + 2u64 < s.len() && s.byte(l.pos) == 34u8 && s.byte(l.pos + 1u64) == 34u8 && s.byte(l.pos + 2u64) == 34u8 {
+            l.advance_plain(3u64)
+            l.interp_delim = 0i32
+            return l.finish_string_token(start_byte, sline, scol, buf, style, kind, delim, false)
+        }
+        let b = s.byte(l.pos)
+        if b == 37u8 { // '%' run
+            let run = 0u64
+            while l.pos + run < s.len() && s.byte(l.pos + run) == 37u8 { run += 1u64 }
+            let rline = l.line
+            let rcol = l.col
+            l.advance_plain(run)
+            let m2 = lex_make_range(l.file_index, rline, rcol, l.line, l.col)
+            let num_percents = run.to_i32()
+            let max_percents = 2i32 * delim - 1i32
+            if num_percents > max_percents {
+                let (num, msg) = util.fscomp.lex_too_many_percents_in_triple_quote()
+                l.add_error(num, msg, m2)
+            } else {
+                let emit = if num_percents < delim { 2i32 * num_percents } else { 2i32 * (num_percents - delim) + 1i32 }
+                let k = 0i32
+                while k < emit {
+                    buf.push_unit(37u16)
+                    k += 1i32
+                }
+            }
+            continue
+        }
+        if b == 123u8 { // '{' run
+            let run = 0u64
+            while l.pos + run < s.len() && s.byte(l.pos + run) == 123u8 { run += 1u64 }
+            let rline = l.line
+            let rcol = l.col
+            l.advance_plain(run)
+            let m2 = lex_make_range(l.file_index, rline, rcol, l.line, l.col)
+            let nb = run.to_i32()
+            let max_b = 2i32 * delim - 1i32
+            if nb > max_b {
+                l.string_nest.push(StringNestEntry {
+                    counter: 1i32,
+                    style: style,
+                    delim_len: delim,
+                    has_alt_range: false,
+                    alt_range: util.Range.zero(),
+                    start_range: m2,
+                })
+                let (num, msg) = util.fscomp.lex_too_many_l_braces_in_triple_quote()
+                l.add_error(num, msg, m2)
+                return l.finish_string_token(start_byte, sline, scol, buf, style, kind, delim, true)
+            }
+            if nb < delim {
+                let k = 0i32
+                while k < nb {
+                    buf.push_unit(123u16)
+                    k += 1i32
+                }
+                continue
+            }
+            let extra = nb - delim
+            let k = 0i32
+            while k < extra {
+                buf.push_unit(123u16)
+                k += 1i32
+            }
+            l.string_nest.push(StringNestEntry {
+                counter: 1i32,
+                style: style,
+                delim_len: delim,
+                has_alt_range: false,
+                alt_range: util.Range.zero(),
+                start_range: m2,
+            })
+            return l.finish_string_token(start_byte, sline, scol, buf, style, kind, delim, true)
+        }
+        if b == 125u8 { // '}' run
+            let run = 0u64
+            while l.pos + run < s.len() && s.byte(l.pos + run) == 125u8 { run += 1u64 }
+            let rline = l.line
+            let rcol = l.col
+            l.advance_plain(run)
+            let m2 = lex_make_range(l.file_index, rline, rcol, l.line, l.col)
+            let nb = run.to_i32()
+            if delim > nb {
+                let k = 0i32
+                while k < nb {
+                    buf.push_unit(125u16)
+                    k += 1i32
+                }
+                continue
+            }
+            let (num, msg) = util.fscomp.lex_unmatched_r_braces_in_triple_quote()
+            l.add_error(num, msg, m2)
+            continue
+        }
+        let nl = l.newline_len()
+        if nl > 0u64 {
+            if nl == 2u64 { buf.push_unit(13u16) }
+            buf.push_unit(10u16)
+            l.advance_newline(nl)
+            continue
+        }
+        let cp = scalar_at(s, l.pos)
+        buf.push_code_point(cp)
+        l.advance_plain(scalar_len_at(s, l.pos))
+    }
+    l.eof_token()
+}
+
+priv fn Lexer.scan_string_by_style(mut l: Lexer, start_byte: u64, sline: i32, scol: i32, style: StringStyle, kind: StringKind, delim: i32) -> Token {
+    if style is .ExtendedInterpolated {
+        l.scan_extended_string(start_byte, sline, scol, style, kind, delim)
+    } else if style is .Verbatim {
+        l.scan_verbatim_string(start_byte, sline, scol, style, kind, delim)
+    } else if style is .TripleQuote {
+        l.scan_triple_string(start_byte, sline, scol, style, kind, delim)
+    } else {
+        l.scan_regular_string(start_byte, sline, scol, style, kind, delim)
+    }
+}
+
+// -- Endline and inactive-code skipping -------------------------------------
+
+priv fn Lexer.endline_kind(mut l: Lexer) -> i32 {
+    // 0 = eof, 1 = newline consumed, 2 = junk consumed (+ error recorded)
+    if l.at_eof() { return 0i32 }
+    let nl = l.newline_len()
+    if nl > 0u64 {
+        l.advance_newline(nl)
+        return 1i32
+    }
+    let sline = l.line
+    let scol = l.col
+    let s = l.source
+    if s.byte(l.pos) == 13u8 {
+        l.advance_plain(1u64)
+    } else {
+        while l.pos < s.len() {
+            let b = s.byte(l.pos)
+            if b == 10u8 || b == 13u8 { break }
+            l.advance_plain(scalar_len_at(s, l.pos))
+        }
+    }
+    let range = lex_make_range(l.file_index, sline, scol, l.line, l.col)
+    let pair = util.fscomp.pplex_expected_single_line_comment()
+    let (num, msg) = pair
+    l.add_error(num, msg, range)
+    2i32
+}
+
+priv fn Lexer.after_endline_active(mut l: Lexer) -> Token {
+    let k = l.endline_kind()
+    if k == 0i32 { return l.eof_token() }
+    l.scan_active_token_skip()
+}
+
+priv fn Lexer.after_endline_inactive(mut l: Lexer, n: i32, m: util.Range) -> Token {
+    let k = l.endline_kind()
+    if k == 0i32 { return l.eof_token() }
+    if k == 1i32 { return l.skip_inactive(n, m) }
+    l.scan_active_token_skip()
+}
+
+priv fn Lexer.skip_inactive(mut l: Lexer, n_in: i32, m_in: util.Range) -> Token {
+    let n = n_in
+    let m = m_in
+    let _ = m
+    while l.pos < l.source.len() {
+        // At line start; check for conditional directives including leading whitespace.
+        let s = l.source
+        let m_endif = match_hash_else_full(s, l.pos, true)
+        let m_else = match_hash_else_full(s, l.pos, false)
+        let m_elif = match_hash_if_full(s, l.pos, 5u64)
+        let m_if = match_hash_if_full(s, l.pos, 3u64)
+        if m_if > 0u64 && m_if >= m_elif && m_if >= m_else && m_if >= m_endif {
+            let sline = l.line
+            let scol = l.col
+            let start_byte = l.pos
+            let lexed = l.slice(start_byte, start_byte + m_if)
+            let end_col = scol + utf16_len_of_utf8_slice(s, start_byte, start_byte + m_if).to_i32()
+            let range = lex_make_range(l.file_index, sline, scol, sline, end_col)
+            l.advance_plain(m_if)
+            let (_e, expr) = l.eval_ifdef_expression(lexed.clone(), sline, scol)
+            l.store.save_if_hash(lexed, expr, range)
+            return l.after_endline_inactive(n + 1i32, range)
+        }
+        if m_else > 0u64 && m_else >= m_elif && m_else >= m_endif {
+            let sline = l.line
+            let scol = l.col
+            let start_byte = l.pos
+            let lexed = l.slice(start_byte, start_byte + m_else)
+            let end_col = scol + utf16_len_of_utf8_slice(s, start_byte, start_byte + m_else).to_i32()
+            let range = lex_make_range(l.file_index, sline, scol, sline, end_col)
+            l.advance_plain(m_else)
+            if n > 0i32 {
+                l.store.save_else_hash(lexed, range)
+                return l.after_endline_inactive(n, range)
+            }
+            if l.ifdef_stack.len() == 0u64 {
+                let msg = util.fscomp.lex_hash_else_no_matching_if()
+                l.add_error(0u32, msg, range)
+                return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg), Option<LexContinuation>.None)
+            }
+            let top_idx = l.ifdef_stack.len() - 1u64
+            let top_kind = l.ifdef_stack[top_idx].kind
+            if top_kind is .Else {
+                let msg = util.fscomp.lex_hash_endif_required_for_else()
+                l.add_error(0u32, msg, range)
+                return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg), Option<LexContinuation>.None)
+            }
+            l.store.save_else_hash(lexed, range)
+            if top_kind is .If {
+                l.ifdef_stack[top_idx] = IfDefStackEntry { kind: .Else, range: range }
+                return l.after_endline_active()
+            }
+            // top_kind is .Elif: a branch was already taken, #else stays inactive
+            l.ifdef_stack[top_idx] = IfDefStackEntry { kind: .Else, range: range }
+            return l.after_endline_inactive(0i32, range)
+        }
+        if m_elif > 0u64 && m_elif >= m_endif {
+            let sline = l.line
+            let scol = l.col
+            let start_byte = l.pos
+            let lexed = l.slice(start_byte, start_byte + m_elif)
+            let end_col = scol + utf16_len_of_utf8_slice(s, start_byte, start_byte + m_elif).to_i32()
+            let range = lex_make_range(l.file_index, sline, scol, sline, end_col)
+            l.advance_plain(m_elif)
+            l.check_preprocessor_elif_lang(range)
+            let (cond, expr) = l.eval_ifdef_expression(lexed.clone(), sline, scol)
+            if n > 0i32 {
+                l.store.save_elif_hash(lexed, expr, range)
+                return l.after_endline_inactive(n, range)
+            }
+            if l.ifdef_stack.len() == 0u64 {
+                let msg = util.fscomp.lex_hash_elif_no_matching_if()
+                l.add_error(0u32, msg, range)
+                return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg), Option<LexContinuation>.None)
+            }
+            let top_idx = l.ifdef_stack.len() - 1u64
+            let top_kind = l.ifdef_stack[top_idx].kind
+            if top_kind is .Else {
+                let msg = util.fscomp.lex_hash_elif_after_else()
+                l.add_error(0u32, msg, range)
+                return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg), Option<LexContinuation>.None)
+            }
+            l.store.save_elif_hash(lexed, expr, range)
+            if top_kind is .If {
+                if cond {
+                    l.ifdef_stack[top_idx] = IfDefStackEntry { kind: .Elif, range: range }
+                    return l.after_endline_active()
+                }
+                return l.after_endline_inactive(0i32, range)
+            }
+            // top_kind is .Elif: prior branch taken, stays inactive
+            return l.after_endline_inactive(0i32, range)
+        }
+        if m_endif > 0u64 {
+            let sline = l.line
+            let scol = l.col
+            let start_byte = l.pos
+            let lexed = l.slice(start_byte, start_byte + m_endif)
+            let end_col = scol + utf16_len_of_utf8_slice(s, start_byte, start_byte + m_endif).to_i32()
+            let range = lex_make_range(l.file_index, sline, scol, sline, end_col)
+            l.advance_plain(m_endif)
+            if n > 0i32 {
+                l.store.save_endif_hash(lexed, range)
+                return l.after_endline_inactive(n - 1i32, range)
+            }
+            if l.ifdef_stack.len() == 0u64 {
+                let msg = util.fscomp.lex_hash_ending_no_matching_if()
+                l.add_error(0u32, msg, range)
+                return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg), Option<LexContinuation>.None)
+            }
+            l.store.save_endif_hash(lexed, range)
+            let top_idx = l.ifdef_stack.len() - 1u64
+            l.ifdef_stack.truncate(top_idx)
+            return l.after_endline_active()
+        }
+        // Skip the rest of this inactive line (no directives at line start).
+        let skipping = true
+        while skipping && l.pos < l.source.len() {
+            let nl = l.newline_len()
+            if nl > 0u64 {
+                l.advance_newline(nl)
+                // end of line
+                break
+            }
+            l.advance_plain(scalar_len_at(l.source, l.pos))
+        }
+    }
+    l.eof_token()
+}
+
+// -- Active skip=true token scanning ----------------------------------------
+
+priv fn Lexer.scan_active_token_skip(mut l: Lexer) -> Token {
+    let running = true
+    while running {
+        if l.at_eof() { return l.eof_token() }
+        let start_byte = l.pos
+        let sline = l.line
+        let scol = l.col
+        let m = l.raw_candidate(l.pos)
+        let rule = m.rule
+        let match_len = m.len
+
+        if rule == R_TRUEWHITE {
+            l.advance_plain(match_len)
+            continue
+        }
+        if rule == R_OFFWHITE {
+            let rline = l.line
+            let rcol = l.col
+            l.advance_plain(match_len)
+            let (num, msg) = util.fscomp.lex_tabs_not_allowed()
+            l.add_error(num, msg, lex_make_range(l.file_index, rline, rcol, l.line, l.col))
+            continue
+        }
+        if rule == R_NEWLINE {
+            l.advance_newline(match_len)
+            continue
+        }
+        if rule == R_LIGHT_LINE {
+            let nl = l.source.byte(start_byte + match_len - 1u64)
+            let nl_len: u64 = if l.source.byte(start_byte + match_len - 2u64) == 13u8 && nl == 10u8 { 2u64 } else { 1u64 }
+            l.advance_plain(match_len - nl_len)
+            l.advance_newline(nl_len)
+            continue
+        }
+        if rule == R_LIGHT_ON || rule == R_LIGHT_OFF {
+            l.advance_plain(match_len)
+            if rule == R_LIGHT_OFF {
+                let (num, msg) = util.fscomp.ml_compat_light_off_no_longer_supported()
+                l.add_error(num, msg, lex_make_range(l.file_index, sline, scol, l.line, l.col))
+            }
+            continue
+        }
+        if rule == R_LINE_COMMENT {
+            let line_end = line_content_end_byte(l.source, start_byte)
+            let end_col = scol + utf16_len_of_utf8_slice(l.source, start_byte, line_end).to_i32()
+            let full_range = lex_make_range(l.file_index, sline, scol, sline, end_col)
+            let is_doc = line_end >= start_byte + 3u64
+                && l.source.byte(start_byte) == 47u8
+                && l.source.byte(start_byte + 1u64) == 47u8
+                && l.source.byte(start_byte + 2u64) == 47u8
+                && !(line_end >= start_byte + 4u64 && l.source.byte(start_byte + 3u64) == 47u8)
+            if is_doc {
+                let init_end_col = scol + utf16_len_of_utf8_slice(l.source, start_byte, start_byte + match_len).to_i32()
+                let init_range = lex_make_range(l.file_index, sline, scol, sline, init_end_col)
+                if l.store.last_non_comment_token_line() == sline {
+                    let (num, msg) = util.fscomp.xml_doc_not_first_on_line()
+                    l.diagnostics.push(LexDiagnostic {
+                        number: num
+                        severity: .Info
+                        message: msg.clone()
+                        range: init_range
+                    })
+                }
+                let doc_text = if line_end > start_byte + 3u64 { l.source[start_byte + 3u64..line_end].clone() } else { "".clone() }
+                l.store.save_xml_doc_line(doc_text, full_range)
+            } else {
+                l.store.add_grab_point_delayed(util.mk_pos(sline, scol))
+                l.store.save_single_line_comment(full_range.clone(), full_range)
+            }
+            l.advance_plain(match_len)
+            if !l.skip_line_rest() { return l.eof_token() }
+            continue
+        }
+        if rule == R_SHEBANG {
+            let line_end = line_content_end_byte(l.source, start_byte)
+            let end_col = scol + utf16_len_of_utf8_slice(l.source, start_byte, line_end).to_i32()
+            let full_range = lex_make_range(l.file_index, sline, scol, sline, end_col)
+            l.store.save_single_line_comment(full_range.clone(), full_range)
+            l.advance_plain(match_len)
+            if scol != 0i32 || sline != 1i32 {
+                let msg = util.fscomp.lex_hash_bang_must_be_first_in_file()
+                l.add_error(0u32, msg, full_range)
+            }
+            if !l.skip_line_rest() { return l.eof_token() }
+            continue
+        }
+        if rule == R_LPAREN_STAR {
+            l.advance_plain(2u64)
+            let closed = l.skip_block_comment()
+            if !closed { return l.eof_token() }
+            let full_range = lex_make_range(l.file_index, sline, scol, l.line, l.col)
+            let close_col = if l.col >= 2i32 { l.col - 2i32 } else { 0i32 }
+            l.store.add_grab_point_delayed(util.mk_pos(l.line, close_col))
+            l.store.save_block_comment(full_range.clone(), full_range)
+            continue
+        }
+        if rule == R_HASH_COLON {
+            let range = lex_make_range(l.file_index, sline, scol, sline, scol)
+            let _ = range
+            l.advance_plain(match_len)
+            if scol != 0i32 {
+                let (num, msg) = util.fscomp.lex_colon_directive_must_be_first()
+                l.add_error(num, msg, lex_make_range(l.file_index, sline, scol, sline, scol))
+            }
+            return l.after_endline_active()
+        }
+        if rule == R_HASH_LINE {
+            let digits = hash_line_digits(l.source, start_byte, match_len)
+            let nl = l.source.byte(start_byte + match_len - 1u64)
+            let nl_len: u64 = if l.source.byte(start_byte + match_len - 2u64) == 13u8 && nl == 10u8 { 2u64 } else { 1u64 }
+            l.advance_plain(match_len - nl_len)
+            l.advance_newline(nl_len)
+            if !line_digits_valid_i32(digits) {
+                let pair = util.fscomp.lex_invalid_line_number(digits)
+                let (num, msg) = pair
+                l.add_error(num, msg, lex_make_range(l.file_index, sline, scol, l.line, l.col))
+            }
+            let target = std.num.parse_i32(digits) ?? 0
+            l.store.save_line_directive(sline, 0u32, target)
+            continue
+        }
+        if rule == R_WARN_DIRECTIVE {
+            let range = lex_make_range(l.file_index, sline, scol, sline, scol + utf16_len_of_utf8_slice(l.source, start_byte, start_byte + match_len).to_i32())
+            if scol != 0i32 {
+                let (num, msg) = util.fscomp.lex_warn_directive_must_be_first()
+                l.add_error(num, msg, range)
+            }
+            let text = l.slice(start_byte, start_byte + match_len)
+            let (wd, wdiags) = parse_warn_directive(text, l.file_index, sline, scol)
+            l.store.save_warn_directive(wd)
+            for d in move wdiags {
+                l.push_diag_from_util(d, range)
+            }
+            l.advance_plain(match_len)
+            return l.after_endline_active()
+        }
+        if rule == R_HASH_IF_BARE || rule == R_HASH_ELIF_BARE {
+            let range = lex_make_range(l.file_index, sline, scol, sline, scol + match_len.to_i32())
+            if rule == R_HASH_IF_BARE {
+                let (num, msg) = util.fscomp.lex_hash_if_must_have_ident()
+                l.add_error(num, msg, range)
+            } else {
+                let (num, msg) = util.fscomp.lex_hash_elif_must_have_ident()
+                l.add_error(num, msg, range)
+            }
+            l.advance_plain(match_len)
+            continue
+        }
+        // String openers: scan the entire literal (possibly emitting part tokens).
+        if rule >= R_DQUOTE && rule <= R_VERBATIM_INTERP && rule != R_TRUEWHITE && rule != R_OFFWHITE && rule != R_LINE_COMMENT && rule != R_NEWLINE {
+            let opener_text = l.slice(start_byte, start_byte + match_len)
+            l.advance_plain(match_len)
+            let opener_range = lex_make_range(l.file_index, sline, scol, l.line, l.col)
+            if rule == R_DQUOTE {
+                // single quote nested checks
+                if l.string_nest.len() > 0u64 {
+                    let top_style = l.string_nest[l.string_nest.len() - 1u64].style
+                    if !(top_style is .ExtendedInterpolated) && !(top_style is .TripleQuote) {
+                        let (num, msg) = util.fscomp.lex_single_quote_in_single_quote()
+                        l.add_error(num, msg, opener_range)
+                    }
+                }
+                let kind = StringKind.string()
+                return l.scan_regular_string(start_byte, sline, scol, .SingleQuote, kind, l.interp_delim)
+            }
+            if rule == R_DOLLAR_TRIPLE {
+                if l.string_nest.len() > 0u64 {
+                    let (num, msg) = util.fscomp.lex_triple_quote_in_triple_quote()
+                    l.add_error(num, msg, opener_range)
+                }
+                l.interp_delim = 1i32
+                let kind = StringKind.interpolated_first()
+                return l.scan_triple_string(start_byte, sline, scol, .TripleQuote, kind, 1i32)
+            }
+            if rule == R_EXT_INTERP {
+                if l.string_nest.len() > 0u64 {
+                    let (num, msg) = util.fscomp.lex_triple_quote_in_triple_quote()
+                    l.add_error(num, msg, opener_range)
+                }
+                let dollars = 0u64
+                while dollars < opener_text.len() && opener_text.byte(dollars) == 36u8 { dollars += 1u64 }
+                l.interp_delim = dollars.to_i32()
+                let kind = StringKind.interpolated_first()
+                return l.scan_extended_string(start_byte, sline, scol, .ExtendedInterpolated, kind, l.interp_delim)
+            }
+            if rule == R_DOLLAR_QUOTE {
+                if l.string_nest.len() > 0u64 {
+                    let top_style = l.string_nest[l.string_nest.len() - 1u64].style
+                    if !(top_style is .ExtendedInterpolated) && !(top_style is .TripleQuote) {
+                        let (num, msg) = util.fscomp.lex_single_quote_in_single_quote()
+                        l.add_error(num, msg, opener_range)
+                    }
+                }
+                let kind = StringKind.interpolated_first()
+                return l.scan_regular_string(start_byte, sline, scol, .SingleQuote, kind, l.interp_delim)
+            }
+            if rule == R_TRIPLE_QUOTE {
+                if l.string_nest.len() > 0u64 {
+                    let (num, msg) = util.fscomp.lex_triple_quote_in_triple_quote()
+                    l.add_error(num, msg, opener_range)
+                }
+                l.interp_delim = 0i32
+                let kind = StringKind.string()
+                return l.scan_triple_string(start_byte, sline, scol, .TripleQuote, kind, 0i32)
+            }
+            if rule == R_AT_QUOTE {
+                if l.string_nest.len() > 0u64 {
+                    let top_style = l.string_nest[l.string_nest.len() - 1u64].style
+                    if !(top_style is .ExtendedInterpolated) && !(top_style is .TripleQuote) {
+                        let (num, msg) = util.fscomp.lex_single_quote_in_single_quote()
+                        l.add_error(num, msg, opener_range)
+                    }
+                }
+                let kind = StringKind.string()
+                return l.scan_verbatim_string(start_byte, sline, scol, .Verbatim, kind, l.interp_delim)
+            }
+            // R_VERBATIM_INTERP
+            if l.string_nest.len() > 0u64 {
+                let top_style = l.string_nest[l.string_nest.len() - 1u64].style
+                if !(top_style is .ExtendedInterpolated) && !(top_style is .TripleQuote) {
+                    let (num, msg) = util.fscomp.lex_single_quote_in_single_quote()
+                    l.add_error(num, msg, opener_range)
+                }
+            }
+            let kind = StringKind.interpolated_first()
+            return l.scan_verbatim_string(start_byte, sline, scol, .Verbatim, kind, l.interp_delim)
+        }
+        if rule == R_HASH_IF || rule == R_HASH_ELSE || rule == R_HASH_ELIF || rule == R_HASH_ENDIF {
+            let text = l.slice(start_byte, start_byte + match_len)
+            let range = lex_make_range(l.file_index, sline, scol, sline, scol + utf16_len_of_utf8_slice(l.source, start_byte, start_byte + match_len).to_i32())
+            if rule == R_HASH_IF {
+                if scol != 0i32 {
+                    let (num, msg) = util.fscomp.lex_hash_if_must_be_first()
+                    l.add_error(num, msg, range)
+                }
+                let (cond, expr) = l.eval_ifdef_expression(text.clone(), sline, scol)
+                l.store.save_if_hash(text, expr, range)
+                l.advance_plain(match_len)
+                l.ifdef_stack.push(IfDefStackEntry { kind: .If, range: range })
+                if cond {
+                    return l.after_endline_active()
+                }
+                return l.after_endline_inactive(0i32, range)
+            }
+            if rule == R_HASH_ELSE {
+                if l.ifdef_stack.len() == 0u64 {
+                    let msg = util.fscomp.lex_hash_else_no_matching_if()
+                    l.advance_plain(match_len)
+                    l.add_error(0u32, msg, range)
+                    return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg), Option<LexContinuation>.None)
+                }
+                let top_idx = l.ifdef_stack.len() - 1u64
+                let top_kind = l.ifdef_stack[top_idx].kind
+                if top_kind is .Else {
+                    let msg = util.fscomp.lex_hash_endif_required_for_else()
+                    l.advance_plain(match_len)
+                    l.add_error(0u32, msg, range)
+                    return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg), Option<LexContinuation>.None)
+                }
+                if scol != 0i32 {
+                    let (num, msg) = util.fscomp.lex_hash_else_must_be_first()
+                    l.add_error(num, msg, range)
+                }
+                l.store.save_else_hash(text, range)
+                l.advance_plain(match_len)
+                l.ifdef_stack[top_idx] = IfDefStackEntry { kind: .Else, range: range }
+                return l.after_endline_inactive(0i32, range)
+            }
+            if rule == R_HASH_ELIF {
+                l.check_preprocessor_elif_lang(range)
+                if l.ifdef_stack.len() == 0u64 {
+                    let msg = util.fscomp.lex_hash_elif_no_matching_if()
+                    l.advance_plain(match_len)
+                    l.add_error(0u32, msg, range)
+                    return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg), Option<LexContinuation>.None)
+                }
+                let top_idx = l.ifdef_stack.len() - 1u64
+                let top_kind = l.ifdef_stack[top_idx].kind
+                if top_kind is .Else {
+                    let msg = util.fscomp.lex_hash_elif_after_else()
+                    l.advance_plain(match_len)
+                    l.add_error(0u32, msg, range)
+                    return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg), Option<LexContinuation>.None)
+                }
+                if scol != 0i32 {
+                    let (num, msg) = util.fscomp.lex_hash_elif_must_be_first()
+                    l.add_error(num, msg, range)
+                }
+                let (_e, expr) = l.eval_ifdef_expression(text.clone(), sline, scol)
+                l.store.save_elif_hash(text, expr, range)
+                l.advance_plain(match_len)
+                l.ifdef_stack[top_idx] = IfDefStackEntry { kind: .Elif, range: range }
+                return l.after_endline_inactive(0i32, range)
+            }
+            // R_HASH_ENDIF
+            if l.ifdef_stack.len() == 0u64 {
+                let msg = util.fscomp.lex_hash_ending_no_matching_if()
+                l.advance_plain(match_len)
+                l.add_error(0u32, msg, range)
+                return l.token_at(start_byte, sline, scol, l.pos, l.line, l.col, .LexFailure, .Text(msg), Option<LexContinuation>.None)
+            }
+            if scol != 0i32 {
+                let (num, msg) = util.fscomp.lex_hash_endif_must_be_first()
+                l.add_error(num, msg, range)
+            }
+            l.store.save_endif_hash(text, range)
+            l.advance_plain(match_len)
+            let top_idx = l.ifdef_stack.len() - 1u64
+            l.ifdef_stack.truncate(top_idx)
+            return l.after_endline_active()
+        }
+        // Interpolation braces in skip mode.
+        if rule == R_PUNCT + P_LBRACE {
+            if l.string_nest.len() > 0u64 {
+                let idx = l.string_nest.len() - 1u64
+                let e = l.string_nest[idx]
+                l.string_nest[idx] = StringNestEntry {
+                    counter: e.counter + 1i32,
+                    style: e.style,
+                    delim_len: e.delim_len,
+                    has_alt_range: false,
+                    alt_range: util.Range.zero(),
+                    start_range: e.start_range,
+                }
+            }
+            return l.next_raw_token()
+        }
+        if rule == R_PUNCT + P_RBRACE {
+            if l.string_nest.len() > 0u64 {
+                let idx = l.string_nest.len() - 1u64
+                let e = l.string_nest[idx]
+                if e.counter == 1i32 && e.style is .ExtendedInterpolated && e.delim_len > 1i32 {
+                    let erange = lex_make_range(l.file_index, sline, scol, sline, scol + 1i32)
+                    let alt = if e.has_alt_range { e.alt_range } else { erange }
+                    l.string_nest[idx] = StringNestEntry {
+                        counter: 1i32,
+                        style: e.style,
+                        delim_len: e.delim_len - 1i32,
+                        has_alt_range: true,
+                        alt_range: alt,
+                        start_range: e.start_range,
+                    }
+                    l.advance_plain(1u64)
+                    continue
+                }
+                if e.counter == 1i32 {
+                    l.advance_plain(1u64);
+                    l.string_nest.truncate(idx)
+                    let tok_start_byte = if e.has_alt_range {
+                        let delta = scol - e.alt_range.start_column()
+                        if delta > 0i32 { start_byte - delta.to_u64() } else { start_byte }
+                    } else { start_byte }
+                    let tok_sline = if e.has_alt_range { e.alt_range.start_line() } else { sline }
+                    let tok_scol = if e.has_alt_range { e.alt_range.start_column() } else { scol }
+                    let kind = StringKind.interpolated_part()
+                    return l.scan_string_by_style(tok_start_byte, tok_sline, tok_scol, e.style, kind, l.interp_delim)
+                }
+                // counter > 1: nested expression brace
+                l.string_nest[idx] = StringNestEntry {
+                    counter: e.counter - 1i32,
+                    style: e.style,
+                    delim_len: e.delim_len,
+                    has_alt_range: e.has_alt_range,
+                    alt_range: e.alt_range,
+                    start_range: e.start_range,
+                }
+                return l.next_raw_token()
+            }
+            return l.next_raw_token()
+        }
+        return l.next_raw_token()
+    }
+    l.eof_token()
+}
+
+priv fn Lexer.next_skip_token(mut l: Lexer) -> Token {
+    l.scan_active_token_skip()
+}
+

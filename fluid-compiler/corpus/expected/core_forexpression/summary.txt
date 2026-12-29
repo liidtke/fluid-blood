@@ -1,0 +1,7 @@
+id=core/forexpression
+compile_exit=0
+accepted=true
+error_codes=
+error_count=0
+ran=true
+run_exit=0

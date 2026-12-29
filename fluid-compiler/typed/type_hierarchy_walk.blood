@@ -1,0 +1,363 @@
+/// Type hierarchy walk, head-type queries and metadata import wrappers over
+/// imported typed trees. Port slice of `Checking/TypeHierarchy.fs`
+/// (`FoldHierarchyOfTypeAux` helpers, `AllSuperTypesOfType`, `AllInterfacesOfType`,
+/// head-type queries and `ImportILTypeFromMetadata*`).
+namespace typed.tt
+
+/// Indicates whether the walk should visit multiple instantiations of the same
+/// generic interface or not.
+@derive(Copy, Eq)
+pub enum AllowMultiIntfInstantiations {
+    Yes
+    No
+}
+
+struct ThWalkVisitedEntry {
+    resolved: bool
+    stamp: i64
+    tcref: EntityRef
+    tys: Vec<TType>
+}
+
+struct ThWalkVisited {
+    entries: Vec<ThWalkVisitedEntry>
+}
+
+fn th_walk_new_visited() -> ThWalkVisited {
+    ThWalkVisited { entries: Vec.new<ThWalkVisitedEntry>() }
+}
+
+fn th_walk_visited_find(
+    w: ImportWorld,
+    st: ThWalkVisited,
+    resolved: bool,
+    stamp: i64,
+    tcref: EntityRef,
+) -> Option<u64> {
+    let i = 0u64
+    while i < st.entries.len() {
+        let e = st.entries[i].clone()
+        let same =
+            if resolved && e.resolved {
+                e.stamp == stamp && tycon_ref_eq(w, e.tcref.clone(), tcref.clone())
+            } else if !resolved && !e.resolved {
+                tycon_ref_eq(w, e.tcref.clone(), tcref.clone())
+            } else {
+                false
+            }
+        if same { return Option.Some(i) }
+        i += 1u64
+    }
+    Option.None
+}
+
+
+/// Recursive post-order hierarchy walk matching `FoldHierarchyOfTypeAux`.
+fn th_walk_hierarchy(
+    w: ImportWorld,
+    allow_multi: AllowMultiIntfInstantiations,
+    skip: SkipUnrefInterfaces,
+    follow_interfaces: bool,
+    ty: TType,
+    ndeep: i64,
+    mut st: ThWalkVisited,
+    mut out: Vec<TType>,
+) fails { ImportError } {
+    let tcref_opt: Option<EntityRef> = match try_app_ty(w, ty.clone()) {
+        .Some((tcref, _)) => Option.Some(tcref)
+        .None => Option.None
+    }
+
+    let resolved = false
+    let stamp = 0i64
+    let seen_index: Option<u64> = match tcref_opt.clone() {
+        .Some(tcref) => {
+            match resolve_entity_ref_id(w, tcref.clone(), 0i64) {
+                .Some(id) => {
+                    resolved = true
+                    stamp = w.model.entity(id).stamp
+                }
+                .None => ()
+            }
+            th_walk_visited_find(w, st, resolved, stamp, tcref)
+        }
+        .None => Option.None
+    }
+
+    let skip_visit = false
+    if seen_index.is_some() {
+        match allow_multi {
+            .No => skip_visit = true
+            .Yes => {
+                match seen_index {
+                    .Some(idx) => {
+                        let types = st.entries[idx].tys.clone()
+                        for existing in types {
+                            if type_equiv(w, existing.clone(), ty.clone()) {
+                                skip_visit = true
+                                break
+                            }
+                        }
+                    }
+                    .None => ()
+                }
+            }
+        }
+    }
+    if skip_visit { return }
+
+    match tcref_opt {
+        .Some(tcref) => {
+            match seen_index {
+                .Some(idx) => {
+                    st.entries[idx].tys.push(ty.clone())
+                }
+                .None => {
+                    let tys = Vec.with_capacity<TType>(1u64)
+                    tys.push(ty.clone())
+                    st.entries.push(ThWalkVisitedEntry {
+                        resolved
+                        stamp
+                        tcref
+                        tys
+                    })
+                }
+            }
+        }
+        .None => ()
+    }
+
+    if ndeep > 100i64 { return }
+
+    if is_interface_ty(w, ty.clone()) {
+        // Interfaces: base object first, then immediate interfaces (post-order).
+        th_walk_hierarchy(
+            w,
+            allow_multi,
+            skip.clone(),
+            follow_interfaces,
+            th_obj_ty_no_null(w),
+            ndeep,
+            mut st,
+            mut out,
+        )?
+        let ifs = get_immediate_interfaces_of_type(w, skip.clone(), ty.clone())?
+        for ity in ifs {
+            th_walk_hierarchy(
+                w,
+                allow_multi,
+                skip.clone(),
+                follow_interfaces,
+                ity,
+                ndeep + 1i64,
+                mut st,
+                mut out,
+            )?
+        }
+    } else {
+        match try_dest_typar_ty(w, ty.clone()) {
+            .Some(tp) => {
+                th_walk_hierarchy(
+                    w,
+                    allow_multi,
+                    skip.clone(),
+                    follow_interfaces,
+                    th_obj_ty_no_null(w),
+                    ndeep + 1i64,
+                    mut st,
+                    mut out,
+                )?
+                let td = w.model.typar(tp)
+                for c in td.constraints {
+                    match c {
+                        .CoercesTo { ty: cty } => {
+                            th_walk_hierarchy(
+                                w,
+                                allow_multi,
+                                skip.clone(),
+                                follow_interfaces,
+                                cty,
+                                ndeep + 1i64,
+                                mut st,
+                                mut out,
+                            )?
+                        }
+                        _ => ()
+                    }
+                }
+            }
+            .None => {
+                if follow_interfaces {
+                    let ifs = get_immediate_interfaces_of_type(w, skip.clone(), ty.clone())?
+                    for ity in ifs {
+                        th_walk_hierarchy(
+                            w,
+                            allow_multi,
+                            skip.clone(),
+                            follow_interfaces,
+                            ity,
+                            ndeep + 1i64,
+                            mut st,
+                            mut out,
+                        )?
+                    }
+                }
+                match get_super_type_of_type(w, ty.clone())? {
+                    .Some(super_ty) => {
+                        th_walk_hierarchy(
+                            w,
+                            allow_multi,
+                            skip.clone(),
+                            follow_interfaces,
+                            super_ty,
+                            ndeep + 1i64,
+                            mut st,
+                            mut out,
+                        )?
+                    }
+                    .None => ()
+                }
+            }
+        }
+    }
+
+    out.push(ty.clone())
+}
+
+/// Get all super types of the type, including the type itself.
+pub fn all_super_types_of_type(
+    w: ImportWorld,
+    allow_multi: AllowMultiIntfInstantiations,
+    skip: SkipUnrefInterfaces,
+    ty: TType,
+) -> Vec<TType> fails { ImportError } {
+    let st = th_walk_new_visited()
+    let out = Vec.new<TType>()
+    th_walk_hierarchy(w, allow_multi, skip, true, ty, 0i64, mut st, mut out)?
+    out
+}
+
+/// Get all interfaces of a type, including the type itself if it is an interface.
+pub fn all_interfaces_of_type(
+    w: ImportWorld,
+    allow_multi: AllowMultiIntfInstantiations,
+    skip: SkipUnrefInterfaces,
+    ty: TType,
+) -> Vec<TType> fails { ImportError } {
+    let all = all_super_types_of_type(w, allow_multi, skip, ty)?
+    let out = Vec.new<TType>()
+    for t in all {
+        if is_interface_ty(w, t.clone()) { out.push(t.clone()) }
+    }
+    out
+}
+
+/// Check if two types have the same nominal head type.
+pub fn have_same_head_type(w: ImportWorld, ty1: TType, ty2: TType) -> bool {
+    match try_app_ty(w, ty1) {
+        .Some((tcref1, _)) => match try_app_ty(w, ty2) {
+            .Some((tcref2, _)) => tycon_ref_eq(w, tcref1, tcref2)
+            .None => false
+        }
+        .None => false
+    }
+}
+
+/// Check if a type has a particular head type.
+pub fn has_head_type(w: ImportWorld, tcref: EntityRef, ty: TType) -> bool {
+    match try_app_ty(w, ty) {
+        .Some((tcref2, _)) => tycon_ref_eq(w, tcref, tcref2)
+        .None => false
+    }
+}
+
+/// Check if a type exists somewhere in the hierarchy which has the same head type
+/// as the given type (the given type need not be an application type).
+pub fn exists_same_head_type_in_hierarchy(
+    w: ImportWorld,
+    ty_to_search_from: TType,
+    ty_to_look_for: TType,
+) -> bool fails { ImportError } {
+    let tys = all_super_types_of_type(w, .Yes, .Yes, ty_to_search_from)?
+    for t in tys {
+        if have_same_head_type(w, t, ty_to_look_for.clone()) { return true }
+    }
+    false
+}
+
+/// Check if a type exists somewhere in the hierarchy which has the given head type.
+pub fn exists_head_type_in_entire_hierarchy(
+    w: ImportWorld,
+    ty_to_search_from: TType,
+    tcref_to_look_for: EntityRef,
+) -> bool fails { ImportError } {
+    let tys = all_super_types_of_type(w, .Yes, .Yes, ty_to_search_from)?
+    for t in tys {
+        if has_head_type(w, tcref_to_look_for.clone(), t) { return true }
+    }
+    false
+}
+
+fn th_walk_concat_tinst(tinst: Vec<TType>, minst: Vec<TType>) -> Vec<TType> {
+    let out = Vec.with_capacity<TType>(tinst.len() + minst.len())
+    for t in tinst { out.push(t.clone()) }
+    for t in minst { out.push(t.clone()) }
+    out
+}
+
+/// Read an Abstract IL type from metadata and convert to an F# type, using attrs
+/// for nullable flags.
+pub fn import_il_type_from_metadata_with_attrs(
+    w: ImportWorld,
+    scope: il.ILScopeRef,
+    tinst: Vec<TType>,
+    minst: Vec<TType>,
+    attrs: Vec<il.ILAttribute>,
+    il_ty: il.ILType,
+) -> TType fails { ImportError } {
+    let scoped = rescope_il_type(scope, il_ty)
+    let combined = th_walk_concat_tinst(tinst, minst)
+    let flags = try {
+        get_nullable_flags_or_context(attrs.clone(), attrs)?
+    } catch {
+        std.Malformed { .. } => {
+            let v = Vec.with_capacity<u8>(1u64)
+            v.push(0u8)
+            v
+        }
+    }
+    let pair = import_il_type_with_nullness(w, combined, NullableFlags.with_data(flags), scoped)?
+    let (ty, _) = pair
+    ty
+}
+
+/// Read an Abstract IL type from metadata and convert to an F# type.
+pub fn import_il_type_from_metadata(
+    w: ImportWorld,
+    scope: il.ILScopeRef,
+    tinst: Vec<TType>,
+    minst: Vec<TType>,
+    il_ty: il.ILType,
+) -> TType fails { ImportError } {
+    import_il_type_from_metadata_with_attrs(
+        w,
+        scope,
+        tinst,
+        minst,
+        Vec.new<il.ILAttribute>(),
+        il_ty,
+    )?
+}
+
+/// Read an Abstract IL type from metadata and convert to an F# type, ignoring
+/// nullness checking.
+pub fn import_il_type_from_metadata_skip_nullness(
+    w: ImportWorld,
+    scope: il.ILScopeRef,
+    tinst: Vec<TType>,
+    minst: Vec<TType>,
+    il_ty: il.ILType,
+) -> TType fails { ImportError } {
+    let combined = th_walk_concat_tinst(tinst, minst)
+    import_il_type_rescoped(w, scope, combined, il_ty)?
+}

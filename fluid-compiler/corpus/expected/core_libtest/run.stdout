@@ -1,0 +1,3192 @@
+less
+caught!
+less
+caught!
+greater
+caught!
+equal
+caught!
+less
+caught!
+equal
+caught!
+90erw9
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+vwlkew0
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+vr90vr90
+.
+.
+YES
+.
+.
+YES
+.
+YES
+.
+YES
+.
+YES
+.
+YES
+.
+.
+YES
+.
+.
+YES
+tgbri123d: 
+YES
+YES
+YES
+YES
+d298c123d: 
+.
+YES
+.
+YES
+.
+YES
+.
+YES
+ddwqd123d: 
+.
+YES
+.
+YES
+.
+YES
+.
+YES
+d3wq123d: 
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+d3123d: YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+d1t43: YES
+YES
+YES
+YES
+ff23f2: YES
+YES
+YES
+YES
+f2234g54: YES
+YES
+YES
+YES
+dw432b4: YES
+YES
+YES
+YES
+fdew093 YES
+YES
+YES
+YES
+YES
+dwqfwe3t:
+-3
+3
+0
+-1
+1
+-7
+7
+-97
+97
+grfwe3t YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+df32v4 YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+32432465: YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+320-vrklm: YES
+YES
+YES
+YES
+YES
+9032c32nij: YES
+YES
+YES
+YES
+YES
+98vriu32: YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+32432ew465: YES
+32432ew465: YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+3vwa20-vrklm: YES
+YES
+YES
+YES
+YES
+9vaw032c32nij: YES
+YES
+YES
+YES
+YES
+vae98vriu32: YES
+YES
+YES
+YES
+YES
+vae98312332: YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+rege98312332: YES
+YES
+YES
+YES
+YES
+328we32: YES
+YES
+YES
+YES
+YES
+ewknjs232: YES
+YES
+YES
+YES
+YES
+v30js232: YES
+YES
+YES
+YES
+YES
+erv9232: exception equality 1YES
+exception equality 2YES
+exception equality 3YES
+exception equality 4YES
+match []? YES
+[] = []? YES
+2033elk YES
+YES
+YES
+209fedq3lk YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+YES
+string list structural equality (1): YES
+string list object equality (1): YES
+string list structural equality (2): YES
+string list object equality (2): YES
+hash respects equality (1): YES
+hash respects equality (2): YES
+hash respects equality (1a): YES
+hash respects equality (3): YES
+hash respects equality (4): YES
+hash respects equality (4a): YES
+hash respects equality (4b): YES
+hash respects equality (4c): YES
+hash respects equality (4d): YES
+hash respects equality (5): YES
+hash respects equality (6): YES
+hash respects equality (7): YES
+hash respects equality (8): YES
+hash respects equality (9): YES
+hash respects equality (int array,10): YES
+hash respects equality (string array,11): YES
+hash respects equality (string array,12): YES
+hash respects equality (byte array,12): YES
+hash respects equality (byte array,12): YES
+hash respects equality (byte array,12): YES
+hash is interesting (1): YES
+hash is interesting (2): YES
+hash is interesting (3): YES
+hash is interesting (4): YES
+hash is interesting (5): YES
+hash is interesting (6): YES
+hash is interesting (7): YES
+hash is interesting (7): YES
+hash is interesting (7): YES
+hash is interesting (8): YES
+hash is interesting (9): YES
+hash is interesting (10): YES
+hash is interesting (11): YES
+hash is interesting (bytearray 1): YES
+hash is interesting (string array 1): YES
+hash is interesting (intarray 1): YES
+df390enj: YES
+type specific hash matches generic hash (1): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (2): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (1a): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (3): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (4): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (4a): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (4b): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (4c): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (4d): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (5): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (6): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (7): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (8): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (9): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (int array,10): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (string array,11): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (string array,12): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (byte array,12): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (byte array,12): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (byte array,12): genericHash - hopefully not inlined
+
+YES
+hash 1 = 1
+hash [] = 0
+hash [1] = 1
+hash [2] = 2
+hash 2 = 2
+hash 6 = 6
+hash "abc" = -1404105936
+hash "abd" = 872055309
+hash "" = -321802081
+hash respects equality (1): YES
+hash respects equality (2): YES
+hash respects equality (1a): YES
+hash respects equality (3): YES
+hash respects equality (4): YES
+hash respects equality (4a): YES
+hash respects equality (4b): YES
+hash respects equality (4c): YES
+hash respects equality (4d): YES
+hash respects equality (5): YES
+hash respects equality (6): YES
+hash respects equality (7): YES
+hash respects equality (8): YES
+hash respects equality (9): YES
+hash is interesting (1): YES
+hash is interesting (2): YES
+hash is interesting (3): YES
+hash is interesting (4): YES
+hash is interesting (6): YES
+hash is interesting (7): YES
+hash is interesting (7): YES
+hash is interesting (7): YES
+hash is interesting (8): YES
+hash is interesting (9): YES
+hash is interesting (10): YES
+hash is interesting (11): YES
+type specific hash matches generic hash (1): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (2): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (1a): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (3): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (4): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (4a): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (4b): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (4c): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (4d): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (5): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (6): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (7): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (8): genericHash - hopefully not inlined
+
+YES
+type specific hash matches generic hash (9): genericHash - hopefully not inlined
+
+YES
+tuple inequality null test (1): YES
+tuple inequality null test (2): YES
+tuple inequality null test (3): YES
+tuple inequality null test (4): YES
+tuple inequality null test (5): YES
+tuple inequality null test (6): YES
+tuple inequality null test (7): YES
+tuple inequality null test (8): YES
+tuple inequality null test (9): YES
+tuple inequality null test (10): YES
+tuple inequality null test (11): YES
+tuple inequality null test (12): YES
+tuple inequality null test (13): YES
+tuple inequality null test (14): YES
+tuple inequality null test (15): YES
+tuple inequality null test (16): YES
+tuple inequality null test (17): YES
+tuple inequality null test (18): YES
+tuple inequality null test (19): YES
+tuple inequality null test (20): YES
+tuple inequality null test (21): YES
+tuple inequality null test (22): YES
+tuple inequality null test (23): YES
+tuple inequality null test (24): YES
+tuple inequality null test (25): YES
+tuple equality null test (1): YES
+tuple equality null test (2): YES
+tuple equality null test (3): YES
+tuple equality null test (4): YES
+tuple equality null test (5): YES
+tuple equality null test (6): YES
+tuple equality null test (7): YES
+tuple equality null test (8): YES
+tuple equality null test (9): YES
+tuple equality null test (10): YES
+tuple equality null test (11): YES
+tuple equality null test (12): YES
+tuple equality null test (13): YES
+tuple equality null test (14): YES
+tuple equality null test (15): YES
+tuple equality null test (16): YES
+tuple equality null test (17): YES
+tuple equality null test (18): YES
+tuple equality null test (19): YES
+tuple equality null test (20): YES
+tuple equality null test (21): YES
+tuple equality null test (22): YES
+tuple equality null test (23): YES
+tuple equality null test (24): YES
+tuple equality null test (25): YES
+tuple inequality null test (a1): YES
+tuple inequality null test (a2): YES
+tuple inequality null test (a3): YES
+tuple inequality null test (a4): YES
+tuple inequality null test (a5): YES
+tuple inequality null test (a6): YES
+tuple inequality null test (a7): YES
+tuple inequality null test (a8): YES
+tuple inequality null test (a9): YES
+tuple inequality null test (a10): YES
+tuple inequality null test (a11): YES
+tuple inequality null test (a12): YES
+tuple inequality null test (a13): YES
+tuple inequality null test (a14): YES
+tuple inequality null test (a15): YES
+tuple inequality null test (a16): YES
+tuple inequality null test (a17): YES
+tuple inequality null test (a18): YES
+tuple inequality null test (a19): YES
+tuple inequality null test (a20): YES
+tuple inequality null test (a21): YES
+tuple inequality null test (a22): YES
+tuple inequality null test (a23): YES
+tuple inequality null test (a24): YES
+tuple inequality null test (a25): YES
+tuple equality null test (a1): YES
+tuple equality null test (a2): YES
+tuple equality null test (a3): YES
+tuple equality null test (a4): YES
+tuple equality null test (a5): YES
+tuple equality null test (a6): YES
+tuple equality null test (a7): YES
+tuple equality null test (a8): YES
+tuple equality null test (a9): YES
+tuple equality null test (a10): YES
+tuple equality null test (a11): YES
+tuple equality null test (a12): YES
+tuple equality null test (a13): YES
+tuple equality null test (a14): YES
+tuple equality null test (a15): YES
+tuple equality null test (a16): YES
+tuple equality null test (a17): YES
+tuple equality null test (a18): YES
+tuple equality null test (a19): YES
+tuple equality null test (a20): YES
+tuple equality null test (a21): YES
+tuple equality null test (a22): YES
+tuple equality null test (a23): YES
+tuple equality null test (a24): YES
+tuple equality null test (a25): YES
+tuple inequality null test (b1): YES
+tuple inequality null test (b2): YES
+tuple inequality null test (b3): YES
+tuple inequality null test (b4): YES
+tuple inequality null test (b5): YES
+tuple inequality null test (b6): YES
+tuple inequality null test (b7): YES
+tuple inequality null test (b8): YES
+tuple inequality null test (b9): YES
+tuple inequality null test (b10): YES
+tuple inequality null test (b11): YES
+tuple inequality null test (b12): YES
+tuple inequality null test (b13): YES
+tuple inequality null test (b14): YES
+tuple inequality null test (b15): YES
+tuple inequality null test (b16): YES
+tuple inequality null test (b17): YES
+tuple inequality null test (b18): YES
+tuple inequality null test (b19): YES
+tuple inequality null test (b20): YES
+tuple inequality null test (b21): YES
+tuple inequality null test (b22): YES
+tuple inequality null test (b23): YES
+tuple inequality null test (b24): YES
+tuple inequality null test (b25): YES
+tuple equality null test (b1): YES
+tuple equality null test (b2): YES
+tuple equality null test (b3): YES
+tuple equality null test (b4): YES
+tuple equality null test (b5): YES
+tuple equality null test (b6): YES
+tuple equality null test (b7): YES
+tuple equality null test (b8): YES
+tuple equality null test (b9): YES
+tuple equality null test (b10): YES
+tuple equality null test (b11): YES
+tuple equality null test (b12): YES
+tuple equality null test (b13): YES
+tuple equality null test (b14): YES
+tuple equality null test (b15): YES
+tuple equality null test (b16): YES
+tuple equality null test (b17): YES
+tuple equality null test (b18): YES
+tuple equality null test (b19): YES
+tuple equality null test (b20): YES
+tuple equality null test (b21): YES
+tuple equality null test (b22): YES
+tuple equality null test (b23): YES
+tuple equality null test (b24): YES
+tuple equality null test (b25): YES
+tuple inequality null test (b1): YES
+tuple inequality null test (b2): YES
+tuple inequality null test (b3): YES
+tuple inequality null test (b4): YES
+tuple inequality null test (b5): YES
+tuple inequality null test (b6): YES
+tuple inequality null test (b7): YES
+tuple inequality null test (b8): YES
+tuple inequality null test (b9): YES
+tuple inequality null test (b10): YES
+tuple inequality null test (b11): YES
+tuple inequality null test (b12): YES
+tuple inequality null test (b13): YES
+tuple inequality null test (b14): YES
+tuple inequality null test (b15): YES
+tuple inequality null test (b16): YES
+tuple inequality null test (b17): YES
+tuple inequality null test (b18): YES
+tuple inequality null test (b19): YES
+tuple inequality null test (b20): YES
+tuple inequality null test (b21): YES
+tuple inequality null test (b22): YES
+tuple inequality null test (b23): YES
+tuple inequality null test (b24): YES
+tuple inequality null test (b25): YES
+tuple equality null test (b1): YES
+tuple equality null test (b2): YES
+tuple equality null test (b3): YES
+tuple equality null test (b4): YES
+tuple equality null test (b5): YES
+tuple equality null test (b6): YES
+tuple equality null test (b7): YES
+tuple equality null test (b8): YES
+tuple equality null test (b9): YES
+tuple equality null test (b10): YES
+tuple equality null test (b11): YES
+tuple equality null test (b12): YES
+tuple equality null test (b13): YES
+tuple equality null test (b14): YES
+tuple equality null test (b15): YES
+tuple equality null test (b16): YES
+tuple equality null test (b17): YES
+tuple equality null test (b18): YES
+tuple equality null test (b19): YES
+tuple equality null test (b20): YES
+tuple equality null test (b21): YES
+tuple equality null test (b22): YES
+tuple equality null test (b23): YES
+tuple equality null test (b24): YES
+tuple equality null test (b25): YES
+tuple object inequality null test (1): YES
+tuple object inequality null test (2): YES
+tuple object inequality null test (3): YES
+tuple object inequality null test (4): YES
+tuple object inequality null test (5): YES
+tuple object inequality null test (6): YES
+tuple object inequality null test (7): YES
+tuple object inequality null test (8): YES
+tuple object inequality null test (9): YES
+tuple object inequality null test (10): YES
+tuple object inequality null test (11): YES
+tuple object inequality null test (12): YES
+tuple object inequality null test (13): YES
+tuple object inequality null test (14): YES
+tuple object inequality null test (15): YES
+tuple object inequality null test (16): YES
+tuple object inequality null test (17): YES
+tuple object inequality null test (18): YES
+tuple object inequality null test (19): YES
+tuple object inequality null test (20): YES
+tuple object inequality null test (21): YES
+tuple object inequality null test (22): YES
+tuple object inequality null test (23): YES
+tuple object inequality null test (24): YES
+tuple object inequality null test (25): YES
+tuple object equality null test (1): YES
+tuple object equality null test (2): YES
+tuple object equality null test (3): YES
+tuple object equality null test (4): YES
+tuple object equality null test (5): YES
+tuple object equality null test (6): YES
+tuple object equality null test (7): YES
+tuple object equality null test (8): YES
+tuple object equality null test (9): YES
+tuple object equality null test (10): YES
+tuple object equality null test (11): YES
+tuple object equality null test (12): YES
+tuple object equality null test (13): YES
+tuple object equality null test (14): YES
+tuple object equality null test (15): YES
+tuple object equality null test (16): YES
+tuple object equality null test (17): YES
+tuple object equality null test (18): YES
+tuple object equality null test (19): YES
+tuple object equality null test (20): YES
+tuple object equality null test (21): YES
+tuple object equality null test (22): YES
+tuple object equality null test (23): YES
+tuple object equality null test (24): YES
+tuple object equality null test (25): YES
+tuple object inequality null test (a1): YES
+tuple object inequality null test (a2): YES
+tuple object inequality null test (a3): YES
+tuple object inequality null test (a4): YES
+tuple object inequality null test (a5): YES
+tuple object inequality null test (a6): YES
+tuple object inequality null test (a7): YES
+tuple object inequality null test (a8): YES
+tuple object inequality null test (a9): YES
+tuple object inequality null test (a10): YES
+tuple object inequality null test (a11): YES
+tuple object inequality null test (a12): YES
+tuple object inequality null test (a13): YES
+tuple object inequality null test (a14): YES
+tuple object inequality null test (a15): YES
+tuple object inequality null test (a16): YES
+tuple object inequality null test (a17): YES
+tuple object inequality null test (a18): YES
+tuple object inequality null test (a19): YES
+tuple object inequality null test (a20): YES
+tuple object inequality null test (a21): YES
+tuple object inequality null test (a22): YES
+tuple object inequality null test (a23): YES
+tuple object inequality null test (a24): YES
+tuple object inequality null test (a25): YES
+tuple object equality null test (a1): YES
+tuple object equality null test (a2): YES
+tuple object equality null test (a3): YES
+tuple object equality null test (a4): YES
+tuple object equality null test (a5): YES
+tuple object equality null test (a6): YES
+tuple object equality null test (a7): YES
+tuple object equality null test (a8): YES
+tuple object equality null test (a9): YES
+tuple object equality null test (a10): YES
+tuple object equality null test (a11): YES
+tuple object equality null test (a12): YES
+tuple object equality null test (a13): YES
+tuple object equality null test (a14): YES
+tuple object equality null test (a15): YES
+tuple object equality null test (a16): YES
+tuple object equality null test (a17): YES
+tuple object equality null test (a18): YES
+tuple object equality null test (a19): YES
+tuple object equality null test (a20): YES
+tuple object equality null test (a21): YES
+tuple object equality null test (a22): YES
+tuple object equality null test (a23): YES
+tuple object equality null test (a24): YES
+tuple object equality null test (a25): YES
+tuple object inequality null test (b1): YES
+tuple object inequality null test (b2): YES
+tuple object inequality null test (b3): YES
+tuple object inequality null test (b4): YES
+tuple object inequality null test (b5): YES
+tuple object inequality null test (b6): YES
+tuple object inequality null test (b7): YES
+tuple object inequality null test (b8): YES
+tuple object inequality null test (b9): YES
+tuple object inequality null test (b10): YES
+tuple object inequality null test (b11): YES
+tuple object inequality null test (b12): YES
+tuple object inequality null test (b13): YES
+tuple object inequality null test (b14): YES
+tuple object inequality null test (b15): YES
+tuple object inequality null test (b16): YES
+tuple object inequality null test (b17): YES
+tuple object inequality null test (b18): YES
+tuple object inequality null test (b19): YES
+tuple object inequality null test (b20): YES
+tuple object inequality null test (b21): YES
+tuple object inequality null test (b22): YES
+tuple object inequality null test (b23): YES
+tuple object inequality null test (b24): YES
+tuple object inequality null test (b25): YES
+tuple object equality null test (b1): YES
+tuple object equality null test (b2): YES
+tuple object equality null test (b3): YES
+tuple object equality null test (b4): YES
+tuple object equality null test (b5): YES
+tuple object equality null test (b6): YES
+tuple object equality null test (b7): YES
+tuple object equality null test (b8): YES
+tuple object equality null test (b9): YES
+tuple object equality null test (b10): YES
+tuple object equality null test (b11): YES
+tuple object equality null test (b12): YES
+tuple object equality null test (b13): YES
+tuple object equality null test (b14): YES
+tuple object equality null test (b15): YES
+tuple object equality null test (b16): YES
+tuple object equality null test (b17): YES
+tuple object equality null test (b18): YES
+tuple object equality null test (b19): YES
+tuple object equality null test (b20): YES
+tuple object equality null test (b21): YES
+tuple object equality null test (b22): YES
+tuple object equality null test (b23): YES
+tuple object equality null test (b24): YES
+tuple object equality null test (b25): YES
+tuple object inequality null test (b1): YES
+tuple object inequality null test (b2): YES
+tuple object inequality null test (b3): YES
+tuple object inequality null test (b4): YES
+tuple object inequality null test (b5): YES
+tuple object inequality null test (b6): YES
+tuple object inequality null test (b7): YES
+tuple object inequality null test (b8): YES
+tuple object inequality null test (b9): YES
+tuple object inequality null test (b10): YES
+tuple object inequality null test (b11): YES
+tuple object inequality null test (b12): YES
+tuple object inequality null test (b13): YES
+tuple object inequality null test (b14): YES
+tuple object inequality null test (b15): YES
+tuple object inequality null test (b16): YES
+tuple object inequality null test (b17): YES
+tuple object inequality null test (b18): YES
+tuple object inequality null test (b19): YES
+tuple object inequality null test (b20): YES
+tuple object inequality null test (b21): YES
+tuple object inequality null test (b22): YES
+tuple object inequality null test (b23): YES
+tuple object inequality null test (b24): YES
+tuple object inequality null test (b25): YES
+tuple object equality null test (b1): YES
+tuple object equality null test (b2): YES
+tuple object equality null test (b3): YES
+tuple object equality null test (b4): YES
+tuple object equality null test (b5): YES
+tuple object equality null test (b6): YES
+tuple object equality null test (b7): YES
+tuple object equality null test (b8): YES
+tuple object equality null test (b9): YES
+tuple object equality null test (b10): YES
+tuple object equality null test (b11): YES
+tuple object equality null test (b12): YES
+tuple object equality null test (b13): YES
+tuple object equality null test (b14): YES
+tuple object equality null test (b15): YES
+tuple object equality null test (b16): YES
+tuple object equality null test (b17): YES
+tuple object equality null test (b18): YES
+tuple object equality null test (b19): YES
+tuple object equality null test (b20): YES
+tuple object equality null test (b21): YES
+tuple object equality null test (b22): YES
+tuple object equality null test (b23): YES
+tuple object equality null test (b24): YES
+tuple object equality null test (b25): YES
+ref equality test (b25): YES
+ref equality test (b25): YES
+compare nativeint test (b25): YES
+compare nativeint test (b25): YES
+compare nativeint test (b25): YES
+compare nativeint test (b25): YES
+data equality null test (1): YES
+data equality null test (2): YES
+data equality null test (3): YES
+data equality null test (4): YES
+data equality null test (5): YES
+data equality null test (6): YES
+data equality null test (7): YES
+data equality null test (8): YES
+data equality null test (9): YES
+data equality null test (10): YES
+data equality null test (11): YES
+data equality null test (12): YES
+data equality null test (13): YES
+data equality null test (14): YES
+data equality null test (15): YES
+data equality null test (16): YES
+data equality null test (17): YES
+data equality null test (18): YES
+data equality null test (19): YES
+data equality null test (20): YES
+data equality null test (21): YES
+data equality null test (22): YES
+data equality null test (23): YES
+data equality null test (24): YES
+data equality null test (25): YES
+map test (1): YES
+map test (2): YES
+map test (3): YES
+append test (1): YES
+append test (2): YES
+append test (3): YES
+append test (4): YES
+append test (5): YES
+concat test (1): YES
+concat test (2): YES
+concat test (3): YES
+combine test (1): YES
+combine test (2): YES
+combine test (3): YES
+split test (1): YES
+split test (2): YES
+reduce test
+YES
+reduceBack test
+YES
+none: 123456
+rev: 123456
+@: 123456
+map: 234
+concat: 123456
+none: 123456
+rev: 123456
+map: 1.02.03.0
+@: 123456
+concat: 123456
+exp = 5
+exp = 4
+exp = 3
+exp = 2
+exp = 1
+exp = 0
+exp = -1
+exp = -2
+exp = -3
+exp = -4
+exp = -5
+exp = -2147483648
+exp = 2147483647
+list: : 100999897969594939291908988878685848382818079787776757473727170696867666564636261605958575655545352515049484746454443424140393837363534333231302928272625242322212019181716151413121110987654321
+advanced equality test (1): YES
+advanced equality test (9): YES
+advanced equality test (10): YES
+advanced equality test (11): YES
+array equality test (1): YES
+arr equality test (4): YES
+arr hash-respects-equality test (4): YES
+array equality test (1): YES
+
+
+
+set iterator: YES
+set iterator: YES
+set iterator: YES
+set iterator: YES
+set iterator: YES
+set iterator: YES
+set iterator: YES
+set iterator: YES
+set iterator: YES
+set iterator: YES
+set iterator: YES
+set comparison: YES
+set comparison: YES
+set comparison: YES
+set comparison: YES
+set comparison: YES
+set comparison: YES
+set comparison: YES
+set comparison: YES
+set comparison: YES
+set comparison: YES
+set comparison: YES
+set comparison: YES
+test2398986: Array.toSeq: YES
+test2398987: Idioms.foreach, Set.toSeq: YES
+test2398987: Idioms.foreach, Set.toSeq: YES
+test2398993: foreach, List.toSeq: YES
+test2398996: foreach, Array.toSeq: YES
+test2398997: foreach, Set.toSeq: YES
+generic format 1: YES
+generic format 2: YES
+generic format a: YES
+generic format b: YES
+generic format c: YES
+generic format d: YES
+generic format e: YES
+generic format f: YES
+generic format g: YES
+generic format j: YES
+generic format k: YES
+generic format l: YES
+generic format m: YES
+generic format n: YES
+generic format o: YES
+generic format p: YES
+x = 2
+x = 3
+x = 4
+x = 3
+x = 4
+x = 5
+x = 4
+x = 5
+x = 6
+x = 5
+x = 6
+x = 7
+x = 6
+x = 7
+x = 8
+x = 7
+x = 8
+x = 9
+x = 8
+x = 9
+x = 10
+x = 9
+x = 10
+x = 11
+x = 10
+x = 11
+x = 12
+x = 11
+x = 12
+x = 13
+type test string: YES
+type test string (2): YES
+type test int32: YES
+type test int32 (2): YES
+type test int32 (3): YES
+type test double: YES
+Seq.filter-length: YES
+Seq.filter-length: YES
+Seq.filter-length: YES
+IEnumerableTest.empty-length: YES
+IEnumerableTest.length-of-array: YES
+IEnumerableTest.head-of-array: YES
+IEnumerableTest.take-0-of-array: YES
+IEnumerableTest.take-1-of-array: YES
+IEnumerableTest.take-3-of-array: YES
+IEnumerableTest.nonempty-true: YES
+IEnumerableTest.nonempty-false: YES
+IEnumerableTest.fold: YES
+IEnumerableTest.unfold: YES
+IEnumerableTest.unfold: YES
+IEnumerableTest.exists: YES
+IEnumerableTest.exists: YES
+IEnumerableTest.exists: YES
+IEnumerableTest.exists: YES
+IEnumerableTest.exists: YES
+IEnumerableTest.exists: YES
+IEnumerableTest.map on finite: YES
+IEnumerableTest.filter on finite: YES
+IEnumerableTest.choose on finite: YES
+Seq.tryPick on finite (succeeding): YES
+Seq.tryPick on finite (failing): YES
+IEnumerableTest.find on finite (succeeding): YES
+IEnumerableTest.find on finite (failing): YES
+IEnumerableTest.map_with_type (string up to obj,finite): YES
+IEnumerableTest.map_with_type (obj down to string, finite): YES
+IEnumerableTest.append, finite, finite: YES
+IEnumerableTest.concat, finite: YES
+IEnumerableTest.init_infinite, then take: YES
+IEnumerableTest.to_array, empty: YES
+IEnumerableTest.to_array, small: YES
+IEnumerableTest.to_array, large: YES
+IEnumerableTest.to_array, very large: YES
+IEnumerableTest.to_list, empty: YES
+IEnumerableTest.to_list, small: YES
+IEnumerableTest.to_list, large: YES
+IEnumerableTest.to_list, large: YES
+IEnumerableTest.to_list, large: YES
+List.unzip, large: YES
+List.zip, large: YES
+Seq.singleton: YES
+Seq.singleton: YES
+Seq.truncate: YES
+Seq.truncate: YES
+Seq.truncate: YES
+Seq.scan: YES
+Seq.exists2: YES
+Seq.exists2: YES
+Seq.forall2: YES
+Seq.forall2: YES
+Seq.tryFind: YES
+Seq.tryFind: YES
+Seq.compareWith: YES
+Seq.compareWith: YES
+Seq.compareWith: YES
+Seq.compareWith: YES
+Seq.ofList: YES
+Seq.cast: YES
+Seq.collect: YES
+Seq.iter2: YES
+Seq.zip: YES
+Seq.zip3: YES
+Seq.iter2: YES
+Seq.pairwise: YES
+Seq.windowed 1: YES
+Seq.windowed 2: YES
+Seq.windowed 3: YES
+Seq.windowed 4: YES
+Seq.groupBy: YES
+Seq.groupBy: YES
+Seq.groupBy: YES
+Seq.groupBy: YES
+Seq.groupBy: YES
+Seq.groupBy: YES
+Seq.sortBy: YES
+Seq.countBy: YES
+Seq.sum: YES
+Seq.sumBy: YES
+Seq.average: YES
+Seq.averageBy: YES
+Seq.min: YES
+Seq.max: YES
+Seq.minBy: YES
+Seq.maxBy: YES
+dict - option key: YES
+dict - option key: YES
+dict - option key: YES
+dict - option key: YES
+dict - option key: YES
+dict - option key: YES
+dict - option key: YES
+dict - option key: YES
+dict - option key: YES
+dict - option key: YES
+dict - option key: YES
+dict - option key: YES
+Seq.filter-length: YES
+<disposal>: YES
+Seq.filter-length: YES
+<disposal>: YES
+Seq.filter-length: YES
+<disposal>: YES
+IEnumerableTest.empty-length: YES
+<disposal>: YES
+IEnumerableTest.length-of-array: YES
+<disposal>: YES
+IEnumerableTest.head-of-array: YES
+<disposal>: YES
+IEnumerableTest.take-0-of-array: YES
+<disposal>: YES
+IEnumerableTest.take-1-of-array: YES
+<disposal>: YES
+IEnumerableTest.take-3-of-array: YES
+<disposal>: YES
+IEnumerableTest.nonempty-true: YES
+<disposal>: YES
+IEnumerableTest.nonempty-false: YES
+<disposal>: YES
+IEnumerableTest.fold: YES
+<disposal>: YES
+IEnumerableTest.unfold: YES
+<disposal>: YES
+IEnumerableTest.unfold: YES
+<disposal>: YES
+IEnumerableTest.exists: YES
+<disposal>: YES
+IEnumerableTest.exists: YES
+<disposal>: YES
+IEnumerableTest.exists: YES
+<disposal>: YES
+IEnumerableTest.exists: YES
+<disposal>: YES
+IEnumerableTest.exists: YES
+<disposal>: YES
+IEnumerableTest.exists: YES
+<disposal>: YES
+IEnumerableTest.map on finite: YES
+<disposal>: YES
+IEnumerableTest.filter on finite: YES
+<disposal>: YES
+IEnumerableTest.choose on finite: YES
+<disposal>: YES
+Seq.pick on finite (succeeding): YES
+<disposal>: YES
+Seq.tryPick on finite (succeeding): YES
+<disposal>: YES
+Seq.tryPick on finite (failing): YES
+<disposal>: YES
+IEnumerableTest.find on finite (succeeding): YES
+<disposal>: YES
+IEnumerableTest.find on finite (failing): YES
+<disposal>: YES
+IEnumerableTest.map_with_type (string up to obj,finite): YES
+<disposal>: YES
+IEnumerableTest.map_with_type (obj down to string, finite): YES
+<disposal>: YES
+IEnumerableTest.append, finite, finite: YES
+<disposal>: YES
+IEnumerableTest.concat, finite: YES
+<disposal>: YES
+IEnumerableTest.init_infinite, then take: YES
+<disposal>: YES
+IEnumerableTest.to_array, empty: YES
+<disposal>: YES
+IEnumerableTest.to_array, small: YES
+<disposal>: YES
+IEnumerableTest.to_array, large: YES
+<disposal>: YES
+IEnumerableTest.to_array, very large: YES
+<disposal>: YES
+IEnumerableTest.to_list, empty: YES
+<disposal>: YES
+IEnumerableTest.to_list, small: YES
+<disposal>: YES
+IEnumerableTest.to_list, large: YES
+<disposal>: YES
+IEnumerableTest.to_list, large: YES
+<disposal>: YES
+IEnumerableTest.to_list, large: YES
+<disposal>: YES
+List.unzip, large: YES
+<disposal>: YES
+List.zip, large: YES
+<disposal>: YES
+Seq.singleton: YES
+<disposal>: YES
+Seq.singleton: YES
+<disposal>: YES
+Seq.truncate: YES
+<disposal>: YES
+Seq.truncate: YES
+<disposal>: YES
+Seq.truncate: YES
+<disposal>: YES
+Seq.scan: YES
+<disposal>: YES
+Seq.exists2: YES
+<disposal>: YES
+Seq.exists2: YES
+<disposal>: YES
+Seq.forall2: YES
+<disposal>: YES
+Seq.forall2: YES
+<disposal>: YES
+Seq.tryFind: YES
+<disposal>: YES
+Seq.tryFind: YES
+<disposal>: YES
+Seq.compareWith: YES
+<disposal>: YES
+Seq.compareWith: YES
+<disposal>: YES
+Seq.compareWith: YES
+<disposal>: YES
+Seq.compareWith: YES
+<disposal>: YES
+Seq.collect: YES
+<disposal>: YES
+Seq.iter2: YES
+<disposal>: YES
+Seq.zip: YES
+<disposal>: YES
+Seq.zip3: YES
+<disposal>: YES
+<disposal>: YES
+Seq.iter2: YES
+Seq.pairwise: YES
+<disposal>: YES
+Seq.windowed 1: YES
+<disposal>: YES
+Seq.windowed 2: YES
+<disposal>: YES
+Seq.windowed 3: YES
+<disposal>: YES
+Seq.windowed 4: YES
+<disposal>: YES
+Seq.groupBy: YES
+<disposal>: YES
+Seq.groupBy: YES
+<disposal>: YES
+Seq.groupBy: YES
+<disposal>: YES
+Seq.groupBy: YES
+<disposal>: YES
+Seq.groupBy: YES
+<disposal>: YES
+Seq.sortBy: YES
+<disposal>: YES
+Seq.countBy: YES
+<disposal>: YES
+Seq.sum: YES
+<disposal>: YES
+Seq.sumBy: YES
+<disposal>: YES
+Seq.average: YES
+<disposal>: YES
+Seq.averageBy: YES
+<disposal>: YES
+Seq.min: YES
+<disposal>: YES
+Seq.max: YES
+<disposal>: YES
+checking floating point relational operators
+d3wiojd30a: YES
+d3wiojd30a: YES
+d3wiojd30b: YES
+d3wiojd30b: YES
+d3wiojd30c: YES
+d3wiojd30c: YES
+d3wiojd30d: YES
+d3wiojd30d: YES
+d3wiojd30e: YES
+d3wiojd30e: YES
+d3wiojd30q: YES
+d3wiojd30w: YES
+d3wiojd30e: YES
+d3wiojd30r: YES
+d3wiojd30t: YES
+d3wiojd30y: YES
+d3wiojd30u: YES
+d3wiojd30i: YES
+d3wiojd30o: YES
+d3wiojd30p: YES
+d3wiojd30a: YES
+d3wiojd30s: YES
+d3wiojd30d: YES
+d3wiojd30a: YES
+d3wiojd30b: YES
+d3wiojd30c: YES
+d3wiojd30d: YES
+d3wiojd30e: YES
+d3wiojd30q: YES
+d3wiojd30w: YES
+d3wiojd30e: YES
+d3wiojd30r: YES
+d3wiojd30t: YES
+d3wiojd30y: YES
+d3wiojd30u: YES
+d3wiojd30i: YES
+d3wiojd30o: YES
+d3wiojd30p: YES
+d3wiojd30a: YES
+d3wiojd30s: YES
+d3wiojd30d: YES
+d3wiojd30f: YES
+d3wiojd30g: YES
+d3wiojd30h: YES
+d3wiojd30j: YES
+D1nancompare01: YES
+D1nancompare02: YES
+D1nancompare03: YES
+D1nancompare04: YES
+D1nancompare05: YES
+D1nancompare06: YES
+D1nancompare07: YES
+D1nancompare08: YES
+D1nancompare09: YES
+D1nancompare10: YES
+D1nancompare11: YES
+D1nancompare12: YES
+D1nancompare13: YES
+D1nancompare14: YES
+D1nancompare15: YES
+D1nancompare16: YES
+D1nancompare17: YES
+D1nancompare18: YES
+d3wiojd30a: YES
+d3wiojd30b: YES
+d3wiojd30b: YES
+d3wiojd30c: YES
+d3wiojd30c: YES
+d3wiojd30d: YES
+d3wiojd30d: YES
+d3wiojd30e: YES
+d3wiojd30e: YES
+d3wiojd30q: YES
+d3wiojd30w: YES
+d3wiojd30e: YES
+d3wiojd30r: YES
+d3wiojd30t: YES
+d3wiojd30y: YES
+d3wiojd30u: YES
+d3wiojd30i: YES
+d3wiojd30o: YES
+d3wiojd30p: YES
+d3wiojd30a: YES
+d3wiojd30s: YES
+d3wiojd30d: YES
+d3wiojd30a: YES
+d3wiojd30b: YES
+d3wiojd30c: YES
+d3wiojd30d: YES
+d3wiojd30e: YES
+d3wiojd30q: YES
+d3wiojd30w: YES
+d3wiojd30e: YES
+d3wiojd30r: YES
+d3wiojd30t: YES
+d3wiojd30y: YES
+d3wiojd30u: YES
+d3wiojd30i: YES
+d3wiojd30o: YES
+d3wiojd30p: YES
+d3wiojd30a: YES
+d3wiojd30s: YES
+d3wiojd30d: YES
+d3wiojd30f: YES
+d3wiojd30g: YES
+d3wiojd30h: YES
+d3wiojd30j: YES
+D2nancompare01: YES
+D2nancompare02: YES
+D2nancompare03: YES
+D2nancompare04: YES
+D2nancompare05: YES
+D2nancompare06: YES
+D2nancompare07: YES
+D2nancompare08: YES
+D2nancompare09: YES
+D2nancompare10: YES
+D2nancompare11: YES
+D2nancompare12: YES
+D2nancompare13: YES
+D2nancompare14: YES
+D2nancompare15: YES
+D2nancompare16: YES
+D2nancompare17: YES
+D2nancompare18: YES
+checking floating point relational operators on structured data
+d3wiojd31q: YES
+d3wiojd31w: YES
+d3wiojd31e: YES
+d3wiojd31r: YES
+d3wiojd31ty: YES
+d3wiojd31y: YES
+d3wiojd31dy: YES
+d3wiojd31u: YES
+d3wiojd31i: YES
+d3wiojd31o: YES
+d3wiojd31p: YES
+d3wiojd31a: YES
+d3wiojd31s: YES
+d3wiojd31d: YES
+d3wiojd31f: YES
+d3wiojd31g: YES
+d3wiojd31h: YES
+d3wiojd31j: YES
+d3wiojd31k: YES
+d3wiojd31l: YES
+d3wiojd31c: YES
+d3wiojd3xx: YES
+d3wiojd31z: YES
+D3nancompare01: YES
+D3nancompare02: YES
+D3nancompare03: YES
+D3nancompare04: YES
+D3nancompare05: YES
+D3nancompare06: YES
+D3nancompare07: YES
+D3nancompare08: YES
+D3nancompare09: YES
+D3nancompare10: YES
+D3nancompare11: YES
+D3nancompare12: YES
+D3nancompare13: YES
+D3nancompare14: YES
+D3nancompare15: YES
+D3nancompare16: YES
+D3nancompare17: YES
+D3nancompare18: YES
+checking floating point relational operators on polymorphic structured data
+d3wiojd32q: YES
+d3wiojd32w: YES
+d3wiojd32e: YES
+d3wiojd32r: YES
+d3wiojd32t: YES
+d3wiojd32dt: YES
+d3wiojd32y: YES
+d3wiojd32u: YES
+d3wiojd32i: YES
+d3wiojd32o: YES
+d3wiojd32p: YES
+d3wiojd32a: YES
+d3wiojd32s: YES
+d3wiojd32d: YES
+d3wiojd32f: YES
+d3wiojd32g: YES
+d3wiojd32h: YES
+d3wiojd32j: YES
+d3wiojd32k: YES
+d3wiojd32l: YES
+d3wiojd32z: YES
+d3wiojd32x: YES
+d3wiojd32c: YES
+D4nancompare01: YES
+D4nancompare02: YES
+D4nancompare03: YES
+D4nancompare04: YES
+D4nancompare05: YES
+D4nancompare06: YES
+D4nancompare07: YES
+D4nancompare08: YES
+D4nancompare09: YES
+D4nancompare10: YES
+D4nancompare11: YES
+D4nancompare12: YES
+D4nancompare13: YES
+D4nancompare14: YES
+D4nancompare15: YES
+D4nancompare16: YES
+D4nancompare17: YES
+D4nancompare18: YES
+checking floating point relational operators
+d3wiojd30a: YES
+d3wiojd30a: YES
+d3wiojd30b: YES
+d3wiojd30b: YES
+d3wiojd30c: YES
+d3wiojd30c: YES
+d3wiojd30d: YES
+d3wiojd30d: YES
+d3wiojd30e: YES
+d3wiojd30e: YES
+d3wiojd30q: YES
+d3wiojd30w: YES
+d3wiojd30e: YES
+d3wiojd30r: YES
+d3wiojd30t: YES
+d3wiojd30y: YES
+d3wiojd30u: YES
+d3wiojd30i: YES
+d3wiojd30o: YES
+d3wiojd30p: YES
+d3wiojd30a: YES
+d3wiojd30s: YES
+d3wiojd30d: YES
+d3wiojd30a: YES
+d3wiojd30b: YES
+d3wiojd30c: YES
+d3wiojd30d: YES
+d3wiojd30e: YES
+d3wiojd30q: YES
+d3wiojd30w: YES
+d3wiojd30e: YES
+d3wiojd30r: YES
+d3wiojd30t: YES
+d3wiojd30y: YES
+d3wiojd30u: YES
+d3wiojd30i: YES
+d3wiojd30o: YES
+d3wiojd30p: YES
+d3wiojd30a: YES
+d3wiojd30s: YES
+d3wiojd30d: YES
+d3wiojd30f: YES
+d3wiojd30g: YES
+d3wiojd30h: YES
+d3wiojd30j: YES
+S1nancompare01: YES
+S1nancompare02: YES
+S1nancompare03: YES
+S1nancompare04: YES
+S1nancompare05: YES
+S1nancompare06: YES
+S1nancompare07: YES
+S1nancompare08: YES
+S1nancompare09: YES
+S1nancompare10: YES
+S1nancompare11: YES
+S1nancompare12: YES
+S1nancompare13: YES
+S1nancompare14: YES
+S1nancompare15: YES
+S1nancompare16: YES
+S1nancompare17: YES
+S1nancompare18: YES
+d3wiojd30a: YES
+d3wiojd30b: YES
+d3wiojd30b: YES
+d3wiojd30c: YES
+d3wiojd30c: YES
+d3wiojd30d: YES
+d3wiojd30d: YES
+d3wiojd30e: YES
+d3wiojd30e: YES
+d3wiojd30q: YES
+d3wiojd30w: YES
+d3wiojd30e: YES
+d3wiojd30r: YES
+d3wiojd30t: YES
+d3wiojd30y: YES
+d3wiojd30u: YES
+d3wiojd30i: YES
+d3wiojd30o: YES
+d3wiojd30p: YES
+d3wiojd30a: YES
+d3wiojd30s: YES
+d3wiojd30d: YES
+d3wiojd30a: YES
+d3wiojd30b: YES
+d3wiojd30c: YES
+d3wiojd30d: YES
+d3wiojd30e: YES
+d3wiojd30q: YES
+d3wiojd30w: YES
+d3wiojd30e: YES
+d3wiojd30r: YES
+d3wiojd30t: YES
+d3wiojd30y: YES
+d3wiojd30u: YES
+d3wiojd30i: YES
+d3wiojd30o: YES
+d3wiojd30p: YES
+d3wiojd30a: YES
+d3wiojd30s: YES
+d3wiojd30d: YES
+d3wiojd30f: YES
+d3wiojd30g: YES
+d3wiojd30h: YES
+d3wiojd30j: YES
+S2nancompare01: YES
+S2nancompare02: YES
+S2nancompare03: YES
+S2nancompare04: YES
+S2nancompare05: YES
+S2nancompare06: YES
+S2nancompare07: YES
+S2nancompare08: YES
+S2nancompare09: YES
+S2nancompare10: YES
+S2nancompare11: YES
+S2nancompare12: YES
+S2nancompare13: YES
+S2nancompare14: YES
+S2nancompare15: YES
+S2nancompare16: YES
+S2nancompare17: YES
+S2nancompare18: YES
+checking floating point relational operators on structured data
+d3wiojd31q: YES
+d3wiojd31w: YES
+d3wiojd31e: YES
+d3wiojd31r: YES
+d3wiojd31ty: YES
+d3wiojd31y: YES
+d3wiojd31dy: YES
+d3wiojd31u: YES
+d3wiojd31i: YES
+d3wiojd31o: YES
+d3wiojd31p: YES
+d3wiojd31a: YES
+d3wiojd31s: YES
+d3wiojd31d: YES
+d3wiojd31f: YES
+d3wiojd31g: YES
+d3wiojd31h: YES
+d3wiojd31j: YES
+d3wiojd31k: YES
+d3wiojd31l: YES
+d3wiojd31c: YES
+d3wiojd3xx: YES
+d3wiojd31z: YES
+S3nancompare01: YES
+S3nancompare02: YES
+S3nancompare03: YES
+S3nancompare04: YES
+S3nancompare05: YES
+S3nancompare06: YES
+S3nancompare07: YES
+S3nancompare08: YES
+S3nancompare09: YES
+S3nancompare10: YES
+S3nancompare11: YES
+S3nancompare12: YES
+S3nancompare13: YES
+S3nancompare14: YES
+S3nancompare15: YES
+S3nancompare16: YES
+S3nancompare17: YES
+S3nancompare18: YES
+checking floating point relational operators on polymorphic structured data
+d3wiojd32q: YES
+d3wiojd32w: YES
+d3wiojd32e: YES
+d3wiojd32r: YES
+d3wiojd32t: YES
+d3wiojd32dt: YES
+d3wiojd32y: YES
+d3wiojd32u: YES
+d3wiojd32i: YES
+d3wiojd32o: YES
+d3wiojd32p: YES
+d3wiojd32a: YES
+d3wiojd32s: YES
+d3wiojd32d: YES
+d3wiojd32f: YES
+d3wiojd32g: YES
+d3wiojd32h: YES
+d3wiojd32j: YES
+d3wiojd32k: YES
+d3wiojd32l: YES
+d3wiojd32z: YES
+d3wiojd32x: YES
+d3wiojd32c: YES
+S4nancompare01: YES
+S4nancompare02: YES
+S4nancompare03: YES
+S4nancompare04: YES
+S4nancompare05: YES
+S4nancompare06: YES
+S4nancompare07: YES
+S4nancompare08: YES
+S4nancompare09: YES
+S4nancompare10: YES
+S4nancompare11: YES
+S4nancompare12: YES
+S4nancompare13: YES
+S4nancompare14: YES
+S4nancompare15: YES
+S4nancompare16: YES
+S4nancompare17: YES
+S4nancompare18: YES
+d3wiojd32icr: YES
+d3wiojd32icu: YES
+d3wiojd32ier: YES
+d3wiojd32ieu: YES
+opt.oi20c77u: YES
+opt.oi20c77i: YES
+opt.oi20c77o: YES
+opt.oi20c77p: YES
+opt.oi20c77a: YES
+opt.oi20c77s: YES
+opt.oi20c77d: YES
+opt.oi20c77f: YES
+opt.oi20c77g: YES
+opt.oi20c77h: YES
+opt.oi20c77j: YES
+opt.oi20c77uL: YES
+opt.oi20c77iL: YES
+opt.oi20c77oL: YES
+opt.oi20c77pL: YES
+opt.oi20c77aL: YES
+opt.oi20c77sL: YES
+opt.oi20c77dL: YES
+opt.oi20c77fL: YES
+opt.oi20c77gL: YES
+opt.oi20c77hL: YES
+opt.oi20c77jL: YES
+opt.oi20cnq: YES
+opt.oi20cnw: YES
+opt.oi20cne: YES
+opt.oi20cnr: YES
+opt.oi20cnt: YES
+opt.oi20cny: YES
+opt.oi20cnu: YES
+or.oi20cnq: YES
+or.oi20cnw: YES
+or.oi20cne: YES
+or.oi20cnr: YES
+or.oi20cnr: YES
+and.oi20cnq: YES
+and.oi20cnw: YES
+and.oi20cne: YES
+and.oi20cnr: YES
+and.oi20cnr: YES
+opt.oi20cna: YES
+opt.oi20cns: YES
+opt.oi20cnd: YES
+opt.oi20cnf: YES
+opt.oi20cng: YES
+opt.oi20cnh: YES
+opt.oi20cnj: YES
+opt.oi20cnk: YES
+opt.oi20cnza: YES
+opt.oi20cnxa: YES
+opt.oi20cnca: YES
+opt.oi20cnva: YES
+opt.oi20cnzb: YES
+opt.oi20cnxb: YES
+opt.oi20cncb: YES
+opt.oi20cnvb: YES
+opt.oi20c77qa: YES
+opt.oi20c77wa: YES
+opt.oi20c77ea: YES
+opt.oi20c77ra: YES
+opt.oi20c77ta: YES
+opt.oi20c77ya: YES
+opt.oi20c77qb: YES
+opt.oi20c77wb: YES
+opt.oi20c77ebb: YES
+opt.oi20c77rb: YES
+opt.oi20c77tb: YES
+opt.oi20c77yb: YES
+opt.oi20c77qc: YES
+opt.oi20c77wc: YES
+opt.oi20c77ec: YES
+opt.oi20c77rc: YES
+opt.oi20c77tc: YES
+opt.oi20c77yc: YES
+opt.oi20c77uc: YES
+opt.oi20c77ic: YES
+opt.oi20c77oc: YES
+opt.oi20c77pc: YES
+opt.oi20c77ac: YES
+opt.oi20c77sc: YES
+opt.oi20c77dc: YES
+opt.oi20c77fc: YES
+opt.oi20c77gc: YES
+opt.oi20c77hc: YES
+opt.oi20c77jc: YES
+opt.oi20c77kc: YES
+opt.oi20c77lc: YES
+opt.oi20c77zc: YES
+opt.oi20c77xc: YES
+opt.oi20c77cc: YES
+opt.oi20c77vc: YES
+opt.oi20c77bc: YES
+opt.oi20c77nc: YES
+opt.oi20c77mc: YES
+opt.oi20c77,c: YES
+opt.oi20c77.c: YES
+opt.oi20c77/c: YES
+opt.oi20c77zc': YES
+opt.oi20c77xc': YES
+opt.oi20c77cc': YES
+opt.oi20c77vc': YES
+opt.oi20c77bc': YES
+opt.oi20c77nc': YES
+opt.oi20c77mc': YES
+opt.oi20c77,c': YES
+opt.oi20c77.c': YES
+opt.oi20c77/c': YES
+mod_floatvrve: YES
+mod_float3121: YES
+mod_float2e12: YES
+mod_floatve23: YES
+mod_floatvr24: YES
+mod_floatcw34: YES
+Test c2eh2
+Test c2e23ch2
+Test cc42eh2
+Test c2f3eh2
+Test c2eh2
+Test c2egr3h2
+Test c2eh2
+Test c2r5eh2
+Test c2vreeh2
+Test c2vreeh2
+Test c25reh2
+Test c27mog7keh2
+Test c2e8,h2
+seq reduce
+YES
+Test c2grgeh2
+abc1a
+abc1b
+abc1c
+abc2a
+abc2b
+abc2c
+FloatParse.1: YES
+FloatParse.0: YES
+FloatParse.2: YES
+FloatParse.3: YES
+FloatParse.4: YES
+FloatParse.5: YES
+FloatParse.6: YES
+FloatParse.7: YES
+FloatParse.8: YES
+FloatParse.9: YES
+FloatParse.A: YES
+FloatParse.B: YES
+FloatParse.C: YES
+4287fejlk2: YES
+4287f62k2: YES
+4287wfg2ejlk2: YES
+4287fbt42: YES
+428btwt4ejlk2: YES
+42bwejlk2: YES
+42b4wt4btwejlk2: YES
+428bt4w2: YES
+428b4wtw4jlk2: YES
+-- Union times: (fold = 1.000000) (divquonq = 0.416667) with t0 = 0.024000 on sizes      100,100      and x 500
+-- Union times: (fold = 1.000000) (divquonq = 0.882353) with t0 = 0.017000 on sizes      100,10000    and x 500
+-- Union times: (fold = 1.000000) (divquonq = 0.500000) with t0 = 0.010000 on sizes      100,100      and x 500
+-- Union times: (fold = 1.000000) (divquonq = 0.428571) with t0 = 0.014000 on sizes     1000,1000     and x 50
+-- Union times: (fold = 1.000000) (divquonq = 0.500000) with t0 = 0.002000 on sizes       10,10       and x 2000
+-- Union times: (fold = 1.000000) (divquonq = 1.000000) with t0 = 0.008000 on sizes        5,5        and x 20000
+-- Union times: (fold = 1.000000) (divquonq = 1.333333) with t0 = 0.009000 on sizes        5,10       and x 20000
+-- Union times: (fold = 1.000000) (divquonq = 1.400000) with t0 = 0.010000 on sizes        5,20       and x 20000
+-- Union times: (fold = 1.000000) (divquonq = 1.600000) with t0 = 0.010000 on sizes        5,30       and x 20000
+-- Union times: (fold = 1.000000) (divquonq = 0.653846) with t0 = 0.078000 on sizes      100,10000    and x 5000
+FilterTests: next:
+FilterTests: start:
+Map.filter (degen): YES
+Checking 0 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 1 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 2 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 3 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 4 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 5 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 6 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 7 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 8 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 9 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 10 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 11 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 12 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 13 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 14 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 15 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 16 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 17 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 18 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 19 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 20 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 21 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 22 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 23 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 24 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 25 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 26 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 27 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 28 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 29 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 30 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 31 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 32 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 33 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 34 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 35 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 36 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 37 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 38 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 39 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 40 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 41 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 42 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 43 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 44 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 45 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 46 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 47 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 48 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 49 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 50 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 51 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 52 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 53 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 54 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 55 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 56 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 57 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 58 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 59 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 60 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 61 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 62 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 63 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 64 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 65 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 66 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 67 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 68 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 69 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 70 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 71 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 72 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 73 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 74 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 75 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 76 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 77 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 78 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 79 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 80 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 81 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 82 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 83 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 84 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 85 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 86 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 87 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 88 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 89 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 90 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 91 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 92 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 93 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 94 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 95 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 96 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 97 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 98 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 99 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+Checking 100 Set.filter: YES
+Set.filter: YES
+Map.filter: YES
+Map.filter: YES
+FilterTests: end:
+Check bug 1028: conversion functions like int32 do not accept strings, suggested by Mort.
+1028: byte: YES
+1028: sbyte: YES
+1028: int16: YES
+1028: uint16: YES
+1028: int32: YES
+1028: uint32: YES
+1028: int64: YES
+1028: uint64: YES
+coiewj01: YES
+coiewj02: YES
+coiewj03: YES
+coiewj04: YES
+coiewj05: YES
+coiewj06: YES
+coiewj07: YES
+coiewj08: YES
+coiewj09: YES
+coiewj0q: YES
+coiewj0w: YES
+coiewj0e: YES
+coiewj0r: YES
+coiewj0t: YES
+coiewj0y: YES
+coiewj0u: YES
+coiewj0i: YES
+coiewj0o: YES
+coiewj0p: YES
+coiewj0a: YES
+coiewj0s: YES
+coiewj0d: YES
+coiewj0f: YES
+coiewj0g: YES
+coiewj0z: YES
+coiewj0x: YES
+coiewj0c: YES
+coiewj0v: YES
+coiewj0b: YES
+coiewj0n: YES
+coiewj0m: YES
+coiewj0aa: YES
+coiewj0ss: YES
+coiewj0dd: YES
+coiewj0ff: YES
+coiewj0gg: YES
+coiewj0z: YES
+coiewj0x: YES
+coiewj0c: YES
+coiewj0v: YES
+coiewj0b: YES
+coiewj0n: YES
+coiewj0m: YES
+coiewj0aa: YES
+coiewj0ss: YES
+coiewj0dd: YES
+coiewj0ff: YES
+coiewj0gg: YES
+clwnwe9831: YES
+clwnwe9832: YES
+clwnwe9833: YES
+clwnwe9834: YES
+clwnwe9835: YES
+clwnwe9836: YES
+clwnwe9837: YES
+clwnwe9838: YES
+clwnwe9839: YES
+clwnwe983q: YES
+clwnwe983w: YES
+clwnwe983e: YES
+clwnwe983r: YES
+clwnwe983t: YES
+clwnwe983y: YES
+clwnwe983u: YES
+clwnwe983i: YES
+clwnwe983o: YES
+clwnwe983p: YES
+clwnwe91: YES
+clwnwe92: YES
+clwnwe93: YES
+clwnwe94: YES
+clwnwe96: YES
+clwnwe97: YES
+clwnwe98: YES
+clwnwe99: YES
+clwnwe9q: YES
+clwnwe9w: YES
+clwnwe9w: YES
+clwnwe9e: YES
+clwnwe9r: YES
+clwnwe9t: YES
+clwnwe9t1: YES
+clwnwe9t2: YES
+clwnwe9t3: YES
+clwnwe9t4: YES
+clwnwe9t5: YES
+clwnwe9t6: YES
+clwnwe9t8: YES
+clwnwe9t9: YES
+clwnwe9tq: YES
+clwnwe9tw: YES
+clwnwe9te: YES
+clwnwe9tr: YES
+clwnwe9tt: YES
+clwnwe9ty: YES
+clwnwe9tu: YES
+clwnwe9ti: YES
+clwnwe9to: YES
+clwnwe9tp: YES
+clwnwe9ta: YES
+clwnwe9ts: YES
+clwnwe9td: YES
+clwnwe9tf: YES
+clwnwe9tg: YES
+clwnwe9th: YES
+clwnwe9tj: YES
+clwnwe9tk: YES
+clwnwe9tl: YES
+lkvcnwd09a: YES
+lkvcnwd09s: YES
+lkvcnwd09d: YES
+lkvcnwd09f: YES
+lkvcnwd09g: YES
+lkvcnwd09h: YES
+lkvcnwd09j: YES
+lkvcnwd09k: YES
+lkvcnwd09c: YES
+lkvcnwd09v: YES
+lkvcnwd09b: YES
+lkvcnwd09n: YES
+lkvcnwd09m: YES
+lkvcnwd091: YES
+lkvcnwd092: YES
+lkvcnwd093: YES
+lkvcnwd094: YES
+lkvcnwd095: YES
+lkvcnwd096: YES
+lkvcnwd097: YES
+lkvcnwd098: YES
+lkvcnwd099: YES
+lkvcnwd09q: YES
+lkvcnwd09w: YES
+lkvcnwd09e: YES
+lkvcnwd09r: YES
+lkvcnwd09t: YES
+cenonoiwe1: YES
+cenonoiwe2: YES
+cenonoiwe3: YES
+cenonoiwe4: YES
+cenonoiwe5: YES
+cenonoiwe6: YES
+cenonoiwe7: YES
+cenonoiwe8: YES
+cenonoiwe9: YES
+cenonoiweq: YES
+cenonoiwew: YES
+cenonoiwee: YES
+cenonoiwer: YES
+cenonoiwet: YES
+cenonoiwey: YES
+cenonoiweu: YES
+cenonoiwei: YES
+cenonoiweo: YES
+cenonoiwea: YES
+cenonoiwes: YES
+cenonoiwed: YES
+cenonoiwef: YES
+cenonoiweg: YES
+cenonoiweh: YES
+cenonoiwej: YES
+cenonoiwek: YES
+cenonoiwel: YES
+cenonoiwd1: YES
+cenonoiwd2: YES
+cenonoiwd3: YES
+cenonoiwd4: YES
+cenonoiwd5: YES
+cenonoiwd6: YES
+cenonoiwd7: YES
+cenonoiwd8: YES
+cenonoiwd9: YES
+cenonoiwdq: YES
+cenonoiwdw: YES
+cenonoiwde: YES
+cenonoiwdr: YES
+cenonoiwdt: YES
+cenonoiwdy: YES
+cenonoiwdu: YES
+cenonoiwdi: YES
+cenonoiwdo: YES
+cenonoiwda: YES
+cenonoiwds: YES
+cenonoiwdd: YES
+cenonoiwdf: YES
+cenonoiwdg: YES
+cenonoiwdh: YES
+cenonoiwdj: YES
+cenonoiwdk: YES
+cenonoiwdl: YES
+cenonoiwdz: YES
+cenonoiwdx: YES
+cenonoiwdc: YES
+cenonoiwdv: YES
+cenonoiwdb: YES
+cenonoiwdn: YES
+cenonoiwdm: YES
+cenonoiwdl: YES
+cenonoiwdp: YES
+cenonoiwc1: YES
+cenonoiwc2: YES
+cenonoiwc3: YES
+cenonoiwc4: YES
+cenonoiwc5: YES
+cenonoiwc6: YES
+cenonoiwc7: YES
+cenonoiwc8: YES
+cenonoiwc9: YES
+cenonoiwcq: YES
+cenonoiwcw: YES
+cenonoiwce: YES
+cenonoiwcr: YES
+cenonoiwct: YES
+cenonoiwcy: YES
+cenonoiwcu: YES
+cenonoiwci: YES
+cenonoiwco: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+cenonoiwc: YES
+ffcenonoiwe1: YES
+ffcenonoiwe2: YES
+ffcenonoiwe3: YES
+ffcenonoiwe4: YES
+ffcenonoiwe5: YES
+ffcenonoiwe6: YES
+ffcenonoiwe7: YES
+ffcenonoiwe8: YES
+ffcenonoiwe9: YES
+ffcenonoiwe9: YES
+ffcenonoiwe9: YES
+ffcenonoiwe9: YES
+ffcenonoiwe9: YES
+ffcenonoiwe9: YES
+ffcenonoiwe9: YES
+ffcenonoiwe9: YES
+ffcenonoiwe9: YES
+ffcenonoiwea: YES
+ffcenonoiwes: YES
+ffcenonoiwed: YES
+ffcenonoiwef: YES
+ffcenonoiweg: YES
+ffcenonoiweh: YES
+ffcenonoiwej: YES
+ffcenonoiwek: YES
+ffcenonoiwel: YES
+ffcenonoiwem: YES
+ffcenonoiwen: YES
+ffcenonoiwen: YES
+ffcenonoiwe91r: YES
+ffcenonoiwe92r: YES
+ffcenonoiwe93r: YES
+ffcenonoiwe94r: YES
+ffcenonoiwe95r: YES
+ffcenonoiwe96r: YES
+ffcenonoiwd1: YES
+ffcenonoiwd2: YES
+ffcenonoiwd3: YES
+ffcenonoiwd4: YES
+ffcenonoiwd5: YES
+ffcenonoiwd6: YES
+ffcenonoiwd7: YES
+ffcenonoiwd8: YES
+ffcenonoiwd9: YES
+ffcenonoiwd9: YES
+ffcenonoiwd9: YES
+ffcenonoiwd9: YES
+ffcenonoiwe91a: YES
+ffcenonoiwe92a: YES
+ffcenonoiwe93a: YES
+ffcenonoiwe94a: YES
+ffcenonoiwe95a: YES
+ffcenonoiwe96a: YES
+ffcenonoiwdq: YES
+ffcenonoiwdw: YES
+ffcenonoiwde: YES
+ffcenonoiwdr: YES
+ffcenonoiwdt: YES
+ffcenonoiwdy: YES
+ffcenonoiwdu: YES
+ffcenonoiwdi: YES
+ffcenonoiwdo: YES
+ffcenonoiwdg: YES
+ffcenonoiwdt: YES
+ffcenonoiwdt: YES
+ffcenonoiwe91q: YES
+ffcenonoiwe92q: YES
+ffcenonoiwe93q: YES
+ffcenonoiwe94q: YES
+ffcenonoiwe95q: YES
+ffcenonoiwe96q: YES
+ffcenonoiwda: YES
+ffcenonoiwds: YES
+ffcenonoiwdd: YES
+ffcenonoiwdf: YES
+ffcenonoiwdg: YES
+ffcenonoiwdh: YES
+ffcenonoiwdj: YES
+ffcenonoiwdk: YES
+ffcenonoiwdl: YES
+ffcenonoiwdo: YES
+ffcenonoiwdp: YES
+ffcenonoiwdp: YES
+ffcenonoiwe90: YES
+ffcenonoiwe9q: YES
+ffcenonoiwe91: YES
+ffcenonoiwe92: YES
+ffcenonoiwe93: YES
+ffcenonoiwe94: YES
+ffcenonoiwe95: YES
+ffcenonoiwe96: YES
+ffcenonoiwe97: YES
+ffcenonoiwe98: YES
+ffcenonoiwe99: YES
+ffcenonoiwe9a: YES
+ffcenonoiwe9b: YES
+ffcenonoiwe9c: YES
+ffcenonoiwe9d: YES
+ffcenonoiwe9e: YES
+ffcenonoiwe9f: YES
+ffcenonoiwe97a1: YES
+ffcenonoiwe98b2: YES
+ffcenonoiwe99c3: YES
+ffcenonoiwe97a4: YES
+ffcenonoiwe98b5: YES
+ffcenonoiwe99c6: YES
+ffcenonoiwe97a7: YES
+ffcenonoiwe98b8: YES
+ffcenonoiwe99c9: YES
+ffcenonoiwe97a7: YES
+ffcenonoiwe97a7: YES
+ffcenonoiwe97a7: YES
+ffcenonoiwe97a7: YES
+ffcenonoiwe97a7: YES
+ffcenonoiwe97aa: YES
+ffcenonoiwe98bb: YES
+ffcenonoiwe99cc: YES
+tscenonoiwe90: YES
+tscenonoiwe9q: YES
+tscenonoiwe91: YES
+tscenonoiwe92: YES
+tscenonoiwe93: YES
+tscenonoiwe94: YES
+tscenonoiwe95: YES
+tscenonoiwe96: YES
+tscenonoiwe97: YES
+tscenonoiwe98: YES
+tscenonoiwe99: YES
+tscenonoiwe9a: YES
+tscenonoiwe9b: YES
+tscenonoiwe9c: YES
+tscenonoiwe9d: YES
+tscenonoiwe9e: YES
+tscenonoiwe9f: YES
+tscenonoiwe90: YES
+tscenonoiwe9q: YES
+tscenonoiwe91: YES
+tscenonoiwe92: YES
+tscenonoiwe94: YES
+tscenonoiwe95: YES
+tscenonoiwe97: YES
+tscenonoiwe9a: YES
+tscenonoiwe9e: YES
+ffcenonoiwe97a7: YES
+ffcenonoiwe97a7: YES
+ffcenonoiwe97a7: YES
+ffcenonoiwe97a7: YES
+ffcenonoiwe97a7: YES
+1029: byte: YES
+1029: sbyte: YES
+1029: int16: YES
+1029: uint16: YES
+1029: int32: YES
+1029: uint32: YES
+1029: int64: YES
+1029: uint64: YES
+1029: float32: YES
+1029: float: YES
+1029: single: YES
+1029: double: YES
+Bug1080: YES
+Bug1080: YES
+Bug1080: YES
+Bug1080: YES
+Bug1080: YES
+Bug1080: YES
+Bug1049: string conversion checks
+Bug1049.int8: YES
+Bug1049.int16: YES
+Bug1049.int32: YES
+Bug1049.int64: YES
+Bug1049.nativeint: YES
+Bug1049.-int8: YES
+Bug1049.-int16: YES
+Bug1049.-int32: YES
+Bug1049.-int64: YES
+Bug1049.-nativeint: YES
+Bug1049.uint8: YES
+Bug1049.uint16: YES
+Bug1049.uint32: YES
+Bug1049.uint64: YES
+Bug1049.unativeint: YES
+Bug1049.float64: YES
+Bug1049.float64: YES
+Bug1049.float64: YES
+Bug1049.float64: YES
+Bug1049.float64: YES
+Bug1049.float64: YES
+Bug1049.float64: YES
+Bug1049.float64: YES
+Bug1049.float32: YES
+Bug1049.float32: YES
+Bug1049.float32: YES
+Bug1049.float32: YES
+Bug1049.float32: YES
+Bug1049.customClass: YES
+Bug1049.customStruct: YES
+bug5995.Enum.A: YES
+bug5995.Enum.B: YES
+
+
+Test 1178: check finite/infinite sequences have lazy (f i) for each i
+
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+Bugs 1178/1482: YES
+clkevrw1: YES
+clkevrw2: YES
+clkevrw3: YES
+clkevrw4: YES
+clkevrw5: YES
+clkevrw6: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw1: YES
+clkevrw2: YES
+clkevrw3: YES
+clkevrw4: YES
+clkevrw5: YES
+clkevrw6: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+clkevrw7: YES
+Bug3947.Public%A: YES
+Bug3947.Public%+A: YES
+Bug3947.Internal%+A: YES
+Bug3947.Internal%A.ITA: YES
+Bug3947.Internal%A.ITB: YES
+========== Bug 4063 repro ==========
+========== Bug 4063 done. ==========
+Bug4139.percent.A: YES
+Bug4139.percent.A: YES
+Bug4139.percent.A: YES
+testing []
+testing [1]
+testing [2]
+testing [1; 1]
+testing [1; 2]
+testing [2; 1]
+testing [2; 2]
+testing [1; 1; 1]
+testing [1; 1; 2]
+testing [1; 2; 1]
+testing [1; 2; 2]
+testing [2; 1; 1]
+testing [2; 1; 2]
+testing [2; 2; 1]
+testing [2; 2; 2]
+testing 0
+testing 1
+testing 2
+testing 3
+testing 4
+testing 5
+testing []
+testing [(0, 0)]
+testing [(0, 0); (1, 1)]
+testing [(0, 0); (1, 1); (2, 2)]
+testing [(0, 0); (1, 1); (2, 2); (3, 3)]
+testing [(0, 0); (1, 1); (2, 2); (3, 3); (4, 4)]
+testing []
+testing [(0, 0, 0)]
+testing [(0, 0, 0); (1, 1, 1)]
+testing [(0, 0, 0); (1, 1, 1); (2, 2, 2)]
+testing [(0, 0, 0); (1, 1, 1); (2, 2, 2); (3, 3, 3)]
+testing [(0, 0, 0); (1, 1, 1); (2, 2, 2); (3, 3, 3); (4, 4, 4)]
+lknsdv0vrknl0: YES
+lknsdv0vrknl1: YES
+lknsdv0vrknl2: YES
+lknsdv0vrknl3: YES
+lknsdv0vrknl4: YES
+lknsdv0vrknl5: YES
+lknsdv0vrknl6: YES
+lknsdv0vrknl7: YES
+lknsdv0vrknl01: YES
+lknsdv0vrknl02: YES
+lknsdv0vrknl03: YES
+lknsdv0vrknl04: YES
+cewjhnkrveo1: YES
+cewjhnkrveo2: YES
+cewjhnkrveo3: YES
+cewjhnkrveo4: YES
+cewjhnkrveo5: YES
+cewjhnkrveo6: YES
+cewjhnkrveo7: YES
+cewjhnkrveo8: YES
+cewjhnkrveo11: YES
+cewjhnkrveo21: YES
+cewjhnkrveo31: YES
+cewjhnkrveo41: YES
+cewjhnkrveo51: YES
+cewjhnkrveo61: YES
+cewjhnkrveo71: YES
+cewjhnkrveo81: YES
+cewjhnkrveo1p: YES
+cewjhnkrveo2p: YES
+cewjhnkrveo3p: YES
+cewjhnkrveo4p: YES
+cewjhnkrveo5p: YES
+cewjhnkrveo6p: YES
+cewjhnkrveo7p: YES
+cewjhnkrveo8p: YES
+cewjhnkrveo11p: YES
+cewjhnkrveo21p: YES
+cewjhnkrveo31p: YES
+cewjhnkrveo41p: YES
+cewjhnkrveo51p: YES
+cewjhnkrveo61p: YES
+cewjhnkrveo71p: YES
+cewjhnkrveo81p: YES
+ckjenew-0ecwe1: YES
+ckjenew-0ecwe2: YES
+ckjenew-0ecwe3: YES
+
+***** ckjenew-0ecwe4: FAIL
+
+
+................TEST FAILED...............
+
+ckjenew-0ecwe5: YES
+ckjenew-0ecwe6: YES
+ckjenew-0ecwe7: YES
+ckjenew-0ecwe8: YES
+ckjenew-0ecwe9: YES
+ckjenew-0ecwe10: YES
+ckjenew-0ecwe11: YES
+ckjenew-0ecwe1: YES
+ckjenew-0ecwe2: YES
+Test Failed

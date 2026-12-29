@@ -1,0 +1,413 @@
+/// Diagnostics model, filtering, severity adjustment and output formatting
+/// (foundation slice of Facilities/DiagnosticsLogger.fs and Driver/CompilerDiagnostics.fs).
+namespace util
+
+@derive(Copy, Eq, Show)
+pub enum DiagnosticSeverity {
+    Hidden
+    Info
+    Warning
+    Error
+}
+
+@derive(Copy, Eq, Show)
+pub enum DiagnosticStyle {
+    Default
+    Emacs
+    Test
+    VisualStudio
+    Gcc
+    Rich
+}
+
+/// A source location prepared for formatting. `empty` suppresses the location prefix
+/// (matching reference `rangeCmdArgs`/`rangeStartup` diagnostics).
+@derive(Eq, Show)
+pub struct DiagnosticLocation {
+    pub file: str
+    pub start_line: i32
+    pub start_col: i32
+    pub end_line: i32
+    pub end_col: i32
+    pub empty: bool
+}
+
+pub fn DiagnosticLocation.none() -> DiagnosticLocation {
+    DiagnosticLocation {
+        file: ""
+        start_line: 1
+        start_col: 0
+        end_line: 1
+        end_col: 0
+        empty: true
+    }
+}
+
+pub fn DiagnosticLocation.make(file: str, start_line: i32, start_col: i32, end_line: i32, end_col: i32) -> DiagnosticLocation {
+    DiagnosticLocation {
+        file: file.clone()
+        start_line
+        start_col
+        end_line
+        end_col
+        empty: false
+    }
+}
+
+/// Build a display location from a `util.Range` and the driver's file table.
+/// Ranges in the reserved startup/command-line files have no location prefix, matching
+/// `FormatDiagnosticLocation` in the reference.
+pub fn DiagnosticLocation.from_range(t: FileTable, r: Range) -> DiagnosticLocation {
+    let name = range_file_name(t, r) ?? "unknown"
+    if name == STARTUP_FILE_NAME || name == COMMAND_LINE_ARGS_FILE_NAME {
+        DiagnosticLocation.none()
+    } else {
+        DiagnosticLocation.make(name, r.start_line(), r.start_column(), r.end_line(), r.end_column())
+    }
+}
+
+@derive(Eq, Show)
+pub struct Diagnostic {
+    pub number: u32
+    pub severity: DiagnosticSeverity
+    pub subcategory: str
+    pub message: str
+    pub location: Option<DiagnosticLocation>
+}
+
+pub fn Diagnostic.make(number: u32, severity: DiagnosticSeverity, message: str, location: Option<DiagnosticLocation>) -> Diagnostic {
+    Diagnostic {
+        number
+        severity
+        subcategory: ""
+        message: message.clone()
+        location: location.clone()
+    }
+}
+
+pub fn Diagnostic.subcategory(d: Diagnostic) -> str {
+    d.subcategory.clone()
+}
+
+/// Warning/error options mirroring `FSharpDiagnosticOptions`.
+pub struct DiagnosticOptions {
+    pub warn_level: i32
+    pub global_warn_as_error: bool
+    pub warn_off: Vec<u32>
+    pub warn_on: Vec<u32>
+    pub warn_as_error: Vec<u32>
+    pub warn_as_warn: Vec<u32>
+}
+
+pub fn DiagnosticOptions.default() -> DiagnosticOptions {
+    DiagnosticOptions {
+        warn_level: 3
+        global_warn_as_error: false
+        warn_off: Vec.new<u32>()
+        warn_on: Vec.new<u32>()
+        warn_as_error: Vec.new<u32>()
+        warn_as_warn: Vec.new<u32>()
+    }
+}
+
+fn contains_u32(xs: Vec<u32>, n: u32) -> bool {
+    for x in xs {
+        if x == n { return true }
+    }
+    false
+}
+
+fn diagnostic_warning_level(number: u32) -> i32 {
+    if number == 1178 { 5 } else { 2 }
+}
+
+fn never_on_by_default(number: u32) -> bool {
+    number == 1182 || number == 3180 || number == 3186 || number == 3366 || number == 3517
+        || number == 3388 || number == 3389 || number == 3390 || number == 3395 || number == 3559
+        || number == 3560 || number == 3575 || number == 3576 || number == 3579 || number == 3582
+        || number == 3570 || number == 3878 || number == 3905 || number == 3906 || number == 3907
+}
+
+/// Port of `PhasedDiagnostic.IsEnabled`: warnings are on when the configured level is
+/// at least the diagnostic's level (2 by default, 5 for FS1178), unless numbered
+/// off-by-default; `--warnon` always enables a specific number.
+pub fn is_enabled(severity: DiagnosticSeverity, number: u32, options: DiagnosticOptions) -> bool {
+    if severity is .Error { return true }
+    let level = options.warn_level
+    if contains_u32(options.warn_on, number) { return true }
+    if never_on_by_default(number) { return false }
+    (severity is .Info && level > 0)
+        || (severity is .Warning && level >= diagnostic_warning_level(number))
+}
+
+/// Port of `PhasedDiagnostic.AdjustSeverity` without source-scoped `#nowarn`/`#warnon`
+/// (those scope ranges arrive with the lexer/parser).
+pub fn adjust_severity(d: Diagnostic, options: DiagnosticOptions) -> DiagnosticSeverity {
+    let severity = d.severity
+    let n = d.number
+    let warn_off = contains_u32(options.warn_off, n) && !contains_u32(options.warn_on, n)
+    if severity is .Error { return .Error }
+    if severity is .Warning {
+        if is_enabled(severity, n, options)
+            && ((options.global_warn_as_error && !warn_off)
+                || contains_u32(options.warn_as_error, n))
+            && !contains_u32(options.warn_as_warn, n)
+        {
+            return .Error
+        }
+        if is_enabled(severity, n, options) && !warn_off {
+            return .Warning
+        }
+        if contains_u32(options.warn_on, n) {
+            return .Warning
+        }
+        return .Hidden
+    }
+    if severity is .Info {
+        if contains_u32(options.warn_as_error, n) {
+            return .Error
+        }
+        if contains_u32(options.warn_on, n) && !warn_off {
+            return .Warning
+        }
+        if is_enabled(severity, n, options) && !warn_off {
+            return .Info
+        }
+        return .Hidden
+    }
+    .Hidden
+}
+
+fn severity_word(s: DiagnosticSeverity) -> str {
+    match s {
+        .Error => "error"
+        .Warning => "warning"
+        .Info => "info"
+        .Hidden => "info"
+    }
+}
+
+pub fn format_fs_code_padded(n: u32) -> str {
+    let out = "FS"
+    if n < 1000 { out.push("0") }
+    if n < 100 { out.push("0") }
+    if n < 10 { out.push("0") }
+    std.text.push_u64(mut out, n.to_u64())
+    out
+}
+
+/// Port of `FormatDiagnosticLocation.TextRepresentation` (the trailing ": " included).
+pub fn format_location(style: DiagnosticStyle, loc: DiagnosticLocation) -> str {
+    if loc.empty { return "" }
+    match style {
+        .Default => {
+            // POSIX separator is '/' (reference uses Path.DirectorySeparatorChar).
+            let out = ""
+            out.push(loc.file)
+            out.push("(")
+            std.text.push_i64(mut out, loc.start_line.to_i64())
+            out.push(",")
+            std.text.push_i64(mut out, (loc.start_col + 1).to_i64())
+            out.push("): ")
+            out
+        }
+        .Test => {
+            let file = loc.file.replace("/", "\\")
+            let out = ""
+            out.push(file)
+            out.push("(")
+            std.text.push_i64(mut out, loc.start_line.to_i64())
+            out.push(",")
+            std.text.push_i64(mut out, (loc.start_col + 1).to_i64())
+            out.push("-")
+            std.text.push_i64(mut out, loc.end_line.to_i64())
+            out.push(",")
+            std.text.push_i64(mut out, (loc.end_col + 1).to_i64())
+            out.push("): ")
+            out
+        }
+        .Emacs => {
+            let file = loc.file.replace("\\", "/")
+            let out = "File \""
+            out.push(file)
+            out.push("\", line ")
+            std.text.push_i64(mut out, loc.start_line.to_i64())
+            out.push(", characters ")
+            std.text.push_i64(mut out, loc.start_col.to_i64())
+            out.push("-")
+            std.text.push_i64(mut out, loc.end_col.to_i64())
+            out.push(": ")
+            out
+        }
+        .Gcc => {
+            let out = ""
+            out.push(loc.file)
+            out.push(":")
+            std.text.push_i64(mut out, loc.start_line.to_i64())
+            out.push(":")
+            std.text.push_i64(mut out, (loc.start_col + 1).to_i64())
+            out.push(": ")
+            out
+        }
+        .VisualStudio => {
+            let file = loc.file.replace("/", "\\")
+            let out = ""
+            out.push(file)
+            out.push("(")
+            std.text.push_i64(mut out, loc.start_line.to_i64())
+            out.push(",")
+            std.text.push_i64(mut out, (loc.start_col + 1).to_i64())
+            out.push(",")
+            std.text.push_i64(mut out, loc.end_line.to_i64())
+            out.push(",")
+            std.text.push_i64(mut out, (loc.end_col + 1).to_i64())
+            out.push("): ")
+            out
+        }
+        .Rich => {
+            let out = "\n  --> "
+            out.push(loc.file)
+            out.push(" (")
+            std.text.push_i64(mut out, loc.end_line.to_i64())
+            out.push(",")
+            std.text.push_i64(mut out, (loc.start_col + 1).to_i64())
+            out.push(")")
+            out
+        }
+    }
+}
+
+pub fn format_canonical(style: DiagnosticStyle, severity: DiagnosticSeverity, number: u32, subcategory: str) -> str {
+    let out = ""
+    if style is .VisualStudio {
+        out.push(subcategory)
+        out.push(" ")
+    }
+    out.push(severity_word(severity))
+    out.push(" ")
+    out.push(format_fs_code_padded(number))
+    out.push(": ")
+    out
+}
+
+/// Port of `NormalizeErrorString` used by `--flaterrors`: trim, collapse CR/LF into
+/// ASCII 29, replace other control characters with spaces.
+pub fn normalize_error_string(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let bytes = std.bytes.of_str(text.trim())
+    let n = bytes.len()
+    let i: u64 = 0
+    while i < n {
+        let b = bytes[i]
+        if b == '\r' {
+            if i + 1 < n && bytes[i + 1] == '\n' {
+                out.push_byte(29)
+                i += 2
+            } else {
+                out.push_byte(29)
+                i += 1
+            }
+        } else if b == '\n' {
+            out.push_byte(29)
+            i += 1
+        } else if b < 32 || b == 127 {
+            out.push_byte(' ')
+            i += 1
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Format one diagnostic as printed by fsc: leading newline, optional location, canonical
+/// "error FSxxxx: " prefix and the message. Output has no trailing newline (caller adds
+/// the record separator).
+pub fn format_diagnostic(style: DiagnosticStyle, flat_errors: bool, severity: DiagnosticSeverity, d: Diagnostic) -> str {
+    let out = "\n"
+    let loc_text = match d.location {
+        .Some(l) => format_location(style, l)
+        .None => ""
+    }
+    if style is .Rich {
+        out.push(format_canonical(style, severity, d.number, d.subcategory))
+        append_message(mut out, flat_errors, d.message)
+        out.push(loc_text)
+    } else {
+        out.push(loc_text)
+        out.push(format_canonical(style, severity, d.number, d.subcategory))
+        append_message(mut out, flat_errors, d.message)
+    }
+    out
+}
+
+fn append_message(mut out: str, flat_errors: bool, message: str) {
+    if flat_errors {
+        out.push(normalize_error_string(message))
+    } else {
+        out.push(message)
+    }
+}
+
+/// Console output state: options, style, error budget and captured diagnostics.
+pub struct DiagnosticLogger {
+    pub options: DiagnosticOptions
+    pub style: DiagnosticStyle
+    pub flat_errors: bool
+    pub max_errors: u64
+    pub diagnostics: Vec<Diagnostic>
+    pub error_count: u64
+    pub warning_count: u64
+    pub too_many_errors: bool
+}
+
+pub fn DiagnosticLogger.new() -> DiagnosticLogger {
+    DiagnosticLogger {
+        options: DiagnosticOptions.default()
+        style: .Default
+        flat_errors: false
+        max_errors: 100
+        diagnostics: Vec.new<Diagnostic>()
+        error_count: 0
+        warning_count: 0
+        too_many_errors: false
+    }
+}
+
+/// Apply severity filtering and the max-errors budget, recording the diagnostic.
+pub fn DiagnosticLogger.report(mut log: DiagnosticLogger, d: Diagnostic) -> bool {
+    let sev = adjust_severity(d, log.options)
+    if sev is .Hidden { return true }
+    if sev is .Error {
+        if log.error_count >= log.max_errors {
+            log.too_many_errors = true
+            return false
+        }
+        log.error_count += 1
+    } else if sev is .Warning {
+        log.warning_count += 1
+    }
+    let adjusted = Diagnostic {
+        number: d.number
+        severity: sev
+        subcategory: d.subcategory.clone()
+        message: d.message.clone()
+        location: d.location.clone()
+    }
+    log.diagnostics.push(adjusted)
+    true
+}
+
+pub fn DiagnosticLogger.check_for_errors(log: DiagnosticLogger) -> bool {
+    log.error_count > 0
+}
+
+pub fn DiagnosticLogger.format_all(log: DiagnosticLogger) -> str {
+    let out = ""
+    for d in log.diagnostics {
+        out.push(format_diagnostic(log.style, log.flat_errors, d.severity, d))
+        out.push("\n")
+    }
+    out
+}

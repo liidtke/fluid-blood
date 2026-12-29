@@ -1,0 +1,1897 @@
+/// Tests for the minimal expression-checking foundation.
+namespace check.m5
+
+fn tce_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn tce_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn tce_vec3<T>(move a: T, move b: T, move c: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(3u64)
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v
+}
+
+fn tce_ident(name: str) -> syntax.Ident {
+    syntax.Ident { id_text: name.clone(), id_range: util.Range.zero() }
+}
+
+fn tce_lid(parts: Vec<str>) -> syntax.SynLongIdent {
+    let id = Vec.with_capacity<syntax.Ident>(parts.len())
+    for p in parts { id.push(tce_ident(p.clone())) }
+    syntax.SynLongIdent.SynLongIdent {
+        id
+        dot_ranges: Vec.new<util.Range>()
+        trivia: Vec.new<Option<syntax.IdentTrivia>>()
+    }
+}
+
+fn tce_long_type(parts: Vec<str>) -> syntax.SynType {
+    syntax.SynType.LongIdent { long_dot_id: tce_lid(parts) }
+}
+
+fn tce_core_ty(w: typed.tt.ImportWorld, name: str) -> typed.tt.TType {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    typed.tt.TType.App {
+        tcref: typed.tt.EntityRef.NonLocal { nlr: typed.tt.NonLocalName { assembly: "FSharp.Core".clone(), path } }
+        tinst: Vec.new<typed.tt.TType>()
+        nullness: typed.tt.known_without_null(w)
+    }
+}
+
+fn tce_tref_name(ty: typed.tt.TType) -> str {
+    match ty {
+        .App { tcref, .. } => match tcref {
+            .NonLocal { nlr } => {
+                if nlr.path.len() == 0u64 { "".clone() } else { nlr.path[nlr.path.len() - 1u64].clone() }
+            }
+            .Local { id } => "local:${id}"
+        }
+        .Tuple { .. } => "tuple".clone()
+        _ => "other".clone()
+    }
+}
+
+fn tce_world() -> typed.tt.ImportWorld needs { std.sys.Host } fails { std.sys.IoError, typed.tt.PickleError, typed.tt.ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = typed.tt.load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = typed.tt.unpack_signature(res)?
+    let w = typed.tt.ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = typed.tt.import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    w
+}
+
+fn tce_add_val(mut w: typed.tt.ImportWorld, name: str, ty: typed.tt.TType) -> u32 {
+    let id = w.model.vals.len().to_u32()
+    let vd = typed.tt.default_val()
+    vd.logical_name = name.clone()
+    vd.ty = ty.clone()
+    vd.stamp = w.model.new_stamp()
+    w.model.set_val(id, vd)
+    id
+}
+
+fn tce_add_module(mut w: typed.tt.ImportWorld, name: str, vals: Vec<u32>) -> u32 {
+    let id = w.model.entities.len().to_u32()
+    let ed = typed.tt.default_entity()
+    ed.logical_name = name.clone()
+    ed.flags = 1u64
+    ed.modul_type = typed.tt.ModuleOrNamespaceType {
+        kind: typed.tt.ModuleOrNamespaceKind.FSharpModuleWithSuffix
+        vals: vals.clone()
+        entities: Vec.new<u32>()
+    }
+    w.model.set_entity(id, ed)
+    id
+}
+
+fn tce_const_unit() -> syntax.SynExpr {
+    syntax.SynExpr.Const { constant: syntax.SynConst.Unit, range: util.Range.zero() }
+}
+
+fn tce_const_bool(b: bool) -> syntax.SynExpr {
+    syntax.SynExpr.Const { constant: syntax.SynConst.Bool(b), range: util.Range.zero() }
+}
+
+fn tce_const_i32(v: i32) -> syntax.SynExpr {
+    syntax.SynExpr.Const { constant: syntax.SynConst.Int32(v), range: util.Range.zero() }
+}
+
+fn tce_const_str(s: str) -> syntax.SynExpr {
+    syntax.SynExpr.Const {
+        constant: syntax.SynConst.String { text: s.clone(), syn_string_kind: .Regular, range: util.Range.zero() }
+        range: util.Range.zero()
+    }
+}
+
+fn tce_paren(expr: syntax.SynExpr) -> syntax.SynExpr {
+    syntax.SynExpr.Paren {
+        expr: expr.clone()
+        left_paren_range: util.Range.zero()
+        right_paren_range: Option.Some(util.Range.zero())
+        range: util.Range.zero()
+    }
+}
+
+fn tce_typed(expr: syntax.SynExpr, target_type: syntax.SynType) -> syntax.SynExpr {
+    syntax.SynExpr.Typed { expr: expr.clone(), target_type: target_type.clone(), range: util.Range.zero() }
+}
+
+fn tce_tuple(is_struct: bool, exprs: Vec<syntax.SynExpr>) -> syntax.SynExpr {
+    syntax.SynExpr.Tuple {
+        is_struct
+        exprs: exprs.clone()
+        comma_ranges: Vec.new<util.Range>()
+        range: util.Range.zero()
+    }
+}
+
+fn tce_seq(expr1: syntax.SynExpr, expr2: syntax.SynExpr) -> syntax.SynExpr {
+    syntax.SynExpr.Sequential {
+        debug_point: .SuppressNeither
+        is_true_seq: false
+        expr1: expr1.clone()
+        expr2: expr2.clone()
+        range: util.Range.zero()
+        trivia: syntax.SynExprSequentialTrivia.zero()
+    }
+}
+
+fn tce_ident_expr(name: str) -> syntax.SynExpr {
+    syntax.SynExpr.Ident { ident: tce_ident(name) }
+}
+
+fn tce_long_expr(parts: Vec<str>) -> syntax.SynExpr {
+    syntax.SynExpr.LongIdent {
+        is_optional: false
+        long_dot_id: tce_lid(parts)
+        alt_name_ref_cell: Option.None
+        range: util.Range.zero()
+    }
+}
+
+fn tce_lambda() -> syntax.SynExpr {
+    syntax.SynExpr.Lambda {
+        from_method: false
+        in_lambda_seq: false
+        args: syntax.SynSimplePats.SimplePats {
+            pats: Vec.new<syntax.SynSimplePat>()
+            comma_ranges: Vec.new<util.Range>()
+            range: util.Range.zero()
+        }
+        body: tce_const_i32(0)
+        parsed_data: Option.None
+        range: util.Range.zero()
+        trivia: syntax.SynExprLambdaTrivia.zero()
+    }
+}
+
+fn tce_app() -> syntax.SynExpr {
+    syntax.SynExpr.App {
+        flag: syntax.ExprAtomicFlag.Atomic
+        is_infix: false
+        func_expr: tce_ident_expr("f".clone())
+        arg_expr: tce_const_i32(1)
+        range: util.Range.zero()
+    }
+}
+
+fn tce_if() -> syntax.SynExpr {
+    syntax.SynExpr.IfThenElse {
+        if_expr: tce_const_bool(true)
+        then_expr: tce_const_i32(1)
+        else_expr: Option.Some(tce_const_i32(2))
+        sp_if_to_then: .NoneAtLet
+        is_from_error_recovery: false
+        range: util.Range.zero()
+        trivia: syntax.SynExprIfThenElseTrivia {
+            if_keyword: util.Range.zero()
+            is_elif: false
+            then_keyword: util.Range.zero()
+            else_keyword: Option.None
+            if_to_then_range: util.Range.zero()
+        }
+    }
+}
+
+fn tce_do() -> syntax.SynExpr {
+    syntax.SynExpr.Do { expr: tce_const_i32(1), range: util.Range.zero() }
+}
+
+test "expression lite checks constants and expected types" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let nenv = typed.tt.NameResolutionEnv.empty()
+    let ecenv = ExprCheckEnv.empty()
+
+    // Int literal without expected type.
+    match tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.None, tce_const_i32(42i32))? {
+        .Some((ty, expr)) => {
+            assert tce_tref_name(ty.clone()) == "int"
+            match expr {
+                .Const { value, ty: ety } => {
+                    match value {
+                        .Int32 { value } => assert value == 42i32
+                        _ => assert false
+                    }
+                    assert tce_tref_name(ety) == "int"
+                }
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+
+    // Other literal kinds.
+    match tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.None, tce_const_unit())? {
+        .Some((ty, .Const { value: .Unit, .. })) => assert tce_tref_name(ty) == "unit"
+        _ => assert false
+    }
+    match tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.None, tce_const_bool(true))? {
+        .Some((ty, .Const { value: .Bool { value }, .. })) => {
+            assert value
+            assert tce_tref_name(ty) == "bool"
+        }
+        _ => assert false
+    }
+    match tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.None, tce_const_str("hi".clone()))? {
+        .Some((ty, .Const { value: .String { value }, .. })) => {
+            assert value == "hi"
+            assert tce_tref_name(ty) == "string"
+        }
+        _ => assert false
+    }
+
+    let int_ty = tce_core_ty(w, "int".clone())
+    let str_ty = tce_core_ty(w, "string".clone())
+
+    // Expected type compatibility and mismatch.
+    assert tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.Some(int_ty.clone()), tce_const_i32(7i32))?.is_some()
+    assert tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.Some(int_ty.clone()), tce_const_bool(true))?.is_none()
+    assert tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.Some(str_ty.clone()), tce_const_str("x".clone()))?.is_some()
+
+    // Nullness is ignored by expected-type equivalence.
+    let int_null = typed.tt.add_nullness_to_ty(w, int_ty.clone(), .WithNull)
+    assert tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.Some(int_null), tce_const_i32(8i32))?.is_some()
+
+    // Convenience wrappers.
+    assert tc_expr_lite_default(mut w, nenv.clone(), mut ecenv, tce_const_str("ok".clone()))?.is_some()
+    match expr_lite_type_of(mut w, nenv.clone(), mut ecenv, tce_const_i32(1i32))? {
+        .Some(ty) => assert tce_tref_name(ty) == "int"
+        .None => assert false
+    }
+    assert check_expr_against(mut w, nenv.clone(), mut ecenv, int_ty.clone(), tce_const_i32(2i32))?.is_some()
+    assert check_expr_against(mut w, nenv.clone(), mut ecenv, int_ty.clone(), tce_const_str("no".clone()))?.is_none()
+}
+
+test "expression lite checks parentheses and typed annotations" {
+    provide { std.sys.Host } {
+        let w = tce_world()?
+        let nenv = typed.tt.NameResolutionEnv.from_world(w)
+        let ecenv = ExprCheckEnv.empty()
+
+        // Paren recursion.
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.None, tce_paren(tce_const_i32(5i32)))? {
+            .Some((ty, .Const { value: .Int32 { value }, .. })) => {
+                assert value == 5i32
+                assert tce_tref_name(ty) == "int"
+            }
+            _ => assert false
+        }
+        let int_ty = tce_core_ty(w, "int".clone())
+        match tc_expr_lite(
+            mut w,
+            nenv.clone(),
+            mut ecenv,
+            Option.Some(int_ty.clone()),
+            tce_paren(tce_const_i32(6i32)),
+        )? {
+            .Some(_) => ()
+            .None => assert false
+        }
+        assert tc_expr_lite(
+            mut w,
+            nenv.clone(),
+            mut ecenv,
+            Option.Some(tce_core_ty(w, "bool".clone())),
+            tce_paren(tce_const_i32(6i32)),
+        )?.is_none()
+
+        // (1 : int) succeeds, and works with an expected int.
+        match tc_expr_lite(
+            mut w,
+            nenv.clone(),
+            mut ecenv,
+            Option.None,
+            tce_typed(tce_const_i32(1i32), tce_long_type(tce_vec1("int".clone()))),
+        )? {
+            .Some((ty, expr)) => {
+                assert typed.tt.type_equiv(w, ty, int_ty.clone())
+                match expr {
+                    .Const { value: .Int32 { value }, .. } => assert value == 1i32
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        assert tc_expr_lite(
+            mut w,
+            nenv.clone(),
+            mut ecenv,
+            Option.Some(int_ty.clone()),
+            tce_typed(tce_const_i32(2i32), tce_long_type(tce_vec1("int".clone()))),
+        )?.is_some()
+
+        // Wrong annotations and unknown type names fail.
+        assert tc_expr_lite(
+            mut w,
+            nenv.clone(),
+            mut ecenv,
+            Option.None,
+            tce_typed(tce_const_i32(1i32), tce_long_type(tce_vec1("string".clone()))),
+        )?.is_none()
+        assert tc_expr_lite(
+            mut w,
+            nenv.clone(),
+            mut ecenv,
+            Option.None,
+            tce_typed(tce_const_bool(true), tce_long_type(tce_vec1("int".clone()))),
+        )?.is_none()
+        assert tc_expr_lite(
+            mut w,
+            nenv.clone(),
+            mut ecenv,
+            Option.None,
+            tce_typed(tce_const_i32(1i32), tce_long_type(tce_vec1("MissingType".clone()))),
+        )?.is_none()
+        // Expected type mismatching the annotation also fails.
+        assert tc_expr_lite(
+            mut w,
+            nenv.clone(),
+            mut ecenv,
+            Option.Some(tce_core_ty(w, "string".clone())),
+            tce_typed(tce_const_i32(1i32), tce_long_type(tce_vec1("int".clone()))),
+        )?.is_none()
+    }
+}
+
+test "expression lite checks tuples and sequential expressions" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let nenv = typed.tt.NameResolutionEnv.empty()
+    let ecenv = ExprCheckEnv.empty()
+    let int_ty = tce_core_ty(w, "int".clone())
+    let str_ty = tce_core_ty(w, "string".clone())
+    let bool_ty = tce_core_ty(w, "bool".clone())
+
+    // Reference tuple of two constants.
+    match tc_expr_lite(
+        mut w,
+        nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_tuple(false, tce_vec2(tce_const_i32(1i32), tce_const_str("a".clone()))),
+    )? {
+        .Some((ty, expr)) => {
+            match ty {
+                .Tuple { is_struct, tys } => {
+                    assert !is_struct
+                    assert tys.len() == 2u64
+                    assert tce_tref_name(tys[0u64].clone()) == "int"
+                    assert tce_tref_name(tys[1u64].clone()) == "string"
+                }
+                _ => assert false
+            }
+            match expr {
+                .Op { op, type_args, args } => {
+                    match op {
+                        .Tuple { is_struct } => assert !is_struct
+                        _ => assert false
+                    }
+                    assert type_args.len() == 0u64
+                    assert args.len() == 2u64
+                    match args[0u64].clone() {
+                        .Const { value: .Int32 { value }, .. } => assert value == 1i32
+                        _ => assert false
+                    }
+                    match args[1u64].clone() {
+                        .Const { value: .String { value }, .. } => assert value == "a"
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+
+    // Struct tuple of three constants.
+    match tc_expr_lite(
+        mut w,
+        nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_tuple(
+            true,
+            tce_vec3(tce_const_i32(1i32), tce_const_bool(false), tce_const_str("s".clone())),
+        ),
+    )? {
+        .Some((.Tuple { is_struct, tys }, .Op { op: .Tuple { is_struct: op_struct }, args, .. })) => {
+            assert is_struct && op_struct
+            assert tys.len() == 3u64
+            assert tce_tref_name(tys[0u64].clone()) == "int"
+            assert tce_tref_name(tys[1u64].clone()) == "bool"
+            assert tce_tref_name(tys[2u64].clone()) == "string"
+            assert args.len() == 3u64
+        }
+        _ => assert false
+    }
+
+    // Nested tuple.
+    let inner = tce_tuple(false, tce_vec2(tce_const_i32(1i32), tce_const_bool(true)));
+    match tc_expr_lite(
+        mut w,
+        nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_tuple(false, tce_vec2(inner, tce_const_str("outer".clone()))),
+    )? {
+        .Some((.Tuple { is_struct, tys }, .Op { args, .. })) => {
+            assert !is_struct
+            assert tys.len() == 2u64
+            match tys[0u64].clone() {
+                .Tuple { is_struct: inner_struct, tys: inner_tys } => {
+                    assert !inner_struct
+                    assert inner_tys.len() == 2u64
+                    assert tce_tref_name(inner_tys[0u64].clone()) == "int"
+                    assert tce_tref_name(inner_tys[1u64].clone()) == "bool"
+                }
+                _ => assert false
+            }
+            assert args.len() == 2u64
+            match args[0u64].clone() {
+                .Op { op: .Tuple { is_struct: arg_struct }, args: inner_args, .. } => {
+                    assert !arg_struct
+                    assert inner_args.len() == 2u64
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+
+    // Empty tuple is deferred (None).
+    assert tc_expr_lite(
+        mut w,
+        nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_tuple(false, Vec.new<syntax.SynExpr>()),
+    )?.is_none()
+
+    // Tuple expected-type compatibility (including struct mismatch).
+    let tup_ty = typed.tt.TType.Tuple { is_struct: false, tys: tce_vec2(int_ty.clone(), str_ty.clone()) }
+    let tuple_expr = tce_tuple(false, tce_vec2(tce_const_i32(3i32), tce_const_str("t".clone())))
+    assert tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.Some(tup_ty.clone()), tuple_expr.clone())?.is_some()
+    let struct_tup_ty = typed.tt.TType.Tuple { is_struct: true, tys: tce_vec2(int_ty.clone(), str_ty.clone()) }
+    assert tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.Some(struct_tup_ty), tuple_expr.clone())?.is_none()
+    let wrong_elt_ty = typed.tt.TType.Tuple { is_struct: false, tys: tce_vec2(int_ty.clone(), bool_ty.clone()) }
+    assert tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.Some(wrong_elt_ty), tuple_expr)?.is_none()
+
+    // Sequential: check first without expected, second with expected.
+    let seq_expr = tce_seq(tce_const_i32(9i32), tce_const_str("last".clone()))
+    match tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.None, seq_expr.clone())? {
+        .Some((ty, expr)) => {
+            assert tce_tref_name(ty) == "string"
+            match expr {
+                .Sequential { e1, e2, kind } => {
+                    assert kind is .NormalSeq
+                    match e1 {
+                        .Const { value: .Int32 { value }, .. } => assert value == 9i32
+                        _ => assert false
+                    }
+                    match e2 {
+                        .Const { value: .String { value }, .. } => assert value == "last"
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+    assert tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.Some(str_ty.clone()), seq_expr.clone())?.is_some()
+    assert tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.Some(int_ty.clone()), seq_expr.clone())?.is_none()
+    // First expression is checked even though its result type is discarded.
+    assert tc_expr_lite(
+        mut w,
+        nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_seq(tce_const_i32(1i32), tce_const_bool(true)),
+    )?.is_some()
+    assert tc_expr_lite(
+        mut w,
+        nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_seq(tce_lambda(), tce_const_i32(1i32)),
+    )?.is_none()
+}
+
+test "expression lite resolves identifiers and local values" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let int_ty = tce_core_ty(w, "int".clone())
+    let str_ty = tce_core_ty(w, "string".clone())
+    let vid = tce_add_val(mut w, "x", int_ty.clone())
+
+    let nenv = typed.tt.NameResolutionEnv.empty()
+    typed.tt.NameResolutionEnv.add_val(mut nenv, "x".clone(), typed.tt.ValRef.Local { id: vid })
+    let ecenv = ExprCheckEnv.empty()
+
+    // Unqualified name resolved through the name-resolution environment.
+    match tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.None, tce_ident_expr("x".clone()))? {
+        .Some((ty, expr)) => {
+            assert typed.tt.type_equiv(w, ty, int_ty.clone())
+            match expr {
+                .Val { val_ref, flags } => {
+                    match val_ref {
+                        .Local { id } => assert id == vid
+                        _ => assert false
+                    }
+                    match flags {
+                        .NormalValUse => ()
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+    assert tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.Some(int_ty.clone()), tce_ident_expr("x".clone()))?.is_some()
+    assert tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.Some(str_ty.clone()), tce_ident_expr("x".clone()))?.is_none()
+
+    // Local ecenv value resolution without nenv.
+    let y_id = tce_add_val(mut w, "y", str_ty.clone())
+    let local_env = ExprCheckEnv.empty()
+    local_env.add_value("y".clone(), typed.tt.ValRef.Local { id: y_id })
+    match local_env.lookup_value("y".clone()) {
+        .Some(.Local { id }) => assert id == y_id
+        _ => assert false
+    }
+    assert local_env.lookup_value("missing".clone()).is_none()
+    match tc_expr_lite(
+        mut w,
+        typed.tt.NameResolutionEnv.empty(),
+        mut local_env,
+        Option.None,
+        tce_ident_expr("y".clone()),
+    )? {
+        .Some((ty, expr)) => {
+            assert typed.tt.type_equiv(w, ty, str_ty.clone())
+            match expr {
+                .Val { val_ref: .Local { id }, .. } => assert id == y_id
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+
+    // Local values shadow same-named nenv values.
+    let shadow_id = tce_add_val(mut w, "x", str_ty.clone())
+    let shadow_env = ExprCheckEnv.empty()
+    shadow_env.add_value("x".clone(), typed.tt.ValRef.Local { id: shadow_id })
+    match tc_expr_lite(mut w, nenv.clone(), mut shadow_env, Option.None, tce_ident_expr("x".clone()))? {
+        .Some((ty, expr)) => {
+            assert tce_tref_name(ty) == "string"
+            match expr {
+                .Val { val_ref: .Local { id }, .. } => assert id == shadow_id
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+
+    // add_value replaces an existing name in place.
+    let z1 = tce_add_val(mut w, "z", int_ty.clone())
+    let z2 = tce_add_val(mut w, "z", str_ty.clone())
+    let repl_env = ExprCheckEnv.empty()
+    repl_env.add_value("z".clone(), typed.tt.ValRef.Local { id: z1 })
+    repl_env.add_value("z".clone(), typed.tt.ValRef.Local { id: z2 })
+    assert repl_env.values.len() == 1u64
+    match repl_env.lookup_value("z".clone()) {
+        .Some(.Local { id }) => assert id == z2
+        _ => assert false
+    }
+}
+
+test "expression lite resolves qualified and opened long identifiers" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let int_ty = tce_core_ty(w, "int".clone())
+    let val_x = tce_add_val(mut w, "x", int_ty.clone())
+    let mod_id = tce_add_module(mut w, "MyMod".clone(), tce_vec1(val_x))
+    let ecenv = ExprCheckEnv.empty()
+
+    // Qualified long identifier through a module entity.
+    let nenv = typed.tt.NameResolutionEnv.empty()
+    typed.tt.NameResolutionEnv.add_entity(mut nenv, w, typed.tt.EntityRef.Local { id: mod_id })
+    match tc_expr_lite(
+        mut w,
+        nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_long_expr(tce_vec2("MyMod".clone(), "x".clone())),
+    )? {
+        .Some((ty, expr)) => {
+            assert tce_tref_name(ty) == "int"
+            match expr {
+                .Val { val_ref: .Local { id }, flags: .NormalValUse } => assert id == val_x
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+    assert tc_expr_lite(
+        mut w,
+        nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_long_expr(tce_vec2("NoMod".clone(), "x".clone())),
+    )?.is_none()
+    assert tc_expr_lite(
+        mut w,
+        nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_long_expr(tce_vec2("MyMod".clone(), "missing".clone())),
+    )?.is_none()
+
+    // Single-segment LongIdent resolves like an unqualified value.
+    let unqual_env = typed.tt.NameResolutionEnv.empty()
+    typed.tt.NameResolutionEnv.add_val(mut unqual_env, "x".clone(), typed.tt.ValRef.Local { id: val_x })
+    match tc_expr_lite(
+        mut w,
+        unqual_env.clone(),
+        mut ecenv,
+        Option.None,
+        tce_long_expr(tce_vec1("x".clone())),
+    )? {
+        .Some((ty, expr)) => {
+            assert tce_tref_name(ty) == "int"
+            match expr {
+                .Val { val_ref: .Local { id }, .. } => assert id == val_x
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+
+    // Opening a module brings its values into unqualified scope; adding the
+    // entity also enables qualified access.
+    let val_y = tce_add_val(mut w, "y", int_ty.clone())
+    let open_mod = tce_add_module(mut w, "Opened".clone(), tce_vec1(val_y))
+    let open_env = typed.tt.NameResolutionEnv.empty()
+    typed.tt.NameResolutionEnv.add_open(mut open_env, w, typed.tt.EntityRef.Local { id: open_mod })
+    match tc_expr_lite(mut w, open_env.clone(), mut ecenv, Option.None, tce_ident_expr("y".clone()))? {
+        .Some((ty, expr)) => {
+            assert tce_tref_name(ty) == "int"
+            match expr {
+                .Val { val_ref: .Local { id }, .. } => assert id == val_y
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+    typed.tt.NameResolutionEnv.add_entity(mut open_env, w, typed.tt.EntityRef.Local { id: open_mod })
+    match tc_expr_lite(
+        mut w,
+        open_env.clone(),
+        mut ecenv,
+        Option.None,
+        tce_long_expr(tce_vec2("Opened".clone(), "y".clone())),
+    )? {
+        .Some((ty, expr)) => {
+            assert tce_tref_name(ty) == "int"
+            match expr {
+                .Val { val_ref: .Local { id }, .. } => assert id == val_y
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+}
+
+test "expression lite rejects missing, ambiguous and unsupported expressions" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let int_ty = tce_core_ty(w, "int".clone())
+    let str_ty = tce_core_ty(w, "string".clone())
+    let empty_nenv = typed.tt.NameResolutionEnv.empty()
+    let ecenv = ExprCheckEnv.empty()
+
+    // Missing identifiers.
+    assert tc_expr_lite(mut w, empty_nenv.clone(), mut ecenv, Option.None, tce_ident_expr("missing".clone()))?.is_none()
+    assert tc_expr_lite(
+        mut w,
+        empty_nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_long_expr(tce_vec2("MissingMod".clone(), "missing".clone())),
+    )?.is_none()
+    assert tc_expr_lite(
+        mut w,
+        empty_nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_long_expr(tce_vec1("missing".clone())),
+    )?.is_none()
+
+    // Two distinct values with the same name are ambiguous.
+    let v1 = tce_add_val(mut w, "dup", int_ty.clone())
+    let v2 = tce_add_val(mut w, "dup", str_ty.clone())
+    let amb = typed.tt.NameResolutionEnv.empty()
+    typed.tt.NameResolutionEnv.add_val(mut amb, "dup".clone(), typed.tt.ValRef.Local { id: v1 })
+    typed.tt.NameResolutionEnv.add_val(mut amb, "dup".clone(), typed.tt.ValRef.Local { id: v2 })
+    assert tc_expr_lite(mut w, amb.clone(), mut ecenv, Option.None, tce_ident_expr("dup".clone()))?.is_none()
+    assert tc_expr_lite(
+        mut w,
+        amb.clone(),
+        mut ecenv,
+        Option.None,
+        tce_long_expr(tce_vec1("dup".clone())),
+    )?.is_none()
+
+    // A local ecenv binding shadows the ambiguous nenv binding.
+    let local = ExprCheckEnv.empty()
+    local.add_value("dup".clone(), typed.tt.ValRef.Local { id: v2 })
+    match tc_expr_lite(mut w, amb.clone(), mut local, Option.None, tce_ident_expr("dup".clone()))? {
+        .Some((ty, expr)) => {
+            assert tce_tref_name(ty) == "string"
+            match expr {
+                .Val { val_ref: .Local { id }, .. } => assert id == v2
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+
+    // Unsupported forms are deferred (None), including inside supported nodes.
+    assert tc_expr_lite(mut w, empty_nenv.clone(), mut ecenv, Option.None, tce_lambda())?.is_none()
+    assert tc_expr_lite(mut w, empty_nenv.clone(), mut ecenv, Option.None, tce_app())?.is_none()
+    match tc_expr_lite(mut w, empty_nenv.clone(), mut ecenv, Option.None, tce_if())? {
+        .Some((ty, _)) => assert tce_tref_name(ty) == "int",
+        .None => assert false
+    }
+    match tc_expr_lite(mut w, empty_nenv.clone(), mut ecenv, Option.None, tce_do())? {
+        .Some((ty, _)) => assert tce_tref_name(ty) == "unit",
+        .None => assert false
+    }
+    assert tc_expr_lite(
+        mut w,
+        empty_nenv.clone(),
+        mut ecenv,
+        Option.None,
+        syntax.SynExpr.Null { range: util.Range.zero() },
+    )?.is_none()
+    assert tc_expr_lite(mut w, empty_nenv.clone(), mut ecenv, Option.None, tce_paren(tce_lambda()))?.is_none()
+    assert tc_expr_lite(
+        mut w,
+        empty_nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_tuple(false, tce_vec2(tce_const_i32(1i32), tce_lambda())),
+    )?.is_none()
+    assert tc_expr_lite(
+        mut w,
+        empty_nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_seq(tce_lambda(), tce_const_i32(1i32)),
+    )?.is_none()
+    // Sanity: supported constants still work in the same context.
+    assert tc_expr_lite(mut w, empty_nenv.clone(), mut ecenv, Option.None, tce_const_unit())?.is_some()
+}
+
+fn tce_syn_val_data() -> syntax.SynValData {
+    syntax.SynValData.SynValData {
+        member_flags: Option.None
+        val_info: syntax.SynValInfo.SynValInfo {
+            curried_arg_infos: Vec.new<Vec<syntax.SynArgInfo>>()
+            return_info: syntax.SynArgInfo.SynArgInfo {
+                attributes: Vec.new<syntax.SynAttributeList>()
+                optional: false
+                ident: Option.None
+            }
+        }
+        this_id_opt: Option.None
+    }
+}
+
+fn tce_pat_named(name: str) -> syntax.SynPat {
+    syntax.SynPat.Named {
+        ident: syntax.SynIdent.SynIdent { ident: tce_ident(name), trivia: Option.None }
+        is_this_val: false
+        accessibility: Option.None
+        range: util.Range.zero()
+    }
+}
+
+fn tce_pat_wild() -> syntax.SynPat {
+    syntax.SynPat.Wild { range: util.Range.zero() }
+}
+
+fn tce_pat_typed(pat: syntax.SynPat, target_type: syntax.SynType) -> syntax.SynPat {
+    syntax.SynPat.Typed { pat: pat.clone(), target_type: target_type.clone(), range: util.Range.zero() }
+}
+
+fn tce_pat_paren(pat: syntax.SynPat) -> syntax.SynPat {
+    syntax.SynPat.Paren { pat: pat.clone(), range: util.Range.zero() }
+}
+
+fn tce_pat_tuple2(a: syntax.SynPat, b: syntax.SynPat) -> syntax.SynPat {
+    syntax.SynPat.Tuple {
+        is_struct: false
+        element_pats: tce_vec2(a.clone(), b.clone())
+        comma_ranges: Vec.new<util.Range>()
+        range: util.Range.zero()
+    }
+}
+
+fn tce_binding_info(
+    head_pat: syntax.SynPat,
+    rhs: syntax.SynExpr,
+    return_info: Option<syntax.SynBindingReturnInfo>,
+) -> syntax.SynBinding {
+    syntax.SynBinding.SynBinding {
+        accessibility: Option.None
+        kind: syntax.SynBindingKind.Normal
+        is_inline: false
+        is_mutable: false
+        attributes: Vec.new<syntax.SynAttributeList>()
+        xml_doc: syntax.PreXmlDoc.empty()
+        val_data: tce_syn_val_data()
+        head_pat: head_pat.clone()
+        return_info: return_info.clone()
+        expr: rhs.clone()
+        range: util.Range.zero()
+        debug_point: syntax.DebugPointAtBinding.NoneAtLet
+        trivia: syntax.SynBindingTrivia.zero()
+    }
+}
+
+fn tce_binding(head_pat: syntax.SynPat, rhs: syntax.SynExpr) -> syntax.SynBinding {
+    tce_binding_info(head_pat, rhs, Option.None)
+}
+
+fn tce_binding_ret(
+    head_pat: syntax.SynPat,
+    rhs: syntax.SynExpr,
+    ret_ty: syntax.SynType,
+) -> syntax.SynBinding {
+    let ri = syntax.SynBindingReturnInfo.SynBindingReturnInfo {
+        type_name: ret_ty.clone()
+        range: util.Range.zero()
+        attributes: Vec.new<syntax.SynAttributeList>()
+        trivia: syntax.SynBindingReturnInfoTrivia { colon_range: Option.None }
+    }
+    tce_binding_info(head_pat, rhs, Option.Some(ri))
+}
+
+fn tce_let_lou(
+    is_recursive: bool,
+    bindings: Vec<syntax.SynBinding>,
+    body: syntax.SynExpr,
+) -> syntax.SynExpr {
+    syntax.SynExpr.LetOrUse(syntax.SynLetOrUse {
+        is_recursive
+        bindings: bindings.clone()
+        body: body.clone()
+        range: util.Range.zero()
+        trivia: syntax.SynLetOrUseTrivia.zero()
+        is_from_source: true
+    })
+}
+
+fn tce_let(bindings: Vec<syntax.SynBinding>, body: syntax.SynExpr) -> syntax.SynExpr {
+    tce_let_lou(false, bindings, body)
+}
+
+fn tce_let_rec(bindings: Vec<syntax.SynBinding>, body: syntax.SynExpr) -> syntax.SynExpr {
+    tce_let_lou(true, bindings, body)
+}
+
+fn tce_apply(func_expr: syntax.SynExpr, arg_expr: syntax.SynExpr) -> syntax.SynExpr {
+    syntax.SynExpr.App {
+        flag: syntax.ExprAtomicFlag.Atomic
+        is_infix: false
+        func_expr: func_expr.clone()
+        arg_expr: arg_expr.clone()
+        range: util.Range.zero()
+    }
+}
+
+test "expression lite checks let bindings and annotations" {
+    provide { std.sys.Host } {
+        let w = tce_world()?
+        let nenv = typed.tt.NameResolutionEnv.from_world(w)
+        let int_ty = tce_core_ty(w, "int".clone())
+        let str_ty = tce_core_ty(w, "string".clone())
+
+        // let x = 1 in x
+        let let_x = tce_let(
+            tce_vec1(tce_binding(tce_pat_named("x"), tce_const_i32(1i32))),
+            tce_ident_expr("x"),
+        )
+        let ecenv = ExprCheckEnv.empty()
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.None, let_x.clone())? {
+            .Some((ty, expr)) => {
+                assert tce_tref_name(ty) == "int"
+                match expr {
+                    .Let { binding, body } => {
+                        let vd = w.model.val_(binding.var)
+                        assert vd.logical_name == "x"
+                        assert typed.tt.type_equiv(w, vd.ty.clone(), int_ty.clone())
+                        match binding.expr.clone() {
+                            .Const { value: .Int32 { value }, .. } => assert value == 1i32
+                            _ => assert false
+                        }
+                        match body {
+                            .Val { val_ref: .Local { id }, flags: .NormalValUse } => assert id == binding.var
+                            _ => assert false
+                        }
+                    }
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        match ecenv.lookup_value("x".clone()) {
+            .Some(.Local { id }) => assert w.model.val_(id).logical_name == "x"
+            _ => assert false
+        }
+
+        // Outer expected type is enforced on the body.
+        let e_ok = ExprCheckEnv.empty()
+        assert tc_expr_lite(mut w, nenv.clone(), mut e_ok, Option.Some(int_ty.clone()), let_x.clone())?.is_some()
+        let e_bad = ExprCheckEnv.empty()
+        assert tc_expr_lite(mut w, nenv.clone(), mut e_bad, Option.Some(str_ty.clone()), let_x.clone())?.is_none()
+
+        // Typed pattern annotation, correct and wrong.
+        let typed_ok = tce_let(
+            tce_vec1(tce_binding(
+                tce_pat_typed(tce_pat_named("t"), tce_long_type(tce_vec1("int".clone()))),
+                tce_const_i32(4i32),
+            )),
+            tce_ident_expr("t"),
+        )
+        let et_ok = ExprCheckEnv.empty()
+        match tc_expr_lite(mut w, nenv.clone(), mut et_ok, Option.None, typed_ok)? {
+            .Some((ty, expr)) => {
+                assert tce_tref_name(ty) == "int"
+                match expr {
+                    .Let { binding, .. } => {
+                        let vd = w.model.val_(binding.var)
+                        assert vd.logical_name == "t"
+                        assert typed.tt.type_equiv(w, vd.ty.clone(), int_ty.clone())
+                    }
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        let typed_wrong_ann = tce_let(
+            tce_vec1(tce_binding(
+                tce_pat_typed(tce_pat_named("t"), tce_long_type(tce_vec1("string".clone()))),
+                tce_const_i32(4i32),
+            )),
+            tce_ident_expr("t"),
+        )
+        let et_wa = ExprCheckEnv.empty()
+        assert tc_expr_lite(mut w, nenv.clone(), mut et_wa, Option.None, typed_wrong_ann)?.is_none()
+        let typed_wrong_rhs = tce_let(
+            tce_vec1(tce_binding(
+                tce_pat_typed(tce_pat_named("t"), tce_long_type(tce_vec1("int".clone()))),
+                tce_const_str("str".clone()),
+            )),
+            tce_ident_expr("t"),
+        )
+        let et_wr = ExprCheckEnv.empty()
+        assert tc_expr_lite(mut w, nenv.clone(), mut et_wr, Option.None, typed_wrong_rhs)?.is_none()
+
+        // Paren pattern is transparent.
+        let paren_pat = tce_let(
+            tce_vec1(tce_binding(tce_pat_paren(tce_pat_named("p")), tce_const_i32(8i32))),
+            tce_ident_expr("p"),
+        )
+        let ep = ExprCheckEnv.empty()
+        assert tc_expr_lite(mut w, nenv.clone(), mut ep, Option.None, paren_pat)?.is_some()
+
+        // return_info annotation is converted and enforced.
+        let ret_ok = tce_let(
+            tce_vec1(tce_binding_ret(
+                tce_pat_named("r"),
+                tce_const_i32(3i32),
+                tce_long_type(tce_vec1("int".clone())),
+            )),
+            tce_ident_expr("r"),
+        )
+        let er_ok = ExprCheckEnv.empty()
+        match tc_expr_lite(mut w, nenv.clone(), mut er_ok, Option.None, ret_ok)?.is_some() {
+            true => ()
+            false => assert false
+        }
+        let ret_wrong = tce_let(
+            tce_vec1(tce_binding_ret(
+                tce_pat_named("r"),
+                tce_const_i32(3i32),
+                tce_long_type(tce_vec1("string".clone())),
+            )),
+            tce_ident_expr("r"),
+        )
+        let er_bad = ExprCheckEnv.empty()
+        assert tc_expr_lite(mut w, nenv.clone(), mut er_bad, Option.None, ret_wrong)?.is_none()
+
+        // Conflicting pattern and return annotations are rejected.
+        let ret_conflict = tce_let(
+            tce_vec1(tce_binding_ret(
+                tce_pat_typed(tce_pat_named("r"), tce_long_type(tce_vec1("int".clone()))),
+                tce_const_i32(3i32),
+                tce_long_type(tce_vec1("string".clone())),
+            )),
+            tce_ident_expr("r"),
+        )
+        let er_conflict = ExprCheckEnv.empty()
+        assert tc_expr_lite(mut w, nenv.clone(), mut er_conflict, Option.None, ret_conflict)?.is_none()
+
+        // Wildcard binder creates a synthetic ValData named "_" but is not in scope.
+        let wild = tce_let(
+            tce_vec1(tce_binding(tce_pat_wild(), tce_const_str("skip".clone()))),
+            tce_const_i32(7i32),
+        )
+        let ew = ExprCheckEnv.empty()
+        match tc_expr_lite(mut w, nenv.clone(), mut ew, Option.None, wild)? {
+            .Some((ty, expr)) => {
+                assert tce_tref_name(ty) == "int"
+                match expr {
+                    .Let { binding, body } => {
+                        let vd = w.model.val_(binding.var)
+                        assert vd.logical_name == "_"
+                        assert typed.tt.type_equiv(w, vd.ty.clone(), str_ty.clone())
+                        match body {
+                            .Const { value: .Int32 { value }, .. } => assert value == 7i32
+                            _ => assert false
+                        }
+                    }
+                    _ => assert false
+                }
+                assert ew.lookup_value("_".clone()).is_none()
+            }
+            .None => assert false
+        }
+        // Typed wildcard is supported too.
+        let wild_typed = tce_let(
+            tce_vec1(tce_binding(
+                tce_pat_typed(tce_pat_wild(), tce_long_type(tce_vec1("int".clone()))),
+                tce_const_i32(1i32),
+            )),
+            tce_const_i32(2i32),
+        )
+        let ewt_ok = ExprCheckEnv.empty()
+        assert tc_expr_lite(mut w, nenv.clone(), mut ewt_ok, Option.None, wild_typed)?.is_some()
+        let wild_typed_bad = tce_let(
+            tce_vec1(tce_binding(
+                tce_pat_typed(tce_pat_wild(), tce_long_type(tce_vec1("string".clone()))),
+                tce_const_i32(1i32),
+            )),
+            tce_const_i32(2i32),
+        )
+        let ewt_bad = ExprCheckEnv.empty()
+        assert tc_expr_lite(mut w, nenv.clone(), mut ewt_bad, Option.None, wild_typed_bad)?.is_none()
+
+        // Multiple sequential bindings nest Expr.Let left-to-right, and later
+        // binding scopes include earlier bindings.
+        let multi = tce_let(
+            tce_vec2(
+                tce_binding(tce_pat_named("a"), tce_const_i32(1i32)),
+                tce_binding(tce_pat_named("b"), tce_ident_expr("a")),
+            ),
+            tce_ident_expr("b"),
+        )
+        let em = ExprCheckEnv.empty()
+        match tc_expr_lite(mut w, nenv.clone(), mut em, Option.None, multi)? {
+            .Some((ty, expr)) => {
+                assert tce_tref_name(ty) == "int"
+                match expr {
+                    .Let { binding, body } => {
+                        assert w.model.val_(binding.var).logical_name == "a"
+                        match body {
+                            .Let { binding: b2, body: final_body } => {
+                                assert w.model.val_(b2.var).logical_name == "b"
+                                match b2.expr.clone() {
+                                    .Val { val_ref: .Local { id }, .. } => assert id == binding.var
+                                    _ => assert false
+                                }
+                                match final_body {
+                                    .Val { val_ref: .Local { id }, .. } => assert id == b2.var
+                                    _ => assert false
+                                }
+                            }
+                            _ => assert false
+                        }
+                    }
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+
+        // Later binding with the same name shadows the earlier one.
+        let shadow = tce_let(
+            tce_vec2(
+                tce_binding(tce_pat_named("a"), tce_const_i32(1i32)),
+                tce_binding(tce_pat_named("a"), tce_const_str("shadow".clone())),
+            ),
+            tce_ident_expr("a"),
+        )
+        let es = ExprCheckEnv.empty()
+        match tc_expr_lite(mut w, nenv.clone(), mut es, Option.None, shadow)? {
+            .Some((ty, expr)) => {
+                assert tce_tref_name(ty) == "string"
+                match expr {
+                    .Let { binding, body } => {
+                        assert typed.tt.type_equiv(w, w.model.val_(binding.var).ty, int_ty.clone())
+                        match body {
+                            .Let { binding: b2, body: final_body } => {
+                                let vd2 = w.model.val_(b2.var)
+                                assert vd2.logical_name == "a"
+                                assert typed.tt.type_equiv(w, vd2.ty, str_ty.clone())
+                                match final_body {
+                                    .Val { val_ref: .Local { id }, .. } => assert id == b2.var
+                                    _ => assert false
+                                }
+                            }
+                            _ => assert false
+                        }
+                    }
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+
+        // Tuple pattern is not a simple binder and is rejected.
+        let tuple_pat = tce_let(
+            tce_vec1(tce_binding(
+                tce_pat_tuple2(tce_pat_named("a"), tce_pat_named("b")),
+                tce_const_i32(1i32),
+            )),
+            tce_const_i32(2i32),
+        )
+        let epat = ExprCheckEnv.empty()
+        assert tc_expr_lite(mut w, nenv.clone(), mut epat, Option.None, tuple_pat)?.is_none()
+
+        // Recursive and empty bindings are rejected.
+        let rec_let = tce_let_rec(
+            tce_vec1(tce_binding(tce_pat_named("x"), tce_ident_expr("x"))),
+            tce_ident_expr("x"),
+        )
+        let erec = ExprCheckEnv.empty()
+        assert tc_expr_lite(mut w, nenv.clone(), mut erec, Option.None, rec_let)?.is_none()
+        let empty_let = tce_let(Vec.new<syntax.SynBinding>(), tce_const_i32(1i32))
+        let eempty = ExprCheckEnv.empty()
+        assert tc_expr_lite(mut w, nenv.clone(), mut eempty, Option.None, empty_let)?.is_none()
+    }
+}
+
+test "expression lite checks applications" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let nenv = typed.tt.NameResolutionEnv.empty()
+    let int_ty = tce_core_ty(w, "int".clone())
+    let str_ty = tce_core_ty(w, "string".clone())
+    let bool_ty = tce_core_ty(w, "bool".clone())
+    let int_to_str = typed.tt.mk_fun_ty(w, int_ty.clone(), str_ty.clone())
+    let f_id = tce_add_val(mut w, "f", int_to_str.clone())
+    let n_id = tce_add_val(mut w, "n", int_ty.clone())
+
+    let ecenv = ExprCheckEnv.empty()
+    ecenv.add_value("f".clone(), typed.tt.ValRef.Local { id: f_id })
+    ecenv.add_value("n".clone(), typed.tt.ValRef.Local { id: n_id })
+
+    // Apply f : int -> string to an int literal.
+    let app_expr = tce_apply(tce_ident_expr("f"), tce_const_i32(3i32))
+    match tc_expr_lite(mut w, nenv.clone(), mut ecenv, Option.None, app_expr.clone())? {
+        .Some((ty, expr)) => {
+            assert tce_tref_name(ty) == "string"
+            match expr {
+                .App { func, formal_type, type_args, args } => {
+                    match func {
+                        .Val { val_ref: .Local { id }, flags: .NormalValUse } => assert id == f_id
+                        _ => assert false
+                    }
+                    assert typed.tt.type_equiv(w, formal_type.clone(), int_to_str.clone())
+                    match formal_type {
+                        .Fun { domain, range, .. } => {
+                            assert typed.tt.type_equiv(w, domain.get().clone(), int_ty.clone())
+                            assert typed.tt.type_equiv(w, range.get().clone(), str_ty.clone())
+                        }
+                        _ => assert false
+                    }
+                    assert type_args.len() == 0u64
+                    assert args.len() == 1u64
+                    match args[0u64].clone() {
+                        .Const { value: .Int32 { value }, .. } => assert value == 3i32
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+
+    // Expected result type is enforced on the application.
+    let e_ok = ExprCheckEnv.empty()
+    e_ok.add_value("f".clone(), typed.tt.ValRef.Local { id: f_id })
+    assert tc_expr_lite(mut w, nenv.clone(), mut e_ok, Option.Some(str_ty.clone()), app_expr.clone())?.is_some()
+    let e_bad = ExprCheckEnv.empty()
+    e_bad.add_value("f".clone(), typed.tt.ValRef.Local { id: f_id })
+    assert tc_expr_lite(mut w, nenv.clone(), mut e_bad, Option.Some(int_ty.clone()), app_expr.clone())?.is_none()
+
+    // Wrong argument types and non-function callees fail.
+    assert tc_expr_lite(
+        mut w,
+        nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_apply(tce_ident_expr("f"), tce_const_bool(true)),
+    )?.is_none()
+    assert tc_expr_lite(
+        mut w,
+        nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_apply(tce_ident_expr("f"), tce_const_str("bad".clone())),
+    )?.is_none()
+    assert tc_expr_lite(
+        mut w,
+        nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_apply(tce_ident_expr("n"), tce_const_i32(1i32)),
+    )?.is_none()
+    assert tc_expr_lite(
+        mut w,
+        nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_apply(tce_ident_expr("missing"), tce_const_i32(1i32)),
+    )?.is_none()
+    assert tc_expr_lite(
+        mut w,
+        nenv.clone(),
+        mut ecenv,
+        Option.None,
+        tce_apply(tce_ident_expr("f"), tce_const_i32(1i32)),
+    )?.is_some()
+
+    // Function obtained from a let-bound value.
+    let let_app = tce_let(
+        tce_vec1(tce_binding(tce_pat_named("g"), tce_ident_expr("f"))),
+        tce_apply(tce_ident_expr("g"), tce_const_i32(5i32)),
+    )
+    let e_let = ExprCheckEnv.empty()
+    e_let.add_value("f".clone(), typed.tt.ValRef.Local { id: f_id })
+    match tc_expr_lite(mut w, nenv.clone(), mut e_let, Option.None, let_app)? {
+        .Some((ty, expr)) => {
+            assert tce_tref_name(ty) == "string"
+            match expr {
+                .Let { binding, body } => {
+                    let vd = w.model.val_(binding.var)
+                    assert vd.logical_name == "g"
+                    assert typed.tt.type_equiv(w, vd.ty.clone(), int_to_str.clone())
+                    match body {
+                        .App { func, formal_type, type_args, args } => {
+                            assert type_args.len() == 0u64
+                            assert args.len() == 1u64
+                            assert typed.tt.type_equiv(w, formal_type, int_to_str.clone())
+                            match func {
+                                .Val { val_ref: .Local { id }, .. } => assert id == binding.var
+                                _ => assert false
+                            }
+                            match args[0u64].clone() {
+                                .Const { value: .Int32 { value }, .. } => assert value == 5i32
+                                _ => assert false
+                            }
+                        }
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+
+    // Curried nested application: h : int -> int -> string, (h 1) 2.
+    let curried_ty = typed.tt.mk_fun_ty(
+        w,
+        int_ty.clone(),
+        typed.tt.mk_fun_ty(w, int_ty.clone(), str_ty.clone()),
+    )
+    let h_id = tce_add_val(mut w, "h", curried_ty.clone())
+    let e_nested = ExprCheckEnv.empty()
+    e_nested.add_value("h".clone(), typed.tt.ValRef.Local { id: h_id })
+    let nested = tce_apply(
+        tce_apply(tce_ident_expr("h"), tce_const_i32(1i32)),
+        tce_const_i32(2i32),
+    )
+    match tc_expr_lite(mut w, nenv.clone(), mut e_nested, Option.None, nested)? {
+        .Some((ty, expr)) => {
+            assert tce_tref_name(ty) == "string"
+            match expr {
+                .App { func, formal_type, type_args, args } => {
+                    assert type_args.len() == 0u64
+                    assert args.len() == 1u64
+                    assert typed.tt.type_equiv(w, formal_type.clone(), int_to_str.clone())
+                    match args[0u64].clone() {
+                        .Const { value: .Int32 { value }, .. } => assert value == 2i32
+                        _ => assert false
+                    }
+                    match func {
+                        .App { func: inner_func, formal_type: inner_formal, type_args: inner_targs, args: inner_args } => {
+                            assert inner_targs.len() == 0u64
+                            assert inner_args.len() == 1u64
+                            assert typed.tt.type_equiv(w, inner_formal.clone(), curried_ty.clone())
+                            match inner_func {
+                                .Val { val_ref: .Local { id }, .. } => assert id == h_id
+                                _ => assert false
+                            }
+                            match inner_args[0u64].clone() {
+                                .Const { value: .Int32 { value }, .. } => assert value == 1i32
+                                _ => assert false
+                            }
+                        }
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+    // Expected type on nested application, and wrong final argument.
+    let e_nested_ok = ExprCheckEnv.empty()
+    e_nested_ok.add_value("h".clone(), typed.tt.ValRef.Local { id: h_id })
+    assert tc_expr_lite(mut w, nenv.clone(), mut e_nested_ok, Option.Some(str_ty.clone()), nested.clone())?.is_some()
+    let e_nested_bad = ExprCheckEnv.empty()
+    e_nested_bad.add_value("h".clone(), typed.tt.ValRef.Local { id: h_id })
+    assert tc_expr_lite(mut w, nenv.clone(), mut e_nested_bad, Option.Some(bool_ty.clone()), nested)?.is_none()
+    let e_nested_wrong = ExprCheckEnv.empty()
+    e_nested_wrong.add_value("h".clone(), typed.tt.ValRef.Local { id: h_id })
+    assert tc_expr_lite(
+        mut w,
+        nenv.clone(),
+        mut e_nested_wrong,
+        Option.None,
+        tce_apply(
+            tce_apply(tce_ident_expr("h"), tce_const_i32(1i32)),
+            tce_const_bool(true),
+        ),
+    )?.is_none()
+}
+
+fn tce_if_expr(
+    cond: syntax.SynExpr,
+    then_e: syntax.SynExpr,
+    else_e: Option<syntax.SynExpr>,
+) -> syntax.SynExpr {
+    syntax.SynExpr.IfThenElse {
+        if_expr: cond.clone()
+        then_expr: then_e.clone()
+        else_expr: else_e.clone()
+        sp_if_to_then: syntax.DebugPointAtBinding.NoneAtSticky
+        is_from_error_recovery: false
+        range: util.Range.zero()
+        trivia: syntax.SynExprIfThenElseTrivia {
+            if_keyword: util.Range.zero()
+            is_elif: false
+            then_keyword: util.Range.zero()
+            else_keyword: Option.None
+            if_to_then_range: util.Range.zero()
+        }
+    }
+}
+
+test "expression lite checks if then else" {
+    provide { std.sys.Host } {
+        let w = tce_world()?
+        let nenv = typed.tt.NameResolutionEnv.from_world(w)
+        let ecenv = ExprCheckEnv.empty()
+        let int_ty = tce_core_ty(w, "int".clone())
+        let str_ty = tce_core_ty(w, "string".clone())
+        let unit_ty = tce_core_ty(w, "unit".clone())
+
+        // Basic if-then-else lowers to a Match over a bool switch.
+        let e1 = tce_if_expr(
+            tce_const_bool(true),
+            tce_const_i32(1i32),
+            Option.Some(tce_const_i32(2i32)),
+        )
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, e1.clone())? {
+            .Some((ty, expr)) => {
+                assert tce_tref_name(ty) == "int"
+                match expr {
+                    .Match { decision, targets, ty: match_ty } => {
+                        assert tce_tref_name(match_ty.clone()) == "int"
+                        assert targets.len() == 2u64
+                        match targets[0u64].target_expr.clone() {
+                            .Const { value: .Int32 { value }, .. } => assert value == 1i32,
+                            _ => assert false
+                        }
+                        match targets[1u64].target_expr.clone() {
+                            .Const { value: .Int32 { value }, .. } => assert value == 2i32,
+                            _ => assert false
+                        }
+                        assert targets[0u64].bound_vals.len() == 0u64
+                        assert targets[1u64].bound_vals.len() == 0u64
+                        match decision {
+                            .Switch { input, cases, default_opt, .. } => {
+                                match input {
+                                    .Const { value: .Bool { value }, .. } => assert value,
+                                    _ => assert false
+                                }
+                                assert cases.len() == 1u64
+                                match cases[0u64].discriminator {
+                                    .Const { value: .Bool { value } } => assert value,
+                                    _ => assert false
+                                }
+                                match cases[0u64].case_tree.clone() {
+                                    .Success { results, target_num } => {
+                                        assert results.len() == 0u64
+                                        assert target_num == 0i32
+                                    }
+                                    _ => assert false
+                                }
+                                match default_opt {
+                                    .Some(d) => match d.get().clone() {
+                                        .Success { target_num, .. } => assert target_num == 1i32,
+                                        _ => assert false
+                                    }
+                                    .None => assert false
+                                }
+                            }
+                            _ => assert false
+                        }
+                    }
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+
+        // Branch type mismatch and non-bool condition fail.
+        let e_mismatch = tce_if_expr(
+            tce_const_bool(true),
+            tce_const_i32(1i32),
+            Option.Some(tce_const_str("x".clone())),
+        )
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, e_mismatch)?.is_none()
+        let e_nonbool = tce_if_expr(
+            tce_const_i32(0i32),
+            tce_const_i32(1i32),
+            Option.Some(tce_const_i32(2i32)),
+        )
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, e_nonbool)?.is_none()
+
+        // Outer expected type applies to both branches.
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(str_ty.clone()), e1.clone())?.is_none()
+        let e_str = tce_if_expr(
+            tce_const_bool(false),
+            tce_const_str("a".clone()),
+            Option.Some(tce_const_str("b".clone())),
+        )
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(str_ty.clone()), e_str.clone())? {
+            .Some((ty, _)) => assert tce_tref_name(ty) == "string",
+            .None => assert false
+        }
+
+        // Omitted else requires a unit then-branch and yields unit, with a unit default.
+        let e_unit = tce_if_expr(tce_const_bool(true), tce_const_unit(), Option.None)
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, e_unit.clone())? {
+            .Some((ty, expr)) => {
+                assert tce_tref_name(ty) == "unit"
+                match expr {
+                    .Match { targets, .. } => {
+                        assert targets.len() == 2u64
+                        match targets[1u64].target_expr.clone() {
+                            .Const { value: .Unit, ty } => assert tce_tref_name(ty) == "unit",
+                            _ => assert false
+                        }
+                    }
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        let e_unit_bad = tce_if_expr(tce_const_bool(true), tce_const_i32(1i32), Option.None)
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, e_unit_bad)?.is_none()
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(unit_ty.clone()), e_unit.clone())?.is_some()
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(int_ty.clone()), e_unit)?.is_none()
+
+        // Nested if in else branch.
+        let nested = tce_if_expr(
+            tce_const_bool(true),
+            tce_const_i32(1i32),
+            Option.Some(tce_if_expr(
+                tce_const_bool(false),
+                tce_const_i32(2i32),
+                Option.Some(tce_const_i32(3i32)),
+            )),
+        )
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(int_ty.clone()), nested)? {
+            .Some((ty, _)) => assert tce_tref_name(ty) == "int",
+            .None => assert false
+        }
+    }
+}
+
+fn tce_arr(exprs: Vec<syntax.SynExpr>) -> syntax.SynExpr {
+    syntax.SynExpr.ArrayOrList { is_array: true, exprs: exprs.clone(), range: util.Range.zero() }
+}
+
+test "expression lite checks do null and array expressions" {
+    provide { std.sys.Host } {
+        let w = tce_world()?
+        let nenv = typed.tt.NameResolutionEnv.from_world(w)
+        let ecenv = ExprCheckEnv.empty()
+        let int_ty = tce_core_ty(w, "int".clone())
+        let str_ty = tce_core_ty(w, "string".clone())
+
+        // do non-unit expression wraps in a Sequential ending with unit.
+        let e_do = syntax.SynExpr.Do { expr: tce_const_i32(1i32), range: util.Range.zero() }
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, e_do.clone())? {
+            .Some((ty, expr)) => {
+                assert tce_tref_name(ty) == "unit"
+                match expr {
+                    .Sequential { e1, e2, kind } => {
+                        assert kind is .NormalSeq
+                        match e1 {
+                            .Const { value: .Int32 { value }, .. } => assert value == 1i32,
+                            _ => assert false
+                        }
+                        match e2 {
+                            .Const { value: .Unit, .. } => (),
+                            _ => assert false
+                        }
+                    }
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        // do unit returns the unit expression without a sequence wrapper.
+        let e_do_unit = syntax.SynExpr.Do { expr: tce_const_unit(), range: util.Range.zero() }
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, e_do_unit)? {
+            .Some((ty, expr)) => {
+                assert tce_tref_name(ty) == "unit"
+                match expr {
+                    .Const { value: .Unit, .. } => (),
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(int_ty.clone()), e_do)?.is_none()
+
+        // null literal requires an expected reference type and gets with-null.
+        let e_null = syntax.SynExpr.Null { range: util.Range.zero() }
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(str_ty.clone()), e_null.clone())? {
+            .Some((ty, expr)) => {
+                match ty.clone() {
+                    .App { nullness, .. } => assert nullness is .WithNull,
+                    _ => assert false
+                }
+                match expr {
+                    .Const { value: .Zero, .. } => (),
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(int_ty.clone()), e_null.clone())?.is_none()
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, e_null)?.is_none()
+
+        // Array literals infer/check an element type and produce TOp.Array.
+        let arr = tce_arr(tce_vec2(tce_const_i32(1i32), tce_const_i32(2i32)))
+        let arr_int_ty = typed.tt.mk_array_type(w, int_ty.clone())
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, arr.clone())? {
+            .Some((ty, expr)) => {
+                assert typed.tt.type_equiv(w, ty.clone(), arr_int_ty.clone())
+                match expr {
+                    .Op { op: .Array, type_args, args } => {
+                        assert type_args.len() == 1u64
+                        assert args.len() == 2u64
+                        assert typed.tt.type_equiv(w, type_args[0u64].clone(), int_ty.clone())
+                        match args[1u64].clone() {
+                            .Const { value: .Int32 { value }, .. } => assert value == 2i32,
+                            _ => assert false
+                        }
+                    }
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        // Empty array needs an expected array type.
+        let empty_arr = tce_arr(Vec.new<syntax.SynExpr>())
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, empty_arr.clone())?.is_none()
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(arr_int_ty.clone()), empty_arr)? {
+            .Some((ty, expr)) => {
+                assert typed.tt.type_equiv(w, ty.clone(), arr_int_ty.clone())
+                match expr {
+                    .Op { op: .Array, type_args, args } => {
+                        assert type_args.len() == 1u64
+                        assert args.len() == 0u64
+                    }
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        // Mismatched elements and mismatched expected array type fail.
+        let bad_arr = tce_arr(tce_vec2(tce_const_i32(1i32), tce_const_str("x".clone())))
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, bad_arr)?.is_none()
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(str_ty.clone()), arr)?.is_none()
+
+        // Nested array expression yields array of arrays.
+        let inner = tce_arr(tce_vec1(tce_const_i32(1i32)))
+        let outer = tce_arr(tce_vec1(inner))
+        let arr_arr_ty = typed.tt.mk_array_type(w, arr_int_ty.clone())
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, outer)? {
+            .Some((ty, _)) => assert typed.tt.type_equiv(w, ty.clone(), arr_arr_ty.clone()),
+            .None => assert false
+        }
+    }
+}
+
+fn tce_simple_id(name: str) -> syntax.SynSimplePat {
+    syntax.SynSimplePat.Id {
+        ident: tce_ident(name)
+        alt_name_ref_cell: Option.None
+        is_compiler_generated: false
+        is_this_val: false
+        is_optional: false
+        range: util.Range.zero()
+    }
+}
+
+fn tce_simple_typed(name: str, ty: syntax.SynType) -> syntax.SynSimplePat {
+    syntax.SynSimplePat.Typed {
+        pat: tce_simple_id(name)
+        target_type: ty.clone()
+        range: util.Range.zero()
+    }
+}
+
+fn tce_simple_pats(pat: syntax.SynSimplePat) -> syntax.SynSimplePats {
+    let pats = Vec.with_capacity<syntax.SynSimplePat>(1u64)
+    pats.push(pat.clone())
+    syntax.SynSimplePats.SimplePats {
+        pats
+        comma_ranges: Vec.new<util.Range>()
+        range: util.Range.zero()
+    }
+}
+
+fn tce_lambda_expr(args: syntax.SynSimplePats, body: syntax.SynExpr) -> syntax.SynExpr {
+    syntax.SynExpr.Lambda {
+        from_method: false
+        in_lambda_seq: false
+        args: args.clone()
+        body: body.clone()
+        parsed_data: Option.None
+        range: util.Range.zero()
+        trivia: syntax.SynExprLambdaTrivia.zero()
+    }
+}
+
+test "expression lite checks annotated and expected-type lambdas" {
+    provide { std.sys.Host } {
+        let w = tce_world()?
+        let nenv = typed.tt.NameResolutionEnv.from_world(w)
+        let int_ty = tce_core_ty(w, "int".clone())
+        let str_ty = tce_core_ty(w, "string".clone())
+
+        // Annotated lambda: fun (x: int) -> x.
+        let lam_annot = tce_lambda_expr(
+            tce_simple_pats(tce_simple_typed("x".clone(), tce_long_type(tce_vec1("int".clone())))),
+            tce_ident_expr("x".clone()),
+        )
+        let ecenv = ExprCheckEnv.empty()
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, lam_annot.clone())? {
+            .Some((ty, expr)) => {
+                match ty.clone() {
+                    .Fun { domain, range, .. } => {
+                        assert typed.tt.type_equiv(w, domain.get().clone(), int_ty.clone())
+                        assert typed.tt.type_equiv(w, range.get().clone(), int_ty.clone())
+                    }
+                    _ => assert false
+                }
+                match expr {
+                    .Lambda { ctor_this, base_val, val_params, body, ty: body_ty } => {
+                        assert ctor_this.is_none()
+                        assert base_val.is_none()
+                        assert val_params.len() == 1u64
+                        assert typed.tt.type_equiv(w, body_ty.clone(), int_ty.clone())
+                        let vid = val_params[0u64]
+                        let vd = w.model.val_(vid)
+                        assert vd.logical_name == "x"
+                        assert typed.tt.type_equiv(w, vd.ty.clone(), int_ty.clone())
+                        match body {
+                            .Val { val_ref: .Local { id }, .. } => assert id == vid,
+                            _ => assert false
+                        }
+                    }
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+
+        // Annotated parameter with body returning another type.
+        let lam_str = tce_lambda_expr(
+            tce_simple_pats(tce_simple_typed("x".clone(), tce_long_type(tce_vec1("int".clone())))),
+            tce_const_str("s".clone()),
+        )
+        let int_to_str = typed.tt.mk_fun_ty(w, int_ty.clone(), str_ty.clone())
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(int_to_str.clone()), lam_str.clone())? {
+            .Some((ty, _)) => assert typed.tt.type_equiv(w, ty.clone(), int_to_str.clone()),
+            .None => assert false
+        }
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(int_ty.clone()), lam_str.clone())?.is_none()
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(str_ty.clone()), lam_str.clone())?.is_none()
+
+        // Unannotated lambda derives parameter type from the expected function type.
+        let lam_unannot = tce_lambda_expr(tce_simple_pats(tce_simple_id("x".clone())), tce_ident_expr("x".clone()))
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, lam_unannot.clone())?.is_none()
+        let int_to_int = typed.tt.mk_fun_ty(w, int_ty.clone(), int_ty.clone())
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(int_to_int.clone()), lam_unannot.clone())? {
+            .Some((ty, _)) => assert typed.tt.type_equiv(w, ty.clone(), int_to_int.clone()),
+            .None => assert false
+        }
+        // Annotation disagrees with the expected domain.
+        let int_to_int_expected = typed.tt.mk_fun_ty(w, int_ty.clone(), int_ty.clone())
+        let lam_str_to_str = tce_lambda_expr(
+            tce_simple_pats(tce_simple_typed("x".clone(), tce_long_type(tce_vec1("string".clone())))),
+            tce_const_i32(1i32),
+        )
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(int_to_int_expected), lam_str_to_str)?.is_none()
+
+        // Lambda application checks the body against the argument.
+        let app_lam = tce_apply(lam_annot.clone(), tce_const_i32(5i32))
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, app_lam)? {
+            .Some((ty, expr)) => {
+                assert typed.tt.type_equiv(w, ty.clone(), int_ty.clone())
+                match expr {
+                    .App { func, formal_type, args, .. } => {
+                        assert args.len() == 1u64
+                        match formal_type {
+                            .Fun { domain, range, .. } => {
+                                assert typed.tt.type_equiv(w, domain.get().clone(), int_ty.clone())
+                                assert typed.tt.type_equiv(w, range.get().clone(), int_ty.clone())
+                            }
+                            _ => assert false
+                        }
+                        match func {
+                            .Lambda { val_params, .. } => assert val_params.len() == 1u64,
+                            _ => assert false
+                        }
+                    }
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        // Applying the lambda to the wrong argument type fails.
+        let app_lam_bad = tce_apply(lam_annot.clone(), tce_const_str("x".clone()))
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, app_lam_bad)?.is_none()
+
+        // Lambda with multiple simple parameter patterns is rejected in this slice.
+        let two_pats = Vec.with_capacity<syntax.SynSimplePat>(2u64)
+        two_pats.push(tce_simple_id("x".clone()))
+        two_pats.push(tce_simple_id("y".clone()))
+        let lam_two = tce_lambda_expr(
+            syntax.SynSimplePats.SimplePats { pats: two_pats, comma_ranges: Vec.new<util.Range>(), range: util.Range.zero() },
+            tce_const_i32(1i32),
+        )
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, lam_two)?.is_none()
+    }
+}
+
+fn tce_list(exprs: Vec<syntax.SynExpr>) -> syntax.SynExpr {
+    syntax.SynExpr.ArrayOrList { is_array: false, exprs: exprs.clone(), range: util.Range.zero() }
+}
+
+test "expression lite checks list literals" {
+    provide { std.sys.Host } {
+        let w = tce_world()?
+        let nenv = typed.tt.NameResolutionEnv.from_world(w)
+        let ecenv = ExprCheckEnv.empty()
+        let int_ty = tce_core_ty(w, "int".clone())
+        let list_int_ty = typed.tt.mk_list_ty(w, int_ty.clone())
+
+        let lst = tce_list(tce_vec2(tce_const_i32(1i32), tce_const_i32(2i32)))
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, lst.clone())? {
+            .Some((ty, expr)) => {
+                assert typed.tt.type_equiv(w, ty.clone(), list_int_ty.clone())
+                match expr {
+                    .Op { op: .UnionCase { ucref }, type_args, args } => {
+                        assert ucref.case_name.len() > 0u64
+                        assert type_args.len() == 1u64
+                        assert typed.tt.type_equiv(w, type_args[0u64].clone(), int_ty.clone())
+                        assert args.len() == 2u64
+                        match args[0u64].clone() {
+                            .Const { value: .Int32 { value }, .. } => assert value == 1i32,
+                            _ => assert false
+                        }
+                        // The tail is the continuation cons cell, ending in the nil case.
+                        match args[1u64].clone() {
+                            .Op { op: .UnionCase { ucref: tail_uc }, args: tail_args, .. } => {
+                                assert tail_uc.case_name != ucref.case_name
+                                assert tail_args.len() == 2u64
+                                match tail_args[0u64].clone() {
+                                    .Const { value: .Int32 { value }, .. } => assert value == 2i32,
+                                    _ => assert false
+                                }
+                                match tail_args[1u64].clone() {
+                                    .Op { op: .UnionCase { ucref: nil_uc }, args: nil_args, .. } => {
+                                        assert nil_uc.case_name != tail_uc.case_name
+                                        assert nil_args.len() == 0u64
+                                    }
+                                    _ => assert false
+                                }
+                            }
+                            _ => assert false
+                        }
+                    }
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+
+        // Empty list needs an expected list type.
+        let empty = tce_list(Vec.new<syntax.SynExpr>())
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, empty.clone())?.is_none()
+        match tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(list_int_ty.clone()), empty)? {
+            .Some((ty, expr)) => {
+                assert typed.tt.type_equiv(w, ty.clone(), list_int_ty.clone())
+                match expr {
+                    .Op { op: .UnionCase { .. }, args, type_args } => {
+                        assert args.len() == 0u64
+                        assert type_args.len() == 1u64
+                    }
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+        // Element mismatch and wrong expected type fail.
+        let bad = tce_list(tce_vec2(tce_const_i32(1i32), tce_const_str("x".clone())))
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.None, bad)?.is_none()
+        assert tc_expr_lite(mut w, nenv.clone(), mut ecenv.clone(), Option.Some(int_ty.clone()), lst)?.is_none()
+    }
+}

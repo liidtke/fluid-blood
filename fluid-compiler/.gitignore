@@ -1,0 +1,13 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+corpus/work/
+corpus/fixtures/*/bin/
+corpus/fixtures/*/obj/
+tools/oracle/bin/
+tools/oracle/obj/

@@ -1,0 +1,919 @@
+/// Incremental type inference constraint solving (spike slice of reference
+/// Checking/ConstraintSolver.fs).
+///
+/// Primary constraints are type equations (`unify_types`) and subtype inequations
+/// (`subsume_type`). Inference variables live in `InferStore`, owned by this task;
+/// failed overload probes use `try_unify`, which rolls back via the store trail.
+/// Recoverable mismatches fail with `typed.CompileError`; recovery sites catch them,
+/// record a diagnostic and substitute a fresh error type so checking continues.
+namespace check
+
+/// Context of a type equation, ported from `ConstraintSolver.ContextInfo`.
+@derive(Copy, Eq, Show)
+pub enum ContextInfo {
+    NoContext
+    IfExpression(typed.Range)
+    OmittedElseBranch(typed.Range)
+    ElseBranchResult(typed.Range)
+    RecordFields
+    CollectionElement(bool, typed.Range)
+    ReturnInComputationExpression
+    YieldInComputationExpression
+    RuntimeTypeTest(bool)
+    DowncastUsedInsteadOfUpcast(bool)
+    FollowingPatternMatchClause(typed.Range)
+    PatternMatchGuard(typed.Range)
+    SequenceExpression
+}
+
+pub fn ContextInfo.describe(c: ContextInfo) -> str {
+    match c {
+        .NoContext => "type equation"
+        .IfExpression(_) => "the branches of this if expression"
+        .OmittedElseBranch(_) => "the omitted else branch"
+        .ElseBranchResult(_) => "the result of the else branch"
+        .RecordFields => "a record field"
+        .CollectionElement(_, _) => "an element of a collection"
+        .ReturnInComputationExpression => "a return in a computation expression"
+        .YieldInComputationExpression => "a yield in a computation expression"
+        .RuntimeTypeTest(_) => "a runtime type test"
+        .DowncastUsedInsteadOfUpcast(_) => "a downcast"
+        .FollowingPatternMatchClause(_) => "a following pattern match clause"
+        .PatternMatchGuard(_) => "a pattern match guard"
+        .SequenceExpression => "a sequence expression"
+    }
+}
+
+/// A type equation to check, with source range and context.
+@derive(Show)
+pub struct Equation {
+    pub lhs: typed.TType
+    pub rhs: typed.TType
+    pub range: typed.Range
+    pub ctx: ContextInfo
+}
+
+pub fn Equation.make(move lhs: typed.TType, move rhs: typed.TType, range: typed.Range) -> Equation {
+    Equation { lhs, rhs, range, ctx: .NoContext }
+}
+
+/// State of one file's inference run.
+pub struct Solver {
+    pub store: InferStore
+    pub diagnostics: Vec<typed.CompileError>
+}
+
+pub fn Solver.new() -> Solver {
+    Solver {
+        store: InferStore.new()
+        diagnostics: Vec.new<typed.CompileError>()
+    }
+}
+
+pub fn Solver.record(mut s: Solver, e: typed.CompileError) {
+    s.diagnostics.push(e.clone())
+}
+
+pub fn Solver.diagnostics(s: Solver) -> Vec<typed.CompileError> {
+    s.diagnostics.clone()
+}
+
+pub fn Solver.error_count(s: Solver) -> u64 {
+    s.diagnostics.len()
+}
+
+pub fn Solver.fresh_typar(mut s: Solver, name: str, flags: typed.TyparFlags, range: typed.Range) -> typed.TyparId {
+    s.store.fresh(name, flags, range)
+}
+
+pub fn Solver.fresh_compgen(mut s: Solver, range: typed.Range) -> typed.TyparId {
+    s.store.fresh_compgen(range)
+}
+
+pub fn Solver.fresh_anon(mut s: Solver, range: typed.Range) -> typed.TyparId {
+    s.store.fresh_anon(range)
+}
+
+pub fn Solver.new_error_type(mut s: Solver, range: typed.Range) -> typed.TType {
+    let tp = s.store.fresh_error(range)
+    .Var(tp)
+}
+
+/// Follow solved-variable links at the top of a type (`stripTyEqns`).
+/// Consumes the input so deep trees are walked without copying.
+pub fn strip_ty_eqns(s: Solver, move ty: typed.TType) -> typed.TType {
+    let cur = ty
+    loop {
+        match move cur {
+            .Var(id) => match s.store.solution(id) {
+                .Some(sol) => {
+                    cur = sol
+                }
+                .None => {
+                    break .Var(id)
+                }
+            }
+            other_ty => {
+                break other_ty
+            }
+        }
+    }
+}
+
+//-------------------------------------------------------------------------
+// Type display used by diagnostics (deterministic, no reflection)
+//-------------------------------------------------------------------------
+
+fn append_type(mut out: str, t: typed.TType, depth: u64) {
+    if depth == 0 {
+        out.push("...")
+        return
+    }
+    match t {
+        .Error => out.push("?error")
+        .Var(id) => {
+            out.push("?")
+            out.push_u64(id.raw.to_u64())
+        }
+        .App(e, args) => {
+            out.push("tycon#")
+            out.push_u64(e.scope.raw.to_u64())
+            out.push(":")
+            out.push_u64(e.id.raw.to_u64())
+            if args.len() > 0 {
+                out.push("<")
+                let first = true
+                for a in args {
+                    if !first { out.push(",") }
+                    first = false
+                    append_type(mut out, a, depth - 1)
+                }
+                out.push(">")
+            }
+        }
+        .Fun(dom, rng) => {
+            out.push("(")
+            append_type(mut out, dom, depth - 1)
+            out.push(" -> ")
+            append_type(mut out, rng, depth - 1)
+            out.push(")")
+        }
+        .Tuple(struct_, elems) => {
+            if struct_ { out.push("struct ") }
+            out.push("(")
+            let first = true
+            for el in elems {
+                if !first { out.push(" * ") }
+                first = false
+                append_type(mut out, el, depth - 1)
+            }
+            out.push(")")
+        }
+        .Anon(fields) => {
+            out.push("{|")
+            let first = true
+            for f in fields {
+                if !first { out.push("; ") }
+                first = false
+                out.push(f.0)
+                out.push(": ")
+                append_type(mut out, f.1, depth - 1)
+            }
+            out.push("|}")
+        }
+        .Measure(_) => out.push("<measure>")
+        .Forall(tps, body) => {
+            out.push("forall ")
+            out.push_u64(tps.len())
+            out.push(".")
+            append_type(mut out, body, depth - 1)
+        }
+        .Ucase(uc, args) => {
+            out.push("ucase#")
+            out.push_u64(uc.entity.scope.raw.to_u64())
+            out.push(":")
+            out.push_u64(uc.entity.id.raw.to_u64())
+            out.push("/")
+            out.push_u64(uc.id.raw.to_u64())
+            out.push("<")
+            let first = true
+            for a in args {
+                if !first { out.push(",") }
+                first = false
+                append_type(mut out, a, depth - 1)
+            }
+            out.push(">")
+        }
+    }
+}
+
+pub fn show_type(t: typed.TType) -> str {
+    let out = ""
+    append_type(mut out, t, 8)
+    out
+}
+
+fn mismatch_error(range: typed.Range, lhs: typed.TType, rhs: typed.TType, ctx: ContextInfo) -> typed.CompileError {
+    let detail = "The type '${show_type(lhs)}' is not compatible with '${show_type(rhs)}' (${ctx.describe()})."
+    typed.type_error(typed.ERROR_TYPE_MISMATCH, range, "The types do not match", detail)
+}
+
+fn rigid_error(range: typed.Range, tp: typed.TyparId) -> typed.CompileError {
+    let detail = "The type variable '?${tp.raw.to_u64()}' is rigid and cannot be solved."
+    typed.type_error(typed.ERROR_RIGID_TYPAR, range, "A rigid type variable cannot be unified", detail)
+}
+
+fn occurs_error(range: typed.Range, tp: typed.TyparId) -> typed.CompileError {
+    let detail = "The type variable '?${tp.raw.to_u64()}' occurs in the type it is being unified with."
+    typed.type_error(typed.ERROR_OCCURS_CHECK, range, "The type variable occurs in its own solution", detail)
+}
+
+//-------------------------------------------------------------------------
+// Unification: solve/record equality constraints
+//-------------------------------------------------------------------------
+
+fn Solver.occurs_check(s: Solver, tp: typed.TyparId, move ty: typed.TType) -> bool {
+    let work = Vec.with_capacity<typed.TType>(16)
+    work.push(ty)
+    while work.len() > 0 {
+        let t = match (try work.pop()).ok() {
+            .Some(x) => x
+            .None => break
+        }
+        let stripped = strip_ty_eqns(s, move t)
+        match stripped {
+            .Var(id) => {
+                if id.raw == tp.raw { return true }
+            }
+            .App(_, args) => {
+                for a in move args {
+                    work.push(move a)
+                }
+            }
+            .Fun(dom, rng) => {
+                work.push(move dom)
+                work.push(move rng)
+            }
+            .Tuple(_, elems) => {
+                for el in move elems {
+                    work.push(move el)
+                }
+            }
+            .Anon(fields) => {
+                for f in move fields {
+                    let (_, field_ty) = f
+                    work.push(move field_ty)
+                }
+            }
+            .Forall(_, body) => {
+                work.push(move body)
+            }
+            .Ucase(_, args) => {
+                for a in move args {
+                    work.push(move a)
+                }
+            }
+            .Measure(_) => ()
+            .Error => ()
+        }
+    }
+    false
+}
+
+fn Solver.check_constraint(mut s: Solver, c: typed.TyparConstraint, ty: typed.TType) -> () fails { typed.CompileError, typed.Stop } {
+    match c {
+        .CoercesTo { ty: target, range } => {
+            Solver.subsume_type(mut s, ty.clone(), target.clone(), range)?
+        }
+        .DefaultsTo { .. } => ()
+        .SupportsNull { .. } => ()
+        .Comparison { .. } => ()
+        .Equality { .. } => ()
+        .Enumeration { .. } => ()
+        .Delegate { .. } => ()
+        .IsUnmanaged { .. } => ()
+    }
+}
+
+/// Assign a flexible inference variable and immediately discharge constraints already
+/// attached to it (e.g. a `CoercesTo` added before the variable was solved).
+fn Solver.solve_var(mut s: Solver, tp: typed.TyparId, move ty: typed.TType, range: typed.Range, ctx: ContextInfo) -> () fails { typed.CompileError, typed.Stop } {
+    let info = match s.store.typar(tp) {
+        .Some(t) => t
+        .None => {
+            fail mismatch_error(range, typed.TType.Var(tp), ty, ctx)
+        }
+    }
+    if !info.flags.is_flexible() {
+        fail rigid_error(range, tp)
+    }
+    if Solver.occurs_check(s, tp, ty.clone()) {
+        fail occurs_error(range, tp)
+    }
+    s.store.set_solution(tp, ty)
+    let constraints = s.store.constraints(tp)
+    for c in constraints {
+        Solver.check_constraint(mut s, c, ty)?
+    }
+}
+
+fn Solver.unify_type_lists(mut s: Solver, move xs1: Vec<typed.TType>, move xs2: Vec<typed.TType>, range: typed.Range, ctx: ContextInfo) -> () fails { typed.CompileError, typed.Stop } {
+    if xs1.len() != xs2.len() {
+        let detail = "The comparands have different numbers of type arguments (${xs1.len()} and ${xs2.len()})."
+        fail typed.type_error(typed.ERROR_TYPE_CONSTRUCTOR_ARITY, range, "Type arguments do not match", detail)
+    }
+    xs1.reverse()
+    xs2.reverse()
+    while xs1.len() > 0 {
+        let a = match (try xs1.pop()).ok() {
+            .Some(x) => x
+            .None => break
+        }
+        let b = match (try xs2.pop()).ok() {
+            .Some(x) => x
+            .None => break
+        }
+        Solver.unify_types(mut s, move a, move b, range, ctx)?
+    }
+}
+
+fn Solver.unify_anon_fields(mut s: Solver, move fs1: Vec<(str, typed.TType)>, move fs2: Vec<(str, typed.TType)>, range: typed.Range, ctx: ContextInfo) -> () fails { typed.CompileError, typed.Stop } {
+    if fs1.len() != fs2.len() {
+        let detail = "Anonymous record types have different field counts (${fs1.len()} and ${fs2.len()})."
+        fail typed.type_error(typed.ERROR_TYPE_MISMATCH, range, "Anonymous record fields do not match", detail)
+    }
+    fs1.reverse()
+    fs2.reverse()
+    while fs1.len() > 0 {
+        let pair1 = match (try fs1.pop()).ok() {
+            .Some(x) => x
+            .None => break
+        }
+        let pair2 = match (try fs2.pop()).ok() {
+            .Some(x) => x
+            .None => break
+        }
+        let (n1, t1) = pair1
+        let (n2, t2) = pair2
+        if !n1.eq(n2) {
+            let detail = "Anonymous record field names differ ('$n1' and '$n2')."
+            fail typed.type_error(typed.ERROR_TYPE_MISMATCH, range, "Anonymous record field names do not match", detail)
+        }
+        Solver.unify_types(mut s, move t1, move t2, range, ctx)?
+    }
+}
+
+/// Unify two types (`UnifyTypes` in the reference solver). Consumes both type trees so
+/// deep expressions recurse without cloning; remapping builds fresh trees where needed.
+pub fn Solver.unify_types(mut s: Solver, move ty1: typed.TType, move ty2: typed.TType, range: typed.Range, ctx: ContextInfo) -> () fails { typed.CompileError, typed.Stop } {
+    let a = strip_ty_eqns(s, move ty1)
+    let b = strip_ty_eqns(s, move ty2)
+    match a {
+        .Error => ()
+        .Var(i1) => match b {
+            .Error => ()
+            .Var(i2) => {
+                if i1.raw != i2.raw {
+                    Solver.solve_var(mut s, i1, typed.TType.Var(i2), range, ctx)?
+                }
+            }
+            other => {
+                Solver.solve_var(mut s, i1, move other, range, ctx)?
+            }
+        }
+        .App(e1, args1) => match b {
+            .Error => ()
+            .Var(i2) => Solver.solve_var(mut s, i2, typed.TType.App(e1, args1), range, ctx)?
+            .App(e2, args2) => {
+                if e1 != e2 {
+                    fail mismatch_error(range, typed.TType.App(e1, args1), typed.TType.App(e2, args2), ctx)
+                }
+                if args1.len() != args2.len() {
+                    fail mismatch_error(range, typed.TType.App(e1, args1), typed.TType.App(e2, args2), ctx)
+                }
+                Solver.unify_type_lists(mut s, move args1, move args2, range, ctx)?
+            }
+            other => {
+                fail mismatch_error(range, typed.TType.App(e1, args1), other, ctx)
+            }
+        }
+        .Fun(dom1, rng1) => match b {
+            .Error => ()
+            .Var(i2) => Solver.solve_var(mut s, i2, typed.TType.Fun(dom1, rng1), range, ctx)?
+            .Fun(dom2, rng2) => {
+                Solver.unify_types(mut s, move dom1, move dom2, range, ctx)?
+                Solver.unify_types(mut s, move rng1, move rng2, range, ctx)?
+            }
+            other => {
+                fail mismatch_error(range, typed.TType.Fun(dom1, rng1), other, ctx)
+            }
+        }
+        .Tuple(st1, elems1) => match b {
+            .Error => ()
+            .Var(i2) => Solver.solve_var(mut s, i2, typed.TType.Tuple(st1, elems1), range, ctx)?
+            .Tuple(st2, elems2) => {
+                if st1 != st2 {
+                    fail mismatch_error(range, typed.TType.Tuple(st1, elems1), typed.TType.Tuple(st2, elems2), ctx)
+                }
+                Solver.unify_type_lists(mut s, move elems1, move elems2, range, ctx)?
+            }
+            other => {
+                fail mismatch_error(range, typed.TType.Tuple(st1, elems1), other, ctx)
+            }
+        }
+        .Anon(fields1) => match b {
+            .Error => ()
+            .Var(i2) => Solver.solve_var(mut s, i2, typed.TType.Anon(fields1), range, ctx)?
+            .Anon(fields2) => {
+                Solver.unify_anon_fields(mut s, move fields1, move fields2, range, ctx)?
+            }
+            other => {
+                fail mismatch_error(range, typed.TType.Anon(fields1), other, ctx)
+            }
+        }
+        .Measure(m1) => match b {
+            .Error => ()
+            .Var(i2) => Solver.solve_var(mut s, i2, typed.TType.Measure(m1), range, ctx)?
+            .Measure(m2) => {
+                if m1 != m2 {
+                    fail mismatch_error(range, typed.TType.Measure(m1), typed.TType.Measure(m2), ctx)
+                }
+            }
+            other => {
+                fail mismatch_error(range, typed.TType.Measure(m1), other, ctx)
+            }
+        }
+        .Forall(tps1, body1) => match b {
+            .Error => ()
+            .Var(i2) => Solver.solve_var(mut s, i2, typed.TType.Forall(tps1, body1), range, ctx)?
+            .Forall(tps2, body2) => {
+                if tps1.len() != tps2.len() {
+                    fail mismatch_error(range, typed.TType.Forall(tps1, body1), typed.TType.Forall(tps2, body2), ctx)
+                }
+                Solver.unify_types(mut s, move body1, move body2, range, ctx)?
+            }
+            other => {
+                fail mismatch_error(range, typed.TType.Forall(tps1, body1), other, ctx)
+            }
+        }
+        .Ucase(uc1, args1) => match b {
+            .Error => ()
+            .Var(i2) => Solver.solve_var(mut s, i2, typed.TType.Ucase(uc1, args1), range, ctx)?
+            .Ucase(uc2, args2) => {
+                if uc1 != uc2 {
+                    fail mismatch_error(range, typed.TType.Ucase(uc1, args1), typed.TType.Ucase(uc2, args2), ctx)
+                }
+                Solver.unify_type_lists(mut s, move args1, move args2, range, ctx)?
+            }
+            other => {
+                fail mismatch_error(range, typed.TType.Ucase(uc1, args1), other, ctx)
+            }
+        }
+    }
+}
+
+//-------------------------------------------------------------------------
+// Iterative unification (explicit worklist, no recursion per type node)
+//-------------------------------------------------------------------------
+
+fn push_type_lists(mut work: Vec<(typed.TType, typed.TType)>, move xs1: Vec<typed.TType>, move xs2: Vec<typed.TType>, range: typed.Range, ctx: ContextInfo) -> () fails { typed.CompileError } {
+    if xs1.len() != xs2.len() {
+        let detail = "The comparands have different numbers of type arguments (${xs1.len()} and ${xs2.len()})."
+        fail typed.type_error(typed.ERROR_TYPE_CONSTRUCTOR_ARITY, range, "Type arguments do not match", detail)
+    }
+    xs1.reverse()
+    xs2.reverse()
+    let pending = Vec.with_capacity<(typed.TType, typed.TType)>(xs1.len())
+    while xs1.len() > 0 {
+        let a = match (try xs1.pop()).ok() {
+            .Some(x) => x
+            .None => break
+        }
+        let b = match (try xs2.pop()).ok() {
+            .Some(x) => x
+            .None => break
+        }
+        pending.push((move a, move b))
+    }
+    pending.reverse()
+    while pending.len() > 0 {
+        let pair = match (try pending.pop()).ok() {
+            .Some(x) => x
+            .None => break
+        }
+        work.push(move pair)
+    }
+}
+
+fn push_anon_pairs(mut work: Vec<(typed.TType, typed.TType)>, move fs1: Vec<(str, typed.TType)>, move fs2: Vec<(str, typed.TType)>, range: typed.Range, ctx: ContextInfo) -> () fails { typed.CompileError } {
+    if fs1.len() != fs2.len() {
+        let detail = "Anonymous record types have different field counts (${fs1.len()} and ${fs2.len()})."
+        fail typed.type_error(typed.ERROR_TYPE_MISMATCH, range, "Anonymous record fields do not match", detail)
+    }
+    fs1.reverse()
+    fs2.reverse()
+    let pending = Vec.with_capacity<(typed.TType, typed.TType)>(fs1.len())
+    while fs1.len() > 0 {
+        let pair1 = match (try fs1.pop()).ok() {
+            .Some(x) => x
+            .None => break
+        }
+        let pair2 = match (try fs2.pop()).ok() {
+            .Some(x) => x
+            .None => break
+        }
+        let (n1, t1) = pair1
+        let (n2, t2) = pair2
+        if !n1.eq(n2) {
+            let detail = "Anonymous record field names differ ('$n1' and '$n2')."
+            fail typed.type_error(typed.ERROR_TYPE_MISMATCH, range, "Anonymous record field names do not match", detail)
+        }
+        pending.push((move t1, move t2))
+    }
+    pending.reverse()
+    while pending.len() > 0 {
+        let pair = match (try pending.pop()).ok() {
+            .Some(x) => x
+            .None => break
+        }
+        work.push(move pair)
+    }
+}
+
+/// Iterative form of `unify_types`: an explicit worklist replaces call-stack recursion
+/// so deeply nested types do not consume C stack per node. Errors still report in
+/// left-to-right order because pairs are pushed reversed onto the LIFO worklist.
+pub fn Solver.unify_types_iter(mut s: Solver, move ty1: typed.TType, move ty2: typed.TType, range: typed.Range, ctx: ContextInfo) -> () fails { typed.CompileError, typed.Stop } {
+    let work = Vec.with_capacity<(typed.TType, typed.TType)>(16)
+    work.push((move ty1, move ty2))
+    while work.len() > 0 {
+        let pair = match (try work.pop()).ok() {
+            .Some(x) => x
+            .None => break
+        }
+        let (raw1, raw2) = pair
+        let a = strip_ty_eqns(s, move raw1)
+        let b = strip_ty_eqns(s, move raw2)
+        match move a {
+            .Error => ()
+            .Var(i1) => match move b {
+                .Error => ()
+                .Var(i2) => {
+                    if i1.raw != i2.raw {
+                        Solver.solve_var(mut s, i1, typed.TType.Var(i2), range, ctx)?
+                    }
+                }
+                other => {
+                    Solver.solve_var(mut s, i1, move other, range, ctx)?
+                }
+            }
+            .App(e1, args1) => match b {
+                .Error => ()
+                .Var(i2) => Solver.solve_var(mut s, i2, typed.TType.App(e1, args1), range, ctx)?
+                .App(e2, args2) => {
+                    if e1 != e2 {
+                        fail mismatch_error(range, typed.TType.App(e1, args1), typed.TType.App(e2, args2), ctx)
+                    }
+                    push_type_lists(mut work, move args1, move args2, range, ctx)?
+                }
+                other => {
+                    fail mismatch_error(range, typed.TType.App(e1, args1), other, ctx)
+                }
+            }
+            .Fun(dom1, rng1) => match b {
+                .Error => ()
+                .Var(i2) => Solver.solve_var(mut s, i2, typed.TType.Fun(dom1, rng1), range, ctx)?
+                .Fun(dom2, rng2) => {
+                    // Push range first so the domain pair is popped first.
+                    work.push((move rng1, move rng2))
+                    work.push((move dom1, move dom2))
+                }
+                other => {
+                    fail mismatch_error(range, typed.TType.Fun(dom1, rng1), other, ctx)
+                }
+            }
+            .Tuple(st1, elems1) => match b {
+                .Error => ()
+                .Var(i2) => Solver.solve_var(mut s, i2, typed.TType.Tuple(st1, elems1), range, ctx)?
+                .Tuple(st2, elems2) => {
+                    if st1 != st2 {
+                        fail mismatch_error(range, typed.TType.Tuple(st1, elems1), typed.TType.Tuple(st2, elems2), ctx)
+                    }
+                    push_type_lists(mut work, move elems1, move elems2, range, ctx)?
+                }
+                other => {
+                    fail mismatch_error(range, typed.TType.Tuple(st1, elems1), other, ctx)
+                }
+            }
+            .Anon(fields1) => match b {
+                .Error => ()
+                .Var(i2) => Solver.solve_var(mut s, i2, typed.TType.Anon(fields1), range, ctx)?
+                .Anon(fields2) => {
+                    push_anon_pairs(mut work, move fields1, move fields2, range, ctx)?
+                }
+                other => {
+                    fail mismatch_error(range, typed.TType.Anon(fields1), other, ctx)
+                }
+            }
+            .Measure(m1) => match b {
+                .Error => ()
+                .Var(i2) => Solver.solve_var(mut s, i2, typed.TType.Measure(m1), range, ctx)?
+                .Measure(m2) => {
+                    if m1 != m2 {
+                        fail mismatch_error(range, typed.TType.Measure(m1), typed.TType.Measure(m2), ctx)
+                    }
+                }
+                other => {
+                    fail mismatch_error(range, typed.TType.Measure(m1), other, ctx)
+                }
+            }
+            .Forall(tps1, body1) => match b {
+                .Error => ()
+                .Var(i2) => Solver.solve_var(mut s, i2, typed.TType.Forall(tps1, body1), range, ctx)?
+                .Forall(tps2, body2) => {
+                    if tps1.len() != tps2.len() {
+                        fail mismatch_error(range, typed.TType.Forall(tps1, body1), typed.TType.Forall(tps2, body2), ctx)
+                    }
+                    work.push((move body1, move body2))
+                }
+                other => {
+                    fail mismatch_error(range, typed.TType.Forall(tps1, body1), other, ctx)
+                }
+            }
+            .Ucase(uc1, args1) => match b {
+                .Error => ()
+                .Var(i2) => Solver.solve_var(mut s, i2, typed.TType.Ucase(uc1, args1), range, ctx)?
+                .Ucase(uc2, args2) => {
+                    if uc1 != uc2 {
+                        fail mismatch_error(range, typed.TType.Ucase(uc1, args1), typed.TType.Ucase(uc2, args2), ctx)
+                    }
+                    push_type_lists(mut work, move args1, move args2, range, ctx)?
+                }
+                other => {
+                    fail mismatch_error(range, typed.TType.Ucase(uc1, args1), other, ctx)
+                }
+            }
+        }
+    }
+}
+
+//-------------------------------------------------------------------------
+// Subsumption: solve/record subtype inequations
+//-------------------------------------------------------------------------
+
+/// Simplified port of `SubsumeTypes`: flexible sources record a coercion constraint;
+/// flexible targets are solved; function types coerce contravariantly in domains and
+/// covariantly in ranges; nominal applications are invariant.
+pub fn Solver.subsume_type(mut s: Solver, move source: typed.TType, move target: typed.TType, range: typed.Range) -> () fails { typed.CompileError, typed.Stop } {
+    let src = strip_ty_eqns(s, move source)
+    let dst = strip_ty_eqns(s, move target)
+    match src {
+        .Error => ()
+        .Var(src_tp) => match dst {
+            .Error => ()
+            .Var(dst_tp) => {
+                if src_tp.raw != dst_tp.raw {
+                    Solver.solve_var(mut s, src_tp, typed.TType.Var(dst_tp), range, .NoContext)?
+                }
+            }
+            other => {
+                let info = match s.store.typar(src_tp) {
+                    .Some(t) => t
+                    .None => fail mismatch_error(range, typed.TType.Var(src_tp), other, .NoContext)
+                }
+                if !info.flags.is_flexible() {
+                    fail mismatch_error(range, typed.TType.Var(src_tp), other, .NoContext)
+                }
+                s.store.add_constraint(src_tp, typed.TyparConstraint.CoercesTo { ty: other, range })
+            }
+        }
+        .App(e1, args1) => match dst {
+            .Error => ()
+            .Var(dst_tp) => Solver.solve_var(mut s, dst_tp, typed.TType.App(e1, args1), range, .NoContext)?
+            .App(e2, args2) => {
+                if e1 != e2 || args1.len() != args2.len() {
+                    fail mismatch_error(range, typed.TType.App(e1, args1), typed.TType.App(e2, args2), .NoContext)
+                }
+                Solver.unify_type_lists(mut s, move args1, move args2, range, .NoContext)?
+            }
+            other => {
+                fail mismatch_error(range, typed.TType.App(e1, args1), other, .NoContext)
+            }
+        }
+        .Fun(dom1, rng1) => match dst {
+            .Error => ()
+            .Var(dst_tp) => Solver.solve_var(mut s, dst_tp, typed.TType.Fun(dom1, rng1), range, .NoContext)?
+            .Fun(dom2, rng2) => {
+                // Domain is contravariant: target's domain must coerce to source's domain.
+                Solver.subsume_type(mut s, move dom2, move dom1, range)?
+                Solver.subsume_type(mut s, move rng1, move rng2, range)?
+            }
+            other => {
+                fail mismatch_error(range, typed.TType.Fun(dom1, rng1), other, .NoContext)
+            }
+        }
+        .Tuple(st1, elems1) => match dst {
+            .Error => ()
+            .Var(dst_tp) => Solver.solve_var(mut s, dst_tp, typed.TType.Tuple(st1, elems1), range, .NoContext)?
+            .Tuple(st2, elems2) => {
+                if st1 != st2 || elems1.len() != elems2.len() {
+                    fail mismatch_error(range, typed.TType.Tuple(st1, elems1), typed.TType.Tuple(st2, elems2), .NoContext)
+                }
+                // Tuples are invariant in the spike slice: unify elements.
+                Solver.unify_type_lists(mut s, move elems1, move elems2, range, .NoContext)?
+            }
+            other => {
+                fail mismatch_error(range, typed.TType.Tuple(st1, elems1), other, .NoContext)
+            }
+        }
+        .Anon(fields1) => match dst {
+            .Error => ()
+            .Var(dst_tp) => Solver.solve_var(mut s, dst_tp, typed.TType.Anon(fields1), range, .NoContext)?
+            .Anon(fields2) => {
+                Solver.unify_anon_fields(mut s, move fields1, move fields2, range, .NoContext)?
+            }
+            other => {
+                fail mismatch_error(range, typed.TType.Anon(fields1), other, .NoContext)
+            }
+        }
+        .Measure(m1) => match dst {
+            .Error => ()
+            .Var(dst_tp) => Solver.solve_var(mut s, dst_tp, typed.TType.Measure(m1), range, .NoContext)?
+            .Measure(m2) => {
+                if m1 != m2 {
+                    fail mismatch_error(range, typed.TType.Measure(m1), typed.TType.Measure(m2), .NoContext)
+                }
+            }
+            other => {
+                fail mismatch_error(range, typed.TType.Measure(m1), other, .NoContext)
+            }
+        }
+        .Forall(tps1, body1) => match dst {
+            .Error => ()
+            .Var(dst_tp) => Solver.solve_var(mut s, dst_tp, typed.TType.Forall(tps1, body1), range, .NoContext)?
+            .Forall(tps2, body2) => {
+                if tps1.len() != tps2.len() {
+                    fail mismatch_error(range, typed.TType.Forall(tps1, body1), typed.TType.Forall(tps2, body2), .NoContext)
+                }
+                Solver.subsume_type(mut s, move body1, move body2, range)?
+            }
+            other => {
+                fail mismatch_error(range, typed.TType.Forall(tps1, body1), other, .NoContext)
+            }
+        }
+        .Ucase(uc1, args1) => match dst {
+            .Error => ()
+            .Var(dst_tp) => Solver.solve_var(mut s, dst_tp, typed.TType.Ucase(uc1, args1), range, .NoContext)?
+            .Ucase(uc2, args2) => {
+                if uc1 != uc2 || args1.len() != args2.len() {
+                    fail mismatch_error(range, typed.TType.Ucase(uc1, args1), typed.TType.Ucase(uc2, args2), .NoContext)
+                }
+                Solver.unify_type_lists(mut s, move args1, move args2, range, .NoContext)?
+            }
+            other => {
+                fail mismatch_error(range, typed.TType.Ucase(uc1, args1), other, .NoContext)
+            }
+        }
+    }
+}
+
+pub fn Solver.add_coerces_to(mut s: Solver, tp: typed.TyparId, target: typed.TType, range: typed.Range) -> () fails { typed.CompileError, typed.Stop } {
+    s.store.add_constraint(tp, typed.TyparConstraint.CoercesTo { ty: target.clone(), range })
+    match s.store.solution(tp) {
+        .Some(sol) => Solver.subsume_type(mut s, sol, target.clone(), range)?
+        .None => ()
+    }
+}
+
+//-------------------------------------------------------------------------
+// Undo probes, recovery and generic instantiation
+//-------------------------------------------------------------------------
+
+/// Try a unification without keeping its effects (`tryUnify` in the reference).
+/// Failed equations are silently rolled back; only `Stop` escapes.
+pub fn Solver.try_unify(mut s: Solver, ty1: typed.TType, ty2: typed.TType, range: typed.Range) -> bool fails { typed.Stop } {
+    let mark = s.store.mark()
+    let ok = try {
+        Solver.unify_types(mut s, ty1.clone(), ty2.clone(), range, .NoContext)?
+        true
+    } catch {
+        typed.CompileError { .. } => false
+        _ => ?
+    }
+    if !ok {
+        s.store.undo(mark)
+    }
+    ok
+}
+
+/// Attempt one unification and return its recoverable error without recording it.
+/// Used by tests and by callers that classify a failure; `Stop` still escapes.
+pub fn Solver.attempt_unify(mut s: Solver, move ty1: typed.TType, move ty2: typed.TType, range: typed.Range, ctx: ContextInfo) -> Option<typed.CompileError> fails { typed.Stop } {
+    try {
+        Solver.unify_types(mut s, move ty1, move ty2, range, ctx)?
+        .None
+    } catch {
+        typed.CompileError { number, range: caught_range, message, detail } => .Some(typed.CompileError { number, range: caught_range, message: message.clone(), detail: detail.clone() })
+        _ => ?
+    }
+}
+
+/// Check a batch of equations, stopping at `Stop` but recovering from each `CompileError`.
+/// Records diagnostics in order and returns the failure count.
+pub fn Solver.check_equations(mut s: Solver, move equations: Vec<Equation>) -> u64 fails { typed.Stop } {
+    let failed = 0
+    for eq in move equations {
+        let ok = try {
+            Solver.unify_types(mut s, eq.lhs, eq.rhs, eq.range, eq.ctx)?
+            true
+        } catch {
+            typed.CompileError { number, range, message, detail } => {
+                s.record(typed.CompileError { number, range, message: message.clone(), detail: detail.clone() })
+                false
+            }
+            _ => ?
+        }
+        if !ok {
+            failed += 1
+        }
+    }
+    failed
+}
+
+fn remap_measure(m: typed.Measure, subst: Map<u64, u64>) -> typed.Measure {
+    match m {
+        .One => .One
+        .Var(id) => match subst.lookup(id.raw.to_u64()) {
+            .Some(raw) => .Var(typed.TyparId { raw: raw.to_u32() })
+            .None => .Var(id)
+        }
+        .Product(a, b) => .Product(remap_measure(a, subst), remap_measure(b, subst))
+        .Inverse(a) => .Inverse(remap_measure(a, subst))
+        .Rational(n, d) => .Rational(n, d)
+    }
+}
+
+/// Rebuild a type with a substitution over type variables. Recursive enum cells are
+/// uniquely owned, so remapping never mutates or shares the input tree.
+pub fn remap_type(ty: typed.TType, subst: Map<u64, u64>) -> typed.TType {
+    match ty {
+        .Error => .Error
+        .Var(id) => match subst.lookup(id.raw.to_u64()) {
+            .Some(raw) => .Var(typed.TyparId { raw: raw.to_u32() })
+            .None => .Var(id)
+        }
+        .App(e, args) => {
+            let out = Vec.with_capacity<typed.TType>(args.len())
+            for a in args {
+                out.push(remap_type(a, subst))
+            }
+            .App(e, out)
+        }
+        .Fun(dom, rng) => .Fun(remap_type(dom, subst), remap_type(rng, subst))
+        .Tuple(struct_, elems) => {
+            let out = Vec.with_capacity<typed.TType>(elems.len())
+            for el in elems {
+                out.push(remap_type(el, subst))
+            }
+            .Tuple(struct_, out)
+        }
+        .Anon(fields) => {
+            let out = Vec.with_capacity<(str, typed.TType)>(fields.len())
+            for f in fields {
+                let (name, ft) = f
+                out.push((name.clone(), remap_type(ft, subst)))
+            }
+            .Anon(out)
+        }
+        .Measure(m) => .Measure(remap_measure(m, subst))
+        .Forall(tps, body) => {
+            let kept = Vec.with_capacity<typed.TyparId>(tps.len())
+            for tp in tps {
+                kept.push(tp)
+            }
+            .Forall(kept, remap_type(body, subst))
+        }
+        .Ucase(uc, args) => {
+            let out = Vec.with_capacity<typed.TType>(args.len())
+            for a in args {
+                out.push(remap_type(a, subst))
+            }
+            .Ucase(uc, out)
+        }
+    }
+}
+
+/// Instantiate a `forall` type with fresh flexible type variables (`FreshenTypeInst`).
+pub fn Solver.instantiate(mut s: Solver, ty: typed.TType, range: typed.Range) -> typed.TType {
+    match ty {
+        .Forall(tps, body) => {
+            let subst = Map.new<u64, u64>()
+            for tp in tps {
+                let fresh = s.store.fresh_compgen(range)
+                subst.insert(tp.raw.to_u64(), fresh.raw.to_u64())
+            }
+            remap_type(body, subst)
+        }
+        _ => ty.clone()
+    }
+}

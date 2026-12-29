@@ -1,0 +1,78 @@
+/// Data model for the yaccgen grammar reader and LALR(1) generator.
+namespace yaccgen
+
+@derive(Copy, Eq, Show)
+pub enum Assoc {
+    Left
+    Right
+    Nonassoc
+}
+
+@derive(Eq, Show)
+pub struct GrammarError {
+    pub line: u32
+    pub message: str
+}
+
+@derive(Eq, Show)
+pub struct TokenDecl {
+    pub name: str
+    pub typ: str
+    pub line: u32
+}
+
+@derive(Eq, Show)
+pub struct TypeDecl {
+    pub typ: str
+    pub name: str
+    pub line: u32
+}
+
+@derive(Eq, Show)
+pub struct Precedence {
+    pub assoc: Assoc
+    pub symbols: Vec<str>
+    pub line: u32
+}
+
+@derive(Eq, Show)
+pub struct Alternative {
+    pub symbols: Vec<str>
+    pub prec: Option<str>
+    pub action: str
+    pub line: u32
+    pub action_start_line: u32
+    pub action_end_line: u32
+}
+
+@derive(Eq, Show)
+pub struct Rule {
+    pub lhs: str
+    pub line: u32
+    pub alternatives: Vec<Alternative>
+}
+
+@derive(Eq, Show)
+pub struct SourceProduction {
+    pub lhs: str
+    pub symbols: Vec<str>
+    pub prec: Option<str>
+    pub action: str
+    pub line: u32
+    pub action_start_line: u32
+    pub action_end_line: u32
+}
+
+pub struct Grammar {
+    pub header: str
+    /// Token declarations in source order.
+    pub tokens: Vec<TokenDecl>
+    /// Indices into `tokens` in fsyacc terminal-tag order (blocks reversed, order within a line kept).
+    pub token_order: Vec<u32>
+    pub types: Vec<TypeDecl>
+    pub starts: Vec<str>
+    pub precedences: Vec<Precedence>
+    pub rules: Vec<Rule>
+    /// Flattened source productions in source order (synthetic start productions are added by LALR).
+    pub productions: Vec<SourceProduction>
+}

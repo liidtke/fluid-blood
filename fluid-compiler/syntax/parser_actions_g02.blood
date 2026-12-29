@@ -1,0 +1,847 @@
+namespace syntax
+
+// ---------------------------------------------------------------------------
+// Local helpers (g02_ prefix) for semantic value encodings not covered by the
+// shared parser_value helpers.
+// ---------------------------------------------------------------------------
+
+fn g02_as_opt_access_pv(move v: ParseValue) -> Option<SynAccess> {
+    match as_opt(v) {
+        POpt.None => .None,
+        POpt.Some(x) => .Some(as_access(x)),
+    }
+}
+
+fn g02_pv_opt_access(o: Option<SynAccess>) -> ParseValue {
+    match o {
+        .None => pv_none(),
+        .Some(a) => pv_some(pv_access(a)),
+    }
+}
+
+fn g02_pv_get_set_keywords(k: GetSetKeywords) -> ParseValue {
+    match k {
+        .Get(r) => pv_tuple3(pv_u32(0u32), pv_range(r), pv_none()),
+        .Set(r) => pv_tuple3(pv_u32(1u32), pv_range(r), pv_none()),
+        .GetSet { get, set } => pv_tuple3(pv_u32(2u32), pv_range(get), pv_some(pv_range(set))),
+    }
+}
+
+fn g02_pv_opt_get_set_keywords(o: Option<GetSetKeywords>) -> ParseValue {
+    match o {
+        .None => pv_none(),
+        .Some(k) => pv_some(g02_pv_get_set_keywords(k)),
+    }
+}
+
+fn g02_as_get_set_keywords(move v: ParseValue) -> GetSetKeywords {
+    let parts = as_tuple_vec(v);
+    let tag = as_u32(pv_take_tuple(mut parts, 0u64));
+    let r1 = as_range(pv_take_tuple(mut parts, 1u64));
+    let r2p = pv_take_tuple(mut parts, 2u64);
+    if tag == 0u32 {
+        GetSetKeywords.Get(r1)
+    } else if tag == 1u32 {
+        GetSetKeywords.Set(r1)
+    } else {
+        let r2 = match as_opt(r2p) {
+            POpt.Some(x) => as_range(x),
+            POpt.None => { assert false; range0() },
+        }
+        GetSetKeywords.GetSet { get: r1, set: r2 }
+    }
+}
+
+fn g02_as_opt_get_set_keywords(move v: ParseValue) -> Option<GetSetKeywords> {
+    match as_opt(v) {
+        POpt.None => .None,
+        POpt.Some(x) => .Some(g02_as_get_set_keywords(x)),
+    }
+}
+
+fn g02_pv_get_set_elements(
+    kind: SynMemberKind,
+    get_set_opt: Option<GetSetKeywords>,
+    getter_access: Option<SynAccess>,
+    setter_access: Option<SynAccess>,
+) -> ParseValue {
+    pv_tuple4(
+        pv_member_kind(kind),
+        g02_pv_opt_get_set_keywords(get_set_opt),
+        g02_pv_opt_access(getter_access),
+        g02_pv_opt_access(setter_access),
+    )
+}
+
+fn g02_pv_class_member_get_set(
+    m_with: Option<util.Range>,
+    kind: SynMemberKind,
+    get_set_opt: Option<GetSetKeywords>,
+    getter_access: Option<SynAccess>,
+    setter_access: Option<SynAccess>,
+) -> ParseValue {
+    pv_tuple2(
+        pv_opt_range(m_with),
+        g02_pv_get_set_elements(kind, get_set_opt, getter_access, setter_access),
+    )
+}
+
+fn g02_as_class_member_get_set(
+    move v: ParseValue,
+) -> (Option<util.Range>, SynMemberKind, Option<GetSetKeywords>, Option<SynAccess>, Option<SynAccess>) {
+    let outer = as_tuple_vec(v);
+    let m_with = as_opt_range(pv_take_tuple(mut outer, 0u64));
+    let inner_pv = pv_take_tuple(mut outer, 1u64);
+    let inner = as_tuple_vec(inner_pv);
+    let kind = as_member_kind(pv_take_tuple(mut inner, 0u64));
+    let get_set_opt = g02_as_opt_get_set_keywords(pv_take_tuple(mut inner, 1u64));
+    let getter_access = g02_as_opt_access_pv(pv_take_tuple(mut inner, 2u64));
+    let setter_access = g02_as_opt_access_pv(pv_take_tuple(mut inner, 3u64));
+    (m_with, kind, get_set_opt, getter_access, setter_access)
+}
+
+fn g02_take_opt_class_spfn(mut ctx: ReduceCtx, i: u64) -> (Option<util.Range>, Vec<SynMemberSig>) {
+    let parts = ctx.arg_tuple(i);
+    let m_with = as_opt_range(pv_take_tuple(mut parts, 0u64));
+    let members = as_member_sig_list(pv_take_tuple(mut parts, 1u64));
+    (m_with, members)
+}
+
+fn g02_as_top_type_with_constraints(move v: ParseValue) -> (SynType, SynValInfo) {
+    let parts = as_tuple_vec(v);
+    let ty = as_type(pv_take_tuple(mut parts, 0u64));
+    let arity = as_val_info(pv_take_tuple(mut parts, 1u64));
+    (ty, arity)
+}
+
+fn g02_as_opt_literal_value_spfn(move v: ParseValue) -> (Option<util.Range>, Option<SynExpr>) {
+    let parts = as_tuple_vec(v);
+    let m_equals = as_opt_range(pv_take_tuple(mut parts, 0u64));
+    let opt_expr = as_opt_expr(pv_take_tuple(mut parts, 1u64));
+    (m_equals, opt_expr)
+}
+
+fn g02_as_path_ids(move v: ParseValue) -> Vec<Ident> {
+    match move v {
+        ParseValue.List(b) => {
+            let src = plist_to_vec(b.take());
+            let out = Vec.with_capacity<Ident>(src.len());
+            for x in move src { out.push(as_ident(x)) }
+            out
+        }
+        ParseValue.Ast0(b) => {
+            match b.take() {
+                ParseAstGroup0.LongIdent(r) => {
+                    let lid = AstRef.take(r);
+                    SynLongIdent.long_ident(lid)
+                }
+                _ => { assert false }
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+fn g02_pv_impl_fragment_list(move xs: Vec<ParsedImplFileFragment>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len());
+    for x in move xs { vs.push(pv_parsed_impl_file_fragment(x)) }
+    pv_any_list(move vs)
+}
+
+fn g02_as_impl_fragment_list(move v: ParseValue) -> Vec<ParsedImplFileFragment> {
+    let src = as_any_list_vec(v);
+    let out = Vec.with_capacity<ParsedImplFileFragment>(src.len());
+    for x in move src { out.push(as_parsed_impl_file_fragment(x)) }
+    out
+}
+
+fn g02_pv_tycon_class_spfn(needs_check: bool, move kind: SynTypeDefnKind, move decls: Vec<SynMemberSig>) -> ParseValue {
+    pv_tuple2(pv_bool(needs_check), pv_tuple2(pv_type_defn_kind(kind), pv_member_sig_list(decls)))
+}
+
+fn g02_take_tycon_class_spfn(mut ctx: ReduceCtx, i: u64) -> (bool, SynTypeDefnKind, Vec<SynMemberSig>) {
+    let parts = ctx.arg_tuple(i);
+    let needs_check = as_bool(pv_take_tuple(mut parts, 0u64));
+    let inner_pv = pv_take_tuple(mut parts, 1u64);
+    let inner = as_tuple_vec(inner_pv);
+    let kind = as_type_defn_kind(pv_take_tuple(mut inner, 0u64));
+    let decls = as_member_sig_list(pv_take_tuple(mut inner, 1u64));
+    (needs_check, kind, decls)
+}
+
+fn g02_raise_get_or_set(mut env: ParseEnv, m: util.Range) -> ParseValue fails { ParseAbort } {
+    let _: () = raise_parse_error_at(mut env, m, util.fscomp.pars_get_or_set_required())?
+    ParseValue.Unit
+}
+
+fn g02_raise_get_or_set_unit(mut env: ParseEnv, m: util.Range) -> () fails { ParseAbort } {
+    let _: () = raise_parse_error_at(mut env, m, util.fscomp.pars_get_or_set_required())?
+}
+
+fn g02_raise_only_hash(mut env: ParseEnv, m: util.Range) -> Vec<SynModuleDecl> fails { ParseAbort } {
+    let _: () = raise_parse_error_at(mut env, m, util.fscomp.pars_only_hash_directives_allowed())?
+    Vec.new<SynModuleDecl>()
+}
+
+// Port of apply_tycon_spfn that uses the name_info captured in Spfn75.
+fn g02_apply_tycon_spfn(
+    mut env: ParseEnv,
+    f: ParseFn,
+    leading: SynTypeDefnLeadingKeyword,
+) -> SynTypeDefnSig fails { ParseAbort } {
+    match f {
+        ParseFn.Spfn75(r) => {
+            let cap = r.take()
+            let inner = as_fn(cap.block)
+            apply_tycon_spfn_rhs_block(mut env, inner, leading, cap.m_lhs, cap.name_info, .Some(cap.m_equals))?
+        }
+        ParseFn.Spfn76(r) => {
+            let cap = r.take()
+            let trivia = SynTypeDefnSigTrivia { leading_keyword: leading, equals_range: .None, with_keyword: cap.m_with_kwd }
+            SynTypeDefnSig.SynTypeDefnSig {
+                type_info: cap.component_info
+                type_repr: SynTypeDefnSigRepr.Simple {
+                    repr: SynTypeDefnSimpleRepr.None { range: cap.m }
+                    range: cap.m
+                }
+                members: cap.members
+                range: cap.m
+                trivia
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Semantic actions for productions 78..134.
+// ---------------------------------------------------------------------------
+
+pub fn reduce_g02(prod: u32, mut ctx: ReduceCtx, mut env: ParseEnv) -> ParseValue fails { ParseAbort } {
+    match prod {
+        78u32 => {
+            let m = ctx.lhs_range()
+            let rhs_fn = ctx.arg(1)
+            let opt_class = g02_take_opt_class_spfn(mut ctx, 2)
+            pv_fn(ParseFn.SpfnRhsBlock78(AstRef.new(CapSpfnRhsBlock78 {
+                m
+                rhs_fn
+                opt_class
+            })))
+        },
+        79u32 => {
+            let simple_repr = as_type_defn_simple_repr(ctx.arg(1))
+            let repr_range = SynTypeDefnSimpleRepr.range(simple_repr)
+            pv_fn(ParseFn.SpfnRhs79(AstRef.new(CapSpfnRhs79 {
+                simple_repr
+                repr_range
+            })))
+        },
+        80u32 => {
+            let (needs_check, kind, decls) = g02_take_tycon_class_spfn(mut ctx, 1)
+            let object_model_range = if decls.len() == 0u64 {
+                ctx.lhs_range()
+            } else {
+                let p = ctx.result_start_position()
+                let start = mk_syn_range(p, p)
+                union_range_with_list_by(start, decls, { s => SynMemberSig.range(s) })
+            }
+            pv_fn(ParseFn.SpfnRhs80(AstRef.new(CapSpfnRhs80 {
+                needs_check
+                kind
+                decls
+                object_model_range
+            })))
+        },
+        81u32 => {
+            let m = ctx.lhs_range()
+            let (ty, arity) = g02_as_top_type_with_constraints(ctx.arg(3))
+            let vis2 = SynValSigAccess.Single { accessibility: .None }
+            let val_sig = SynValSig.SynValSig {
+                attributes: Vec.new<SynAttributeList>()
+                ident: SynIdent.SynIdent { ident: mk_syn_id(m, "Invoke"), trivia: .None }
+                explicit_type_params: inferred_typar_decls()
+                syn_type: ty.clone()
+                arity: arity.clone()
+                is_inline: false
+                is_mutable: false
+                xml_doc: PreXmlDoc.empty()
+                accessibility: vis2
+                syn_expr: .None
+                range: m
+                trivia: SynValSigTrivia.zero()
+            }
+            let flags = abstract_member_flags(true, .Member)
+            let invoke = SynMemberSig.Member {
+                member_sig: val_sig
+                flags
+                range: m
+                trivia: SynMemberSigMemberTrivia.zero()
+            }
+            pv_fn(ParseFn.SpfnRhs81(AstRef.new(CapSpfnRhs81 {
+                m
+                ty
+                arity
+                invoke
+            })))
+        },
+        82u32 => {
+            let parts = ctx.arg_tuple(1)
+            let needs_check = as_bool(pv_take_tuple(mut parts, 0u64))
+            let decls = as_member_sig_list(pv_take_tuple(mut parts, 1u64))
+            g02_pv_tycon_class_spfn(needs_check, SynTypeDefnKind.Unspecified, decls)
+        },
+        83u32 => {
+            pv_tuple2(pv_bool(false), pv_tuple2(ctx.arg(1), ctx.arg(2)))
+        },
+        84u32 => {
+            report_parse_error_at(mut env, ctx.rhs_range(1), util.fscomp.pars_unmatched_class_interface_or_struct())
+            pv_tuple2(pv_bool(false), pv_tuple2(ctx.arg(1), ctx.arg(2)))
+        },
+        85u32 => {
+            pv_tuple2(
+                pv_bool(false),
+                pv_tuple2(ctx.arg(1), pv_member_sig_list(Vec.new<SynMemberSig>())),
+            )
+        },
+        86u32 => {
+            pv_tuple2(pv_bool(true), ctx.arg(2))
+        },
+        87u32 => {
+            let recover_bool = ctx.arg_bool(3)
+            if !recover_bool {
+                report_parse_error_at(mut env, ctx.rhs_range(3), util.fscomp.pars_unexpected_end_of_file_type_signature())
+            }
+            pv_tuple2(pv_bool(false), ctx.arg(2))
+        },
+        88u32 => {
+            pv_tuple2(pv_bool(false), ctx.arg(2))
+        },
+        89u32 => {
+            pv_tuple2(pv_bool(false), ctx.arg(2))
+        },
+        90u32 => {
+            ctx.arg(2)
+        },
+        91u32 => {
+            let recover_bool = ctx.arg_bool(3)
+            if !recover_bool {
+                report_parse_error_at(mut env, ctx.rhs_range(3), util.fscomp.pars_unexpected_end_of_file_type_signature())
+            }
+            ctx.arg(2)
+        },
+        92u32 => {
+            ctx.arg(1)
+        },
+        93u32 => {
+            ctx.arg(1)
+        },
+        94u32 => {
+            pv_member_sig_list(Vec.new<SynMemberSig>())
+        },
+        95u32 => {
+            let head = as_member_sig(ctx.arg(1))
+            let tail = as_member_sig_list(ctx.arg(3))
+            let out = Vec.with_capacity<SynMemberSig>(tail.len() + 1u64)
+            out.push(head)
+            for x in move tail { out.push(x) }
+            pv_member_sig_list(move out)
+        },
+        96u32 => {
+            let opt_vis1 = g02_as_opt_access_pv(ctx.arg(2))
+            if opt_vis1.is_some() {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_visibility_declarations_should_come_prior_to_identifier())
+            }
+            let attrs = as_attr_list_vec(ctx.arg(1))
+            let flags_and_leading = ctx.arg_member_flags_builder_and_leading(3)
+            let opt_inline = ctx.arg_opt_range(4)
+            let opt_vis2 = g02_as_opt_access_pv(ctx.arg(5))
+            let id = as_syn_ident(ctx.arg(6))
+            let explicit_val_typar_decls = ctx.arg_val_typar_decls(7)
+            let (ty, arity) = g02_as_top_type_with_constraints(ctx.arg(9))
+            let (m_with, get_set, get_set_range_opt, getter_access, setter_access) =
+                g02_as_class_member_get_set(ctx.arg(10))
+            let (m_equals, opt_literal_value) = g02_as_opt_literal_value_spfn(ctx.arg(11))
+            let doc = grab_xml_doc_at_range_start(mut env, attrs, ctx.rhs_range(1))
+            let is_inline = opt_inline.is_some()
+            let vis2 = match (getter_access, setter_access) {
+                (.None, .None) => SynValSigAccess.Single { accessibility: opt_vis2 },
+                _ => SynValSigAccess.GetSet {
+                    accessibility: opt_vis2
+                    getter_accessibility: getter_access
+                    setter_accessibility: setter_access
+                }
+            }
+            let adjusted_kind = match arity {
+                SynValInfo.SynValInfo { curried_arg_infos, .. } => match get_set {
+                    .Member => if curried_arg_infos.len() == 0u64 { SynMemberKind.PropertyGet } else { get_set }
+                    _ => get_set
+                }
+            }
+            let m = ctx.rhs_range(3)
+            let m0 = match get_set_range_opt {
+                .None => util.union_ranges(m, SynType.range(ty)),
+                .Some(gs) => util.union_ranges(m, GetSetKeywords.range(gs)),
+            }
+            let m1 = union_range_with_list_by(m0, attrs, { a => a.range })
+            let m2 = union_range_with_xml_doc(doc, m1)
+            let m_whole = match opt_literal_value {
+                .None => m2,
+                .Some(e) => util.union_ranges(m2, SynExpr.range(e)),
+            }
+            let leading_keyword = flags_and_leading.leading_keyword
+            if leading_keyword_is_abstract(leading_keyword) {
+                match opt_vis1 {
+                    .Some(access) => report_error_r(mut env, SynAccess.range(access), util.fscomp.pars_accessibility_mods_illegal_for_abstract()),
+                    .None => (),
+                }
+                match opt_vis2 {
+                    .Some(access) => report_error_r(mut env, SynAccess.range(access), util.fscomp.pars_accessibility_mods_illegal_for_abstract()),
+                    .None => (),
+                }
+                match getter_access {
+                    .Some(access) => report_error_r(mut env, SynAccess.range(access), util.fscomp.pars_accessibility_mods_illegal_for_abstract()),
+                    .None => (),
+                }
+                match setter_access {
+                    .Some(access) => report_error_r(mut env, SynAccess.range(access), util.fscomp.pars_accessibility_mods_illegal_for_abstract()),
+                    .None => (),
+                }
+            }
+            let flags = member_flags_of_builder(flags_and_leading.builder, adjusted_kind)
+            let trivia = SynValSigTrivia {
+                leading_keyword
+                inline_keyword: opt_inline
+                with_keyword: m_with
+                equals_range: m_equals
+            }
+            let val_sig = SynValSig.SynValSig {
+                attributes: attrs
+                ident: id
+                explicit_type_params: explicit_val_typar_decls
+                syn_type: ty
+                arity
+                is_inline
+                is_mutable: false
+                xml_doc: doc
+                accessibility: vis2
+                syn_expr: opt_literal_value
+                range: m_whole
+                trivia
+            }
+            pv_member_sig(SynMemberSig.Member {
+                member_sig: val_sig
+                flags
+                range: m_whole
+                trivia: SynMemberSigMemberTrivia { get_set_keywords: get_set_range_opt }
+            })
+        },
+        97u32 => {
+            let vis_opt = g02_as_opt_access_pv(ctx.arg(2))
+            if vis_opt.is_some() {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_visibility_declarations_should_come_prior_to_identifier())
+            }
+            let ty = ctx.arg_type(4)
+            let range = util.union_ranges(ctx.rhs_range(3), SynType.range(ty))
+            pv_member_sig(SynMemberSig.Interface { interface_type: ty, range })
+        },
+        98u32 => {
+            let vis_opt = g02_as_opt_access_pv(ctx.arg(2))
+            if vis_opt.is_some() {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_visibility_declarations_should_come_prior_to_identifier())
+            }
+            let ty = ctx.arg_type(4)
+            let range = util.union_ranges(ctx.rhs_range(1), SynType.range(ty))
+            pv_member_sig(SynMemberSig.Inherit { inherited_type: ty, range })
+        },
+        99u32 => {
+            let vis_opt = g02_as_opt_access_pv(ctx.arg(2))
+            if vis_opt.is_some() {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_visibility_declarations_should_come_prior_to_identifier())
+            }
+            let m_inherit = ctx.rhs_range(3)
+            let ty = SynType.FromParseError { range: util.Range.end_range(m_inherit) }
+            let range = util.union_ranges(ctx.rhs_range(1), m_inherit)
+            pv_member_sig(SynMemberSig.Inherit { inherited_type: ty, range })
+        },
+        100u32 => {
+            let vis_opt = g02_as_opt_access_pv(ctx.arg(2))
+            if vis_opt.is_some() {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_visibility_declarations_should_come_prior_to_identifier())
+            }
+            let attrs = as_attr_list_vec(ctx.arg(1))
+            let m_start = ctx.rhs_range(1)
+            let m_val = ctx.rhs_range(3)
+            let leading_keyword = SynLeadingKeyword.Val { val_range: m_val }
+            let field = apply_field_decl(mut env, ctx.arg_fn(4), attrs, .None, m_start, .Some(leading_keyword))
+            let range = SynField.range(field)
+            pv_member_sig(SynMemberSig.ValField { field, range })
+        },
+        101u32 => {
+            let vis_opt = g02_as_opt_access_pv(ctx.arg(2))
+            if vis_opt.is_some() {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_visibility_declarations_should_come_prior_to_identifier())
+            }
+            let attrs = as_attr_list_vec(ctx.arg(1))
+            let m_start = ctx.rhs_range(1)
+            let m_static = ctx.rhs_range(3)
+            let m_val = ctx.rhs_range(4)
+            let leading_keyword = SynLeadingKeyword.StaticVal { static_range: m_static, val_range: m_val }
+            let field = apply_field_decl(mut env, ctx.arg_fn(5), attrs, .Some(m_static), m_start, .Some(leading_keyword))
+            let range = SynField.range(field)
+            pv_member_sig(SynMemberSig.ValField { field, range })
+        },
+        102u32 => {
+            let leading_keyword = SynTypeDefnLeadingKeyword.StaticType {
+                static_range: ctx.rhs_range(3)
+                type_range: ctx.rhs_range(4)
+            }
+            let vis_opt = g02_as_opt_access_pv(ctx.arg(2))
+            if vis_opt.is_some() {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_visibility_declarations_should_come_prior_to_identifier())
+            }
+            let nested_type = g02_apply_tycon_spfn(mut env, ctx.arg_fn(5), leading_keyword)?
+            let range = ctx.rhs2_range(1, 5)
+            pv_member_sig(SynMemberSig.NestedType { nested_type, range })
+        },
+        103u32 => {
+            let attrs = as_attr_list_vec(ctx.arg(1))
+            let vis = g02_as_opt_access_pv(ctx.arg(2))
+            let doc = grab_xml_doc_at_range_start(mut env, attrs, ctx.rhs_range(1))
+            let (ty, val_syn_info) = g02_as_top_type_with_constraints(ctx.arg(5))
+            let vis2 = SynValSigAccess.Single { accessibility: vis }
+            let m_new = ctx.rhs_range(3)
+            let m0 = util.union_ranges(ctx.rhs_range(1), SynType.range(ty))
+            let m = union_range_with_xml_doc(doc, m0)
+            let trivia = SynValSigTrivia {
+                leading_keyword: SynLeadingKeyword.New { new_range: m_new }
+                inline_keyword: .None
+                with_keyword: .None
+                equals_range: .None
+            }
+            let val_sig = SynValSig.SynValSig {
+                attributes: attrs
+                ident: SynIdent.SynIdent { ident: mk_syn_id(m_new, "new"), trivia: .None }
+                explicit_type_params: no_inferred_typars()
+                syn_type: ty
+                arity: val_syn_info
+                is_inline: false
+                is_mutable: false
+                xml_doc: doc
+                accessibility: vis2
+                syn_expr: .None
+                range: m
+                trivia
+            }
+            pv_member_sig(SynMemberSig.Member {
+                member_sig: val_sig
+                flags: ctor_member_flags()
+                range: m
+                trivia: SynMemberSigMemberTrivia.zero()
+            })
+        },
+        104u32 => {
+            g02_pv_class_member_get_set(.None, SynMemberKind.Member, .None, .None, .None)
+        },
+        105u32 => {
+            let m_with = ctx.rhs_range(1)
+            pv_tuple2(pv_some(pv_range(m_with)), ctx.arg(2))
+        },
+        106u32 => {
+            let m_with = ctx.rhs_range(1)
+            pv_tuple2(pv_some(pv_range(m_with)), ctx.arg(2))
+        },
+        107u32 => {
+            let m_with = ctx.rhs_range(1)
+            report_parse_error_at(mut env, m_with, util.fscomp.pars_unmatched_with())
+            pv_tuple2(pv_some(pv_range(m_with)), ctx.arg(2))
+        },
+        108u32 => {
+            let opt_access = g02_as_opt_access_pv(ctx.arg(1))
+            let id = match as_syn_ident(ctx.arg(2)) {
+                SynIdent.SynIdent { ident, .. } => ident
+            }
+            if id.id_text == "get" {
+                g02_pv_get_set_elements(
+                    SynMemberKind.PropertyGet,
+                    .Some(GetSetKeywords.Get(id.id_range)),
+                    opt_access,
+                    .None,
+                )
+            } else if id.id_text == "set" {
+                g02_pv_get_set_elements(
+                    SynMemberKind.PropertySet,
+                    .Some(GetSetKeywords.Set(id.id_range)),
+                    .None,
+                    opt_access,
+                )
+            } else {
+                g02_raise_get_or_set(mut env, ctx.rhs_range(1))?
+            }
+        },
+        109u32 => {
+            let opt1 = g02_as_opt_access_pv(ctx.arg(1))
+            let id = match as_syn_ident(ctx.arg(2)) {
+                SynIdent.SynIdent { ident, .. } => ident
+            }
+            let opt2 = g02_as_opt_access_pv(ctx.arg(4))
+            let id2 = match as_syn_ident(ctx.arg(5)) {
+                SynIdent.SynIdent { ident, .. } => ident
+            }
+            let valid = (id.id_text == "get" && id2.id_text == "set")
+                || (id.id_text == "set" && id2.id_text == "get")
+            if !valid {
+                g02_raise_get_or_set_unit(mut env, ctx.rhs2_range(1, 3))?
+            }
+            if id.id_text == "get" {
+                g02_pv_get_set_elements(
+                    SynMemberKind.PropertyGetSet,
+                    .Some(GetSetKeywords.GetSet { get: id.id_range, set: id2.id_range }),
+                    opt1,
+                    opt2,
+                )
+            } else {
+                g02_pv_get_set_elements(
+                    SynMemberKind.PropertyGetSet,
+                    .Some(GetSetKeywords.GetSet { get: id2.id_range, set: id.id_range }),
+                    opt2,
+                    opt1,
+                )
+            }
+        },
+        110u32 => {
+            let opt_access = g02_as_opt_access_pv(ctx.arg(1))
+            let id = match as_syn_ident(ctx.arg(2)) {
+                SynIdent.SynIdent { ident, .. } => ident
+            }
+            if id.id_text == "get" {
+                g02_pv_get_set_elements(
+                    SynMemberKind.PropertyGet,
+                    .Some(GetSetKeywords.Get(id.id_range)),
+                    opt_access,
+                    .None,
+                )
+            } else if id.id_text == "set" {
+                g02_pv_get_set_elements(
+                    SynMemberKind.PropertySet,
+                    .Some(GetSetKeywords.Set(id.id_range)),
+                    .None,
+                    opt_access,
+                )
+            } else {
+                g02_raise_get_or_set(mut env, ctx.rhs_range(2))?
+            }
+        },
+        111u32 => {
+            report_parse_error_at(mut env, ctx.rhs_range(1), util.fscomp.pars_identifier_expected())
+            g02_pv_get_set_elements(SynMemberKind.Member, .None, .None, .None)
+        },
+        112u32 => {
+            ctx.arg(1)
+        },
+        113u32 => {
+            ctx.arg(1)
+        },
+        114u32 => {
+            let exn_repr = as_exception_defn_repr(ctx.arg(1))
+            let (with_keyword, members) = g02_take_opt_class_spfn(mut ctx, 2)
+            let range = ctx.lhs_range()
+            pv_exception_sig(SynExceptionSig.SynExceptionSig {
+                exn_repr
+                with_keyword
+                members
+                range
+            })
+        },
+        115u32 => {
+            let m_with = ctx.rhs_range(1)
+            pv_tuple2(pv_opt_range(.Some(m_with)), ctx.arg(2))
+        },
+        116u32 => {
+            pv_tuple2(pv_opt_range(.None), pv_member_sig_list(Vec.new<SynMemberSig>()))
+        },
+        117u32 => {
+            let cont = as_cont(ctx.arg(2))
+            check_end_of_file_error(mut env, cont)
+            ctx.arg(1)
+        },
+        118u32 => {
+            ctx.arg(1)
+        },
+        119u32 => {
+            let frag = ParsedImplFileFragment.AnonModule {
+                decls: Vec.new<SynModuleDecl>()
+                range: ctx.rhs_range(1)
+            }
+            let fragments = Vec.with_capacity<ParsedImplFileFragment>(1u64)
+            fragments.push(frag)
+            pv_parsed_impl_file(ParsedImplFile.ParsedImplFile {
+                hash_directives: Vec.new<ParsedHashDirective>()
+                fragments
+            })
+        },
+        120u32 => {
+            let frag = apply_file_impl(mut env, ctx.arg_fn(1), .None, false, Vec.new<Ident>(), PreXmlDoc.empty(), parse_pos_to_position(ctx.lhs_start), ctx.rhs_range(1))
+            let fragments = Vec.with_capacity<ParsedImplFileFragment>(1u64)
+            fragments.push(frag)
+            pv_parsed_impl_file(ParsedImplFile.ParsedImplFile {
+                hash_directives: Vec.new<ParsedHashDirective>()
+                fragments
+            })
+        },
+        121u32 => {
+            let first_frag = apply_file_impl(mut env, ctx.arg_fn(1), .None, false, Vec.new<Ident>(), PreXmlDoc.empty(), parse_pos_to_position(ctx.lhs_start), ctx.rhs_range(1))
+            let decls = match move first_frag {
+                ParsedImplFileFragment.AnonModule { decls, .. } => decls,
+                ParsedImplFileFragment.NamespaceFragment { decls, .. } => decls,
+                ParsedImplFileFragment.NamedModule { named_module } => {
+                    let m = SynModuleOrNamespace.range(named_module)
+                    g02_raise_only_hash(mut env, m)?
+                }
+            }
+            let hash_directives = Vec.new<ParsedHashDirective>()
+            for d in move decls {
+                let dr = SynModuleDecl.range(d)
+                match move d {
+                    SynModuleDecl.HashDirective { hash_directive, .. } => hash_directives.push(hash_directive),
+                    _ => report_parse_error_at(mut env, dr, util.fscomp.pars_only_hash_directives_allowed()),
+                }
+            }
+            let fragments = g02_as_impl_fragment_list(ctx.arg(2))
+            pv_parsed_impl_file(ParsedImplFile.ParsedImplFile {
+                hash_directives
+                fragments
+            })
+        },
+        122u32 => {
+            let first = as_parsed_impl_file_fragment(ctx.arg(1))
+            let tail = g02_as_impl_fragment_list(ctx.arg(2))
+            let out = Vec.with_capacity<ParsedImplFileFragment>(tail.len() + 1u64)
+            out.push(first)
+            for x in move tail { out.push(x) }
+            g02_pv_impl_fragment_list(move out)
+        },
+        123u32 => {
+            let first = as_parsed_impl_file_fragment(ctx.arg(1))
+            let out = Vec.with_capacity<ParsedImplFileFragment>(1u64)
+            out.push(first)
+            g02_pv_impl_fragment_list(move out)
+        },
+        124u32 => {
+            let parts = ctx.arg_tuple(1)
+            let m_namespace = as_range(pv_take_tuple(mut parts, 0u64))
+            let is_rec = as_bool(pv_take_tuple(mut parts, 1u64))
+            let path = g02_as_path_ids(pv_take_tuple(mut parts, 2u64))
+            let xml = grab_xml_doc_at_range_start(mut env, Vec.new<SynAttributeList>(), ctx.rhs_range(1))
+            let frag = apply_file_impl(mut env, ctx.arg_fn(3), .Some(m_namespace), is_rec, path, xml, parse_pos_to_position(ctx.lhs_start), ctx.rhs_range(1))
+            pv_parsed_impl_file_fragment(frag)
+        },
+        125u32 => {
+            let vis_opt = g02_as_opt_access_pv(ctx.arg(2))
+            if vis_opt.is_some() {
+                report_error_r(mut env, ctx.rhs_range(2), util.fscomp.pars_visibility_declarations_should_come_prior_to_identifier())
+            }
+            let attrs = as_attr_list_vec(ctx.arg(1))
+            let mi = ctx.arg_tuple(3)
+            let m_module = as_range(pv_take_tuple(mut mi, 0u64))
+            let is_rec2 = as_bool(pv_take_tuple(mut mi, 1u64))
+            let path2 = g02_as_path_ids(pv_take_tuple(mut mi, 2u64))
+            let vis = g02_as_opt_access_pv(pv_take_tuple(mut mi, 3u64))
+            let attribs2 = as_attr_list_vec(pv_take_tuple(mut mi, 4u64))
+            let decls = as_module_decl_list(ctx.arg(4))
+            let m2 = ctx.rhs_range(3)
+            let xml_doc = grab_xml_doc_at_range_start(mut env, attrs, ctx.rhs_range(1))
+            let ma = union_range_with_list_by(m2, attrs, { a => a.range })
+            let mb = union_range_with_list_by(ma, decls, { d => SynModuleDecl.range(d) })
+            let m = union_range_with_xml_doc(xml_doc, mb)
+            pv_fn(ParseFn.FileImplNamed(AstRef.new(CapFileImplNamed {
+                m2
+                path2
+                vis
+                attribs2
+                decls
+                xml_doc
+                attrs
+                m
+                m_module
+                is_rec2
+            })))
+        },
+        126u32 => {
+            let decls = as_module_decl_list(ctx.arg(1))
+            let m = ctx.rhs_range(1)
+            let p = ctx.result_start_position()
+            let lhs_start = util.mk_pos(p.line, p.column)
+            pv_fn(ParseFn.FileImplAnon(AstRef.new(CapFileImplAnon {
+                decls
+                m
+                lhs_start
+            })))
+        },
+        127u32 => {
+            ctx.arg(2)
+        },
+        128u32 => {
+            ctx.arg(2)
+        },
+        129u32 => {
+            pv_module_decl_list(Vec.new<SynModuleDecl>())
+        },
+        130u32 => {
+            ctx.arg(1)
+        },
+        131u32 => {
+            ctx.arg(1)
+        },
+        132u32 => {
+            pv_module_decl_list(Vec.new<SynModuleDecl>())
+        },
+        133u32 => {
+            let attrs = as_attr_list_vec(ctx.arg(1))
+            let vis_opt = g02_as_opt_access_pv(ctx.arg(2))
+            if vis_opt.is_some() {
+                match vis_opt {
+                    .Some(vis) => report_error_r(
+                        mut env,
+                        ctx.rhs_range(3),
+                        util.fscomp.pars_unexpected_visibility_declaration(SynAccess.to_string(vis)),
+                    ),
+                    .None => (),
+                }
+            }
+            let expr = ctx.arg_expr(3)
+            let rest = as_module_decl_list(ctx.arg(5))
+            let out = Vec.with_capacity<SynModuleDecl>(rest.len() + 2u64)
+            if attrs.len() > 0u64 {
+                let r = range_of_non_nil_attrs(attrs)
+                out.push(SynModuleDecl.Attributes { attributes: attrs, range: r })
+            }
+            out.push(mk_syn_expr_decl(expr))
+            for d in move rest { out.push(d) }
+            pv_module_decl_list(move out)
+        },
+        134u32 => {
+            let attrs = as_attr_list_vec(ctx.arg(1))
+            let vis_opt = g02_as_opt_access_pv(ctx.arg(2))
+            if vis_opt.is_some() {
+                match vis_opt {
+                    .Some(vis) => report_error_r(
+                        mut env,
+                        ctx.rhs_range(3),
+                        util.fscomp.pars_unexpected_visibility_declaration(SynAccess.to_string(vis)),
+                    ),
+                    .None => (),
+                }
+            }
+            let expr = ctx.arg_expr(3)
+            let out = Vec.with_capacity<SynModuleDecl>(2u64)
+            if attrs.len() > 0u64 {
+                let r = range_of_non_nil_attrs(attrs)
+                out.push(SynModuleDecl.Attributes { attributes: attrs, range: r })
+            }
+            out.push(mk_syn_expr_decl(expr))
+            pv_module_decl_list(move out)
+        },
+        _ => { assert false }
+    }
+}

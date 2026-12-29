@@ -1,0 +1,99 @@
+/// Tests for diagnostic styles, filtering and formatting (M1 foundations).
+namespace util
+
+fn sample_loc() -> DiagnosticLocation {
+    DiagnosticLocation.make("/tmp/x.fs", 2, 13, 2, 18)
+}
+
+test "diagnostic location formatting matches reference styles" {
+    let loc = sample_loc()
+    assert format_location(.Default, loc) == "/tmp/x.fs(2,14): "
+    assert format_location(.Test, loc) == "\\tmp\\x.fs(2,14-2,19): "
+    assert format_location(.Emacs, loc) == "File \"/tmp/x.fs\", line 2, characters 13-18: "
+    assert format_location(.Gcc, loc) == "/tmp/x.fs:2:14: "
+    assert format_location(.VisualStudio, loc) == "\\tmp\\x.fs(2,14,2,19): "
+    assert format_location(.Default, DiagnosticLocation.none()) == ""
+}
+
+test "canonical prefix includes subcategory only for visual studio style" {
+    assert format_canonical(.Default, .Error, 1, "typecheck") == "error FS0001: "
+    assert format_canonical(.Default, .Warning, 20, "parse") == "warning FS0020: "
+    assert format_canonical(.VisualStudio, .Error, 1, "typecheck") == "typecheck error FS0001: "
+    assert format_canonical(.Default, .Info, 1048, "") == "info FS1048: "
+}
+
+test "flaterrors normalization matches reference string" {
+    assert normalize_error_string("  a\nb\r\nc\rd\te\x01f  ") == "a\x1db\x1dc\x1dd e f"
+    let d = Diagnostic {
+        number: 1
+        severity: .Error
+        subcategory: "typecheck"
+        message: "This expression was expected to have type\n    'int'    \nbut here has type\n    'string'\n"
+        location: .Some(sample_loc())
+    }
+    let formatted = format_diagnostic(.Default, true, .Error, d)
+    assert formatted == "\n/tmp/x.fs(2,14): error FS0001: This expression was expected to have type\x1d    'int'    \x1dbut here has type\x1d    'string'"
+    let test_fmt = format_diagnostic(.Test, true, .Error, d)
+    assert test_fmt.starts_with("\n\\tmp\\x.fs(2,14-2,19): error FS0001: ")
+    let vs_fmt = format_diagnostic(.VisualStudio, true, .Error, d)
+    assert vs_fmt.starts_with("\n\\tmp\\x.fs(2,14,2,19): typecheck error FS0001: ")
+}
+
+test "warning filtering and severity adjustment" {
+    let opts = DiagnosticOptions.default()
+    assert adjust_severity(Diagnostic.make(20, .Warning, "w", .None), opts) is .Warning
+    assert is_enabled(.Warning, 20, opts)
+    assert !is_enabled(.Warning, 20, DiagnosticOptions { warn_level: 0, warn_off: Vec.new<u32>(), warn_on: Vec.new<u32>(), warn_as_error: Vec.new<u32>(), warn_as_warn: Vec.new<u32>(), global_warn_as_error: false })
+
+    let off = DiagnosticOptions.default()
+    off.warn_off.push(20)
+    assert adjust_severity(Diagnostic.make(20, .Warning, "w", .None), off) is .Hidden
+    off.warn_on.push(20)
+    assert adjust_severity(Diagnostic.make(20, .Warning, "w", .None), off) is .Warning
+
+    let as_error = DiagnosticOptions.default()
+    as_error.warn_as_error.push(20)
+    assert adjust_severity(Diagnostic.make(20, .Warning, "w", .None), as_error) is .Error
+    as_error.warn_as_warn.push(20)
+    assert adjust_severity(Diagnostic.make(20, .Warning, "w", .None), as_error) is .Warning
+    as_error.global_warn_as_error = true
+    assert adjust_severity(Diagnostic.make(20, .Warning, "w", .None), as_error) is .Warning
+    assert adjust_severity(Diagnostic.make(21, .Warning, "w", .None), as_error) is .Error
+
+    let info = DiagnosticOptions.default()
+    assert adjust_severity(Diagnostic.make(100, .Info, "i", .None), info) is .Info
+    assert adjust_severity(Diagnostic.make(100, .Info, "i", .None), info) is .Info
+    info.warn_on.push(100)
+    assert adjust_severity(Diagnostic.make(100, .Info, "i", .None), info) is .Warning
+    assert adjust_severity(Diagnostic.make(100, .Hidden, "h", .None), info) is .Hidden
+}
+
+test "logger counts, max errors and formats diagnostics in order" {
+    let log = DiagnosticLogger.new()
+    assert log.report(Diagnostic.make(1, .Error, "bad\nthing", .Some(sample_loc())))
+    assert log.report(Diagnostic.make(20, .Warning, "warn", .None))
+    log.options.warn_off.push(21)
+    assert log.report(Diagnostic.make(21, .Warning, "hidden", .None))
+    assert log.error_count == 1
+    assert log.warning_count == 1
+    assert log.check_for_errors()
+    assert log.format_all() == "\n/tmp/x.fs(2,14): error FS0001: bad\nthing\n\nwarning FS0020: warn\n"
+
+    log.max_errors = 1
+    assert !log.report(Diagnostic.make(2, .Error, "second", .None))
+    assert log.too_many_errors
+    assert log.error_count == 1
+}
+
+test "diagnostic locations convert from ranges and file table" {
+    let t = FileTable.new()
+    let r = mk_range(mut t, "/tmp/x.fs", mk_pos(2, 13), mk_pos(2, 18))
+    let loc = DiagnosticLocation.from_range(t, r)
+    assert !loc.empty
+    assert loc.file == "/tmp/x.fs"
+    assert loc.start_line == 2 && loc.start_col == 13 && loc.end_line == 2 && loc.end_col == 18
+    let cmd = range_cmd_args(mut t)
+    assert DiagnosticLocation.from_range(t, cmd).empty
+    let startup = range_startup(mut t)
+    assert DiagnosticLocation.from_range(t, startup).empty
+}

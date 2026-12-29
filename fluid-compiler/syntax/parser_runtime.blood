@@ -1,0 +1,552 @@
+/// LR(1) parser interpreter for the generated `pars.fsy` tables
+/// (port of `Facilities/prim-parsing.fs` interpretation loop plus the table layout
+/// emitted by fsyacc/yaccgen).
+namespace syntax
+
+pub const PARSE_ANY_MARKER: u32 = 0xffffu32
+pub const PARSE_SHIFT_FLAG: u32 = 0x0000u32
+pub const PARSE_REDUCE_FLAG: u32 = 0x4000u32
+pub const PARSE_ERROR_FLAG: u32 = 0x8000u32
+pub const PARSE_ACCEPT_FLAG: u32 = 0xc000u32
+pub const PARSE_ACTION_MASK: u32 = 0xc000u32
+pub const PARSE_ACTION_VALUE_MASK: u32 = 0x3fffu32
+
+/// Runtime copy of the generated parse tables.
+pub struct ParseTables {
+    pub immediate_actions: Vec<u32>
+    pub action_table_elements: Vec<u32>
+    pub action_table_row_offsets: Vec<u32>
+    pub gotos: Vec<u32>
+    pub sparse_goto_table_row_offsets: Vec<u32>
+    pub state_to_prod_idxs_table_elements: Vec<u32>
+    pub state_to_prod_idxs_table_row_offsets: Vec<u32>
+    pub reduction_symbol_counts: Vec<u32>
+    pub production_to_nonterminal_table: Vec<u32>
+    pub num_terminals: u32
+    pub end_of_input_tag: u32
+    pub tag_of_error_terminal: u32
+    pub num_starts: u32
+}
+
+pub fn parse_tables_from_generated() -> ParseTables {
+    let imm = Vec.with_capacity<u32>(syntax.pars_tables.IMMEDIATE_ACTIONS.len())
+    for x in syntax.pars_tables.IMMEDIATE_ACTIONS { imm.push(x) }
+    let act = Vec.with_capacity<u32>(syntax.pars_tables.ACTION_TABLE_ELEMENTS.len())
+    for x in syntax.pars_tables.ACTION_TABLE_ELEMENTS { act.push(x) }
+    let actoff = Vec.with_capacity<u32>(syntax.pars_tables.ACTION_TABLE_ROW_OFFSETS.len())
+    for x in syntax.pars_tables.ACTION_TABLE_ROW_OFFSETS { actoff.push(x) }
+    let gotos = Vec.with_capacity<u32>(syntax.pars_tables.GOTOS.len())
+    for x in syntax.pars_tables.GOTOS { gotos.push(x) }
+    let gotooff = Vec.with_capacity<u32>(syntax.pars_tables.SPARSE_GOTO_TABLE_ROW_OFFSETS.len())
+    for x in syntax.pars_tables.SPARSE_GOTO_TABLE_ROW_OFFSETS { gotooff.push(x) }
+    let stp = Vec.with_capacity<u32>(syntax.pars_tables.STATE_TO_PROD_IDXS_TABLE_ELEMENTS.len())
+    for x in syntax.pars_tables.STATE_TO_PROD_IDXS_TABLE_ELEMENTS { stp.push(x) }
+    let stpoff = Vec.with_capacity<u32>(syntax.pars_tables.STATE_TO_PROD_IDXS_TABLE_ROW_OFFSETS.len())
+    for x in syntax.pars_tables.STATE_TO_PROD_IDXS_TABLE_ROW_OFFSETS { stpoff.push(x) }
+    let redcounts = Vec.with_capacity<u32>(syntax.pars_tables.REDUCTION_SYMBOL_COUNTS.len())
+    for x in syntax.pars_tables.REDUCTION_SYMBOL_COUNTS { redcounts.push(x) }
+    let prodnt = Vec.with_capacity<u32>(syntax.pars_tables.PRODUCTION_TO_NONTERMINAL_TABLE.len())
+    for x in syntax.pars_tables.PRODUCTION_TO_NONTERMINAL_TABLE { prodnt.push(x) }
+    ParseTables {
+        immediate_actions: imm
+        action_table_elements: act
+        action_table_row_offsets: actoff
+        gotos
+        sparse_goto_table_row_offsets: gotooff
+        state_to_prod_idxs_table_elements: stp
+        state_to_prod_idxs_table_row_offsets: stpoff
+        reduction_symbol_counts: redcounts
+        production_to_nonterminal_table: prodnt
+        num_terminals: syntax.pars_tables.NUM_TERMINALS
+        end_of_input_tag: syntax.pars_tables.END_OF_INPUT_TAG
+        tag_of_error_terminal: syntax.pars_tables.TAG_OF_ERROR_TERMINAL
+        num_starts: syntax.pars_tables.NUM_STARTS
+    }
+}
+
+/// Raw action table lookup (without the immediate-action override).
+pub fn parse_action_for(t: ParseTables, state: u32, tag: u32) -> u32 {
+    let head = t.action_table_row_offsets[state.to_u64()].to_u64()
+    let elems = t.action_table_elements
+    let count = elems[head * 2u64].to_u64()
+    let default_val = elems[head * 2u64 + 1u64]
+    let lo = 0u64
+    let hi = count
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        let key = elems[(head + 1u64 + mid) * 2u64]
+        if key < tag {
+            lo = mid + 1u64
+        } else if key > tag {
+            hi = mid
+        } else {
+            return elems[(head + 1u64 + mid) * 2u64 + 1u64]
+        }
+    }
+    default_val
+}
+
+pub fn parse_goto_for(t: ParseTables, nt: u32, state: u32) -> u32 {
+    let head = t.sparse_goto_table_row_offsets[nt.to_u64()].to_u64()
+    let elems = t.gotos
+    let count = elems[head * 2u64].to_u64()
+    let default_val = elems[head * 2u64 + 1u64]
+    let lo = 0u64
+    let hi = count
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        let key = elems[(head + 1u64 + mid) * 2u64]
+        if key < state {
+            lo = mid + 1u64
+        } else if key > state {
+            hi = mid
+        } else {
+            return elems[(head + 1u64 + mid) * 2u64 + 1u64]
+        }
+    }
+    default_val
+}
+
+fn parse_action_row(t: ParseTables, state: u32) -> (Vec<(u32, u32)>, u32) {
+    let head = t.action_table_row_offsets[state.to_u64()].to_u64()
+    let elems = t.action_table_elements
+    let count = elems[head * 2u64].to_u64()
+    let default_val = elems[head * 2u64 + 1u64]
+    let entries = Vec.with_capacity<(u32, u32)>(count)
+    let k = 0u64
+    while k < count {
+        let base = (head + 1u64 + k) * 2u64
+        entries.push((elems[base], elems[base + 1u64]))
+        k += 1
+    }
+    (entries, default_val)
+}
+
+fn parse_state_prod_idxs(t: ParseTables, state: u32) -> Vec<u32> {
+    let head = t.state_to_prod_idxs_table_row_offsets[state.to_u64()].to_u64()
+    let elems = t.state_to_prod_idxs_table_elements
+    let count = elems[head].to_u64()
+    let out = Vec.with_capacity<u32>(count)
+    let k = 0u64
+    while k < count {
+        out.push(elems[head + 1u64 + k])
+        k += 1
+    }
+    out
+}
+
+fn vec_contains_u32(xs: Vec<u32>, v: u32) -> bool {
+    for x in xs {
+        if x == v { return true }
+    }
+    false
+}
+
+fn pop_state(mut states: Vec<u32>) -> u32 {
+    let s = states.pop() ?? 0u32
+    s
+}
+
+fn pop_value(mut values: Vec<Option<ParseValue>>) -> ParseValue {
+    let o = values.pop() ?? .None
+    match o {
+        .Some(v) => v
+        .None => { assert false }
+    }
+}
+
+fn pop_pos(mut ps: Vec<ParsePos>) -> ParsePos {
+    ps.pop() ?? ParsePos { file_index: 0u32, line: 1, column: 0 }
+}
+
+/// Pop states/values until the `error` terminal can be shifted (reference
+/// `popStackUntilErrorShifted`). If `token_tag` is provided, also require the
+/// token to be shiftable in the resulting state.
+fn pop_stack_until_error_shifted(
+    t: ParseTables,
+    mut states: Vec<u32>,
+    mut values: Vec<Option<ParseValue>>,
+    mut starts: Vec<ParsePos>,
+    mut ends: Vec<ParsePos>,
+    token_tag: Option<u32>,
+    error_start: ParsePos,
+    error_end: ParsePos,
+) -> bool {
+    let ok = false
+    loop {
+        if states.len() == 0 {
+            ok = false
+            break
+        }
+        let curr = states[states.len() - 1]
+        let action = parse_action_for(t, curr, t.tag_of_error_terminal)
+        let kind = action & PARSE_ACTION_MASK
+        let can_shift = kind == PARSE_SHIFT_FLAG
+        if can_shift {
+            let next_state = action & PARSE_ACTION_VALUE_MASK
+            match token_tag {
+                .Some(tag) => {
+                    let next_action = parse_action_for(t, next_state, tag)
+                    if (next_action & PARSE_ACTION_MASK) != PARSE_SHIFT_FLAG {
+                        can_shift = false
+                    }
+                }
+                .None => {}
+            }
+        }
+        if can_shift {
+            let next_state = action & PARSE_ACTION_VALUE_MASK
+            values.push(.Some(ParseValue.Unit))
+            starts.push(error_start)
+            ends.push(error_end)
+            states.push(next_state)
+            ok = true
+            break
+        } else {
+            if values.len() == 0 {
+                ok = false
+                break
+            }
+            let discarded_val = values.pop() ?? .None
+            let discarded_state = states.pop() ?? 0u32
+            let discarded_start = starts.pop() ?? error_start
+            let discarded_end = ends.pop() ?? error_end
+        }
+    }
+    ok
+}
+
+fn set_parse_failure(mut env: ParseEnv) {
+    env.failed = true
+}
+
+/// Interpret the parse tables over `tokens`, starting in `start_state`.
+/// Mutates `env` (diagnostics/stores) in place and returns the accepted value
+/// (or `ParseValue.Unit` after an unrecoverable failure).
+pub fn parse_tokens(
+    tables: ParseTables,
+    move tokens: Vec<ParseToken>,
+    start_state: u32,
+    mut env: ParseEnv,
+) -> ParseValue {
+    let states = Vec.with_capacity<u32>(100)
+    states.push(start_state)
+    let values = Vec.with_capacity<Option<ParseValue>>(100)
+    let starts = Vec.with_capacity<ParsePos>(100)
+    let ends = Vec.with_capacity<ParsePos>(100)
+
+    let tokens_opt = Vec.with_capacity<Option<ParseToken>>(tokens.len())
+    for tok in move tokens {
+        tokens_opt.push(.Some(tok))
+    }
+    let token_pos = 0u64
+
+    let have_lookahead = false
+    let lookahead_tag = tables.end_of_input_tag
+    let lookahead_value: Option<ParseValue> = .None
+    let lookahead_start = ParsePos { file_index: 0u32, line: 1, column: 0 }
+    let lookahead_end = ParsePos { file_index: 0u32, line: 1, column: 0 }
+    let lookahead_range = util.Range.zero()
+    let lookahead_text = "".clone()
+    let last_start = ParsePos { file_index: 0u32, line: 1, column: 0 }
+    let last_end = ParsePos { file_index: 0u32, line: 1, column: 0 }
+    let last_range = util.Range.zero()
+
+    let finished = false
+    let error_suppression_count_down = 0i32
+    let in_eof_count_down = false
+    let eof_count_down = 20i32
+
+    while !finished && states.len() > 0 {
+        let state = states[states.len() - 1]
+        let imm = tables.immediate_actions[state.to_u64()]
+        let action = if imm != PARSE_ANY_MARKER {
+            imm
+        } else {
+            if !have_lookahead {
+                if token_pos < tokens_opt.len() {
+                    let o = std.Vec.take(mut tokens_opt, token_pos) ?? .None
+                    token_pos += 1
+                    match o {
+                        .Some(tok) => {
+                            for d in tok.diags {
+                                env.diagnostics.push(parse_diag_of_lex(d))
+                            }
+                            have_lookahead = true
+                            lookahead_tag = tok.tag
+                            lookahead_text = tok.text.clone()
+                            lookahead_value = .Some(tok.value)
+                            lookahead_range = tok.range
+                            lookahead_start = parse_pos_of_range_start(tok.range)
+                            lookahead_end = parse_pos_of_range_end(tok.range)
+                            last_start = lookahead_start
+                            last_end = lookahead_end
+                            last_range = lookahead_range
+                        }
+                        .None => {}
+                    }
+                } else {
+                    if eof_count_down > 0 {
+                        have_lookahead = true
+                        eof_count_down -= 1
+                        in_eof_count_down = true
+                    } else {
+                        have_lookahead = false
+                    }
+                }
+            }
+            let tag = if have_lookahead { lookahead_tag } else { tables.end_of_input_tag }
+            parse_action_for(tables, state, tag)
+        }
+        let kind = action & PARSE_ACTION_MASK
+        let val = action & PARSE_ACTION_VALUE_MASK
+
+        if kind == PARSE_SHIFT_FLAG {
+            if error_suppression_count_down > 0 {
+                error_suppression_count_down -= 1
+            }
+            if !have_lookahead {
+                set_parse_failure(mut env)
+                finished = true
+            } else {
+                let next_state = val
+                let old_val = std.mem.replace(mut lookahead_value, .None)
+                let data = match old_val {
+                    .Some(v) => v
+                    .None => ParseValue.Unit
+                }
+                values.push(.Some(data))
+                starts.push(lookahead_start)
+                ends.push(lookahead_end)
+                states.push(next_state)
+                have_lookahead = false
+            }
+        } else if kind == PARSE_REDUCE_FLAG {
+            let prod = val
+            let n = tables.reduction_symbol_counts[prod.to_u64()].to_u64()
+            let args = Vec.with_capacity<Option<ParseValue>>(n)
+            let arg_starts = Vec.with_capacity<ParsePos>(n)
+            let arg_ends = Vec.with_capacity<ParsePos>(n)
+            let k = 0u64
+            while k < n {
+                args.push(.None)
+                arg_starts.push(last_start)
+                arg_ends.push(last_end)
+                k += 1
+            }
+            let lhs_start = last_start
+            let lhs_end = last_end
+            let i = 0u64
+            while i < n {
+                if values.len() == 0 {
+                    set_parse_failure(mut env)
+                    finished = true
+                    break
+                }
+                let top_val = pop_value(mut values)
+                let _ = pop_state(mut states)
+                let top_start = pop_pos(mut starts)
+                let top_end = pop_pos(mut ends)
+                let rule_index = n - i - 1u64
+                args[rule_index] = .Some(top_val)
+                arg_starts[rule_index] = top_start
+                arg_ends[rule_index] = top_end
+                if i == 0u64 {
+                    lhs_start = top_start
+                    lhs_end = top_end
+                } else if top_start.file_index == lhs_end.file_index && top_start.line <= lhs_end.line {
+                    lhs_start = top_start
+                }
+                i += 1u64
+            }
+            if finished {
+                break
+            }
+            if n == 0u64 {
+                if have_lookahead {
+                    lhs_start = lookahead_start
+                    lhs_end = lookahead_end
+                } else {
+                    lhs_start = last_start
+                    lhs_end = last_end
+                }
+            }
+            if prod < tables.num_starts {
+                // Synthetic start production: reference reduction raises Accept($1).
+                let o = args.pop() ?? .None
+                let accepted = match o {
+                    .Some(v) => v
+                    .None => ParseValue.Unit
+                }
+                values.push(.Some(accepted))
+                starts.push(lhs_start)
+                ends.push(lhs_end)
+                finished = true
+            } else {
+                let ctx = ReduceCtx {
+                    args
+                    arg_starts
+                    arg_ends
+                    lhs_start
+                    lhs_end
+                }
+                let outcome: Result<ParseValue, ParseAbort> = try {
+                    let rv = reduce_action(prod, mut ctx, mut env)?
+                    Result.Ok(rv)
+                } catch {
+                    ParseAbort { .. } => Result.Err(ParseAbort {})
+                }
+                match outcome {
+                    Result.Ok(value) => {
+                        values.push(.Some(value))
+                        starts.push(lhs_start)
+                        ends.push(lhs_end)
+                        if states.len() == 0 {
+                            set_parse_failure(mut env)
+                            finished = true
+                        } else {
+                            let curr = states[states.len() - 1]
+                            let nt = tables.production_to_nonterminal_table[prod.to_u64()]
+                            let next = parse_goto_for(tables, nt, curr)
+                            states.push(next)
+                        }
+                    }
+                    Result.Err(_) => {
+                        let ok = pop_stack_until_error_shifted(
+                            tables,
+                            mut states,
+                            mut values,
+                            mut starts,
+                            mut ends,
+                            .None,
+                            last_start,
+                            last_end,
+                        )
+                        if !ok {
+                            set_parse_failure(mut env)
+                            finished = true
+                        }
+                        error_suppression_count_down = 3
+                    }
+                }
+            }
+        } else if kind == PARSE_ERROR_FLAG {
+            if error_suppression_count_down > 0 {
+                if in_eof_count_down && eof_count_down < 10 {
+                    let tok_tag: Option<u32> = if have_lookahead { .Some(lookahead_tag) } else { .None }
+                    let _ = pop_stack_until_error_shifted(
+                        tables,
+                        mut states,
+                        mut values,
+                        mut starts,
+                        mut ends,
+                        tok_tag,
+                        last_start,
+                        last_end,
+                    )
+                }
+                if !have_lookahead {
+                    set_parse_failure(mut env)
+                    finished = true
+                } else {
+                    have_lookahead = false
+                    error_suppression_count_down = 3
+                }
+            } else {
+                let (actions, default_action) = parse_action_row(tables, state)
+                let explicit = Vec.new<u32>()
+                let shift_tokens = Vec.new<u32>()
+                let reduce_tokens = Vec.new<u32>()
+                for pair in actions {
+                    let (tag, act) = pair
+                    explicit.push(tag)
+                    let ak = act & PARSE_ACTION_MASK
+                    if ak == PARSE_SHIFT_FLAG {
+                        shift_tokens.push(tag)
+                    } else if ak == PARSE_REDUCE_FLAG {
+                        reduce_tokens.push(tag)
+                    }
+                }
+                let default_kind = default_action & PARSE_ACTION_MASK
+                if default_kind == PARSE_SHIFT_FLAG {
+                    let tag = 0u32
+                    while tag < tables.num_terminals {
+                        if !vec_contains_u32(explicit, tag) {
+                            shift_tokens.push(tag)
+                        }
+                        tag += 1u32
+                    }
+                } else if default_kind == PARSE_REDUCE_FLAG {
+                    let tag = 0u32
+                    while tag < tables.num_terminals {
+                        if !vec_contains_u32(explicit, tag) {
+                            reduce_tokens.push(tag)
+                        }
+                        tag += 1u32
+                    }
+                }
+
+                // Top(12) of the state stack, newest first.
+                let top_states = Vec.new<u32>()
+                let si = states.len()
+                let take = if si < 12u64 { si } else { 12u64 }
+                let k = 0u64
+                while k < take {
+                    top_states.push(states[si - 1u64 - k])
+                    k += 1u64
+                }
+                let reducible = Vec.new<Vec<u32>>()
+                for st in top_states {
+                    reducible.push(parse_state_prod_idxs(tables, st))
+                }
+                let current_tag: Option<u32> = if have_lookahead { .Some(lookahead_tag) } else { .None }
+                let err_range = if have_lookahead { lookahead_range } else { last_range }
+                let ctxt = ParseErrorContext {
+                    states: top_states
+                    reduce_tokens
+                    current_token: current_tag
+                    reducible_productions: reducible
+                    shift_tokens
+                    message: "syntax error"
+                    range: err_range
+                    current_token_message: if have_lookahead && lookahead_tag == syntax.pars_tables.TAG_LEX_FAILURE {
+                        .Some(lookahead_text.clone())
+                    } else {
+                        .None
+                    }
+                }
+                report_syntax_error(mut env, move ctxt)
+                let ok = pop_stack_until_error_shifted(
+                    tables,
+                    mut states,
+                    mut values,
+                    mut starts,
+                    mut ends,
+                    .None,
+                    last_start,
+                    last_end,
+                )
+                if !ok {
+                    set_parse_failure(mut env)
+                    finished = true
+                }
+                error_suppression_count_down = 3
+            }
+        } else if kind == PARSE_ACCEPT_FLAG {
+            finished = true
+        } else {
+            set_parse_failure(mut env)
+            finished = true
+        }
+    }
+
+    if values.len() == 0 {
+        ParseValue.Unit
+    } else {
+        let last = values.pop() ?? .None
+        match last {
+            .Some(v) => v
+            .None => ParseValue.Unit
+        }
+    }
+}

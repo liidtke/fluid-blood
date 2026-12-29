@@ -1,0 +1,7 @@
+id=conformance/lexicalanalysis/E_LessThanDotOpenParen001.fsx
+compile_exit=1
+accepted=false
+error_codes=FS0043,FS0041,FS0041
+error_count=3
+ran=false
+run_exit=

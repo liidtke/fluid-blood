@@ -1,0 +1,302 @@
+/// Warn scope (`#nowarn` / `#warnon`) directive parsing and scope application
+/// (port of SyntaxTree/WarnScopes.fs core; drives off lexer-provided directive lexemes).
+namespace syntax
+
+@derive(Copy, Eq, Show)
+pub enum WarnCmdKind {
+    Nowarn
+    Warnon
+}
+
+@derive(Copy, Eq, Show)
+pub struct WarnCmd {
+    pub kind: WarnCmdKind
+    pub warning_number: u32
+    pub range: util.Range
+}
+
+@derive(Eq, Show)
+pub struct WarnDirective {
+    pub cmds: Vec<WarnCmd>
+    pub directive_range: util.Range
+}
+
+pub fn WarnDirective.is_warnon(d: WarnDirective) -> bool {
+    if d.cmds.len() == 0 { return false }
+    d.cmds[0].kind is .Warnon
+}
+
+@derive(Copy, Eq, Show)
+pub enum WarnScopeKind {
+    Off
+    On
+    OpenOff
+    OpenOn
+}
+
+@derive(Copy, Eq, Show)
+pub struct WarnScope {
+    pub scope_kind: WarnScopeKind
+    pub range: util.Range
+}
+
+struct WarnScopeData {
+    scoped_nowarn_feature_is_supported: bool
+    script_nowarns: Vec<u32>
+    warn_scopes: Map<u64, Vec<WarnScope>>
+}
+
+pub fn WarnScopeData.new() -> WarnScopeData {
+    WarnScopeData {
+        scoped_nowarn_feature_is_supported: true
+        script_nowarns: Vec.new<u32>()
+        warn_scopes: Map.new<u64, Vec<WarnScope>>()
+    }
+}
+
+fn scope_key(file_index: u32, warning_number: u32) -> u64 {
+    (file_index.to_u64() << 32u64) | warning_number.to_u64()
+}
+
+/// Parse the lexeme of a `#nowarn`/`#warnon` line. Returns the directive (possibly with no
+/// commands) and recoverable diagnostics. Language-version feature gating is handled by the
+/// caller; this follows current F# scoped-nowarn behavior.
+pub fn parse_warn_directive(
+    text: str,
+    file_index: u32,
+    start_line: i32,
+    start_col: i32,
+) -> (WarnDirective, Vec<util.Diagnostic>) {
+    let diags = Vec.new<util.Diagnostic>()
+    let n = text.len()
+    // Find '#', skipping leading whitespace.
+    let hash: u64 = 0
+    while hash < n && text.byte(hash) == ' ' { hash += 1 }
+    if hash >= n || text.byte(hash) != '#' {
+        let r = util.mk_file_index_range(file_index, util.mk_pos(start_line, start_col), util.mk_pos(start_line, start_col))
+        return (WarnDirective { cmds: Vec.new<WarnCmd>(), directive_range: r }, diags)
+    }
+    let id_start = hash + 1
+    let id_end: u64 = id_start
+    while id_end < n {
+        let b = text.byte(id_end)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' { break }
+        id_end += 1
+    }
+    let d_ident: str = text[id_start..id_end].clone()
+    // Directive range covers from '#' through the end of the lexeme (including any
+    // trailing comment/whitespace), matching regex group 0 minus indentation.
+    let mut_end = n
+    while mut_end > 0u64 && (text.byte(mut_end - 1u64) == '\n' || text.byte(mut_end - 1u64) == '\r') {
+        mut_end -= 1u64
+    }
+    let comment_pos = find_comment(text, id_end)
+    let dr = util.mk_file_index_range(
+        file_index,
+        util.mk_pos(start_line, start_col + hash.to_i32()),
+        util.mk_pos(start_line, start_col + mut_end.to_i32()),
+    )
+    let kind_opt: Option<WarnCmdKind> = if d_ident == "warnon" {
+        .Some(.Warnon)
+    } else if d_ident == "nowarn" {
+        .Some(.Nowarn)
+    } else {
+        .None
+    }
+    match kind_opt {
+        .None => {
+            let (num, msg) = util.fscomp.fsi_invalid_directive("#$d_ident", "")
+            diags.push(util.Diagnostic.make(num, .Error, msg, .None))
+            (WarnDirective { cmds: Vec.new<WarnCmd>(), directive_range: dr }, diags)
+        }
+        .Some(kind) => {
+            let cmds = Vec.new<WarnCmd>()
+            let end_text = match comment_pos { .Some(cp) => cp, .None => n }
+            let i = id_end
+            while i < end_text {
+                while i < end_text && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+                if i >= end_text { break }
+                let arg_start = i
+                while i < end_text {
+                    let b = text.byte(i)
+                    if b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == ';' { break }
+                    i += 1
+                }
+                if i == arg_start { break }
+                let arg: str = text[arg_start..i].clone()
+                let ar = util.mk_file_index_range(
+                    file_index,
+                    util.mk_pos(start_line, start_col + arg_start.to_i32()),
+                    util.mk_pos(start_line, start_col + i.to_i32()),
+                )
+                // A ';;' terminator ends argument parsing (reference regex allows `;;` suffix).
+                if i < end_text && text.byte(i) == ';' {
+                    // skip trailing ;;
+                    while i < end_text && text.byte(i) == ';' { i += 1 }
+                    match parse_warn_number(arg) {
+                        .Some(num) => cmds.push(WarnCmd { kind, warning_number: num, range: ar })
+                        .None => {
+                            let (num, msg) = util.fscomp.build_invalid_warning_number(arg)
+                            diags.push(util.Diagnostic.make(num, .Error, msg, .None))
+                        }
+                    }
+                    break
+                }
+                match parse_warn_number(arg) {
+                    .Some(num) => cmds.push(WarnCmd { kind, warning_number: num, range: ar })
+                    .None => {
+                        let (num, msg) = util.fscomp.build_invalid_warning_number(arg)
+                        diags.push(util.Diagnostic.make(num, .Error, msg, .None))
+                    }
+                }
+            }
+            if cmds.len() == 0 && diags.len() == 0 {
+                let (num, msg) = util.fscomp.lex_warn_directive_must_have_args()
+                diags.push(util.Diagnostic.make(num, .Error, msg, .None))
+            }
+            (WarnDirective { cmds, directive_range: dr }, diags)
+        }
+    }
+}
+
+fn find_comment(text: str, from: u64) -> Option<u64> {
+    let n = text.len()
+    let i = from
+    while i + 1 < n {
+        if text.byte(i) == '/' && text.byte(i + 1) == '/' {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+fn parse_warn_number(raw: str) -> Option<u32> {
+    // Strip matching quotes (String or triple-quoted F# directive argument).
+    let s: str = if raw.len() >= 6 && raw.starts_with("\"\"\"") && raw.ends_with("\"\"\"") {
+        raw[3..raw.len() - 3].clone()
+    } else if raw.len() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
+        raw[1..raw.len() - 1].clone()
+    } else {
+        raw.clone()
+    }
+    let digits = if s.starts_with("FS") {
+        s[2..].clone()
+    } else {
+        s
+    }
+    let n = std.num.parse_i32(digits) ?? -1
+    if n >= 0 { .Some(n.to_u32()) } else { .None }
+}
+
+fn mk_span(m1: util.Range, m2: util.Range) -> util.Range {
+    util.mk_file_index_range(m1.file_index(), m1.start(), m2.end())
+}
+
+pub fn WarnScopeData.add_directive(
+    mut data: WarnScopeData,
+    file_index: u32,
+    dir: WarnDirective,
+    mut diagnostics: Vec<util.Diagnostic>,
+) {
+    for cmd in dir.cmds {
+        let key = scope_key(file_index, cmd.warning_number)
+        let existing = data.warn_scopes.lookup(key) ?? Vec.new<WarnScope>()
+        let scopes = Vec.with_capacity<WarnScope>(existing.len() + 1)
+        for s in existing { scopes.push(s) }
+        let head: Option<WarnScope> = if scopes.len() > 0 { .Some(scopes[0]) } else { .None }
+        match cmd.kind {
+            .Nowarn => match head {
+                .Some(h) if h.scope_kind is .OpenOn => {
+                    scopes[0] = WarnScope { scope_kind: .On, range: mk_span(h.range, cmd.range) }
+                    data.warn_scopes.insert(key, scopes)
+                }
+                .Some(h) if h.scope_kind is .OpenOff || h.scope_kind is .On => {
+                    let (num, msg) = util.fscomp.lex_warn_directives_must_match("#nowarn", h.range.start_line())
+                    diagnostics.push(util.Diagnostic.make(num, .Warning, msg, .None))
+                }
+                _ => {
+                    // Insert open scope at front.
+                    let out = Vec.with_capacity<WarnScope>(scopes.len() + 1)
+                    out.push(WarnScope { scope_kind: .OpenOff, range: mk_span(cmd.range, cmd.range) })
+                    for s in scopes { out.push(s) }
+                    data.warn_scopes.insert(key, out)
+                }
+            }
+            .Warnon => match head {
+                .Some(h) if h.scope_kind is .OpenOff => {
+                    scopes[0] = WarnScope { scope_kind: .Off, range: mk_span(h.range, cmd.range) }
+                    data.warn_scopes.insert(key, scopes)
+                }
+                .Some(h) if h.scope_kind is .OpenOn || h.scope_kind is .Off => {
+                    let (num, msg) = util.fscomp.lex_warn_directives_must_match("#warnon", h.range.end_line())
+                    diagnostics.push(util.Diagnostic.make(num, .Warning, msg, .None))
+                }
+                _ => {
+                    let out = Vec.with_capacity<WarnScope>(scopes.len() + 1)
+                    out.push(WarnScope { scope_kind: .OpenOn, range: mk_span(cmd.range, cmd.range) })
+                    for s in scopes { out.push(s) }
+                    data.warn_scopes.insert(key, out)
+                }
+            }
+        }
+    }
+}
+
+fn range_contains_start_of(outer: util.Range, inner: util.Range) -> bool {
+    inner.start_line() > outer.start_line() && inner.start_line() < outer.end_line()
+}
+
+fn is_enclosing_warnon_scope(m: util.Range, s: WarnScope) -> bool {
+    match s.scope_kind {
+        .On => range_contains_start_of(s.range, m)
+        .OpenOn => m.start_line() > s.range.start_line()
+        _ => false
+    }
+}
+
+fn is_enclosing_nowarn_scope(m: util.Range, s: WarnScope) -> bool {
+    match s.scope_kind {
+        .Off => range_contains_start_of(s.range, m)
+        .OpenOff => m.start_line() > s.range.start_line()
+        _ => false
+    }
+}
+
+pub fn WarnScopeData.is_warnon(data: WarnScopeData, file_index: u32, warning_number: u32, m: util.Range) -> bool {
+    if !data.scoped_nowarn_feature_is_supported { return false }
+    let scopes = data.warn_scopes.lookup(scope_key(file_index, warning_number)) ?? Vec.new<WarnScope>()
+    for s in scopes {
+        if is_enclosing_warnon_scope(m, s) { return true }
+    }
+    false
+}
+
+pub fn WarnScopeData.is_nowarn(data: WarnScopeData, file_index: u32, warning_number: u32, m: Option<util.Range>) -> bool {
+    for n in data.script_nowarns {
+        if n == warning_number { return true }
+    }
+    match m {
+        .Some(range) => {
+            let scopes = data.warn_scopes.lookup(scope_key(file_index, warning_number)) ?? Vec.new<WarnScope>()
+            for s in scopes {
+                if is_enclosing_nowarn_scope(range, s) { return true }
+            }
+            false
+        }
+        .None => false
+    }
+}
+
+/// Collect the trivia entries for the lexer's warn directives in source order.
+pub fn warn_directive_trivias(directives: Vec<WarnDirective>) -> Vec<WarnDirectiveTrivia> {
+    let out = Vec.with_capacity<WarnDirectiveTrivia>(directives.len())
+    for d in directives {
+        if d.is_warnon() {
+            out.push(WarnDirectiveTrivia.Warnon(d.directive_range))
+        } else {
+            out.push(WarnDirectiveTrivia.Nowarn(d.directive_range))
+        }
+    }
+    out
+}

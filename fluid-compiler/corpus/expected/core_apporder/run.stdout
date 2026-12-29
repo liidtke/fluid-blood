@@ -1,0 +1,247 @@
+hello
+x = 11, y = 11
+test1232 - test1: OK
+hello
+x = 1, y = 21
+test1232 - test2: OK
+hello
+x = 11, y = 11
+test1232 - test3: OK
+hello
+x = 1, y = 21
+test1232 - test4: OK
+x = 11, y = 11
+test1232 - test5: OK
+x = 1, y = 21
+test1232 - test6: OK
+x = 1, y = 21
+test1232 - test7: OK
+x = 11, y = 11
+test1232 - test8: OK
+x = 1, y = 21
+test1232 - test9: OK
+x = 11, y = 11, !cell1 = 4
+test1233 - test1: OK
+x = 11, y = 4, !cell1 = 4
+test1233 - test2: OK
+x = 1, y = 21, !cell1 = 4
+test1233 - test3: OK
+x = 1, y = 21, !cell1 = 21
+test1233 - test4: OK
+x = 11, y = 11, !cell1 = 11
+test1233 - test5: OK
+x = 11, y = 11, !cell1 = 11
+test1233 - test6: OK
+x = 1, y = 21, !cell1 = 21
+test1233 - test7: OK
+x = 1, y = 21, !cell1 = 21
+test1233 - test8: OK
+test1234 - test1: OK
+test1234 - test2: OK
+test1234 - test3: OK
+test1234 - test4: OK
+test1234 - test5: OK
+test1234 - test6: OK
+test1234 - test7: OK
+test1234 - test8: OK
+test1234 - test9: OK
+test1235 - test1: OK
+test1235 - test2: OK
+test1235 - test3: OK
+test1235 - test4: OK
+test1235 - test5: OK
+test1235 - test6: OK
+test1235 - test7: OK
+test1235 - test8: OK
+hello
+x = 11, y = 11
+test1232 - test1: OK
+hello
+x = 1, y = 21
+test1232 - test2: OK
+hello
+x = 11, y = 11
+test1232 - test3: OK
+hello
+x = 1, y = 21
+test1232 - test4: OK
+x = 11, y = 11
+test1232 - test5: OK
+x = 1, y = 21
+test1232 - test6: OK
+x = 1, y = 21
+test1232 - test7: OK
+x = 11, y = 11
+test1232 - test8: OK
+x = 1, y = 21
+test1232 - test9: OK
+x = 11, y = 11, !cell1 = 4
+test1233 - test1: OK
+x = 11, y = 4, !cell1 = 4
+test1233 - test2: OK
+x = 1, y = 21, !cell1 = 4
+test1233 - test3: OK
+x = 1, y = 21, !cell1 = 21
+test1233 - test4: OK
+x = 11, y = 11, !cell1 = 11
+test1233 - test5: OK
+x = 11, y = 11, !cell1 = 11
+test1233 - test6: OK
+x = 1, y = 21, !cell1 = 21
+test1233 - test7: OK
+x = 1, y = 21, !cell1 = 21
+test1233 - test8: OK
+test1234 - test1: OK
+test1234 - test2: OK
+test1234 - test3: OK
+test1234 - test4: OK
+test1234 - test5: OK
+test1234 - test6: OK
+test1234 - test7: OK
+test1234 - test8: OK
+test1234 - test9: OK
+test1235 - test1: OK
+test1235 - test2: OK
+test1235 - test3: OK
+test1235 - test4: OK
+test1235 - test5: OK
+test1235 - test6: OK
+test1235 - test7: OK
+test1235 - test8: OK
+(two args at a time) test1: OK
+(two args at a time) test2: OK
+(two args at a time) test3: OK
+(two args at a time) test1captured: OK
+(two args at a time) test2captured: OK
+(two args at a time) test3captured: OK
+(two args at a time) test1top: OK
+(two args at a time) test2top: OK
+(two args at a time) test3top: OK
+(two args at a time) test1mod: OK
+(two args at a time) test2mod: OK
+(two args at a time) test3mod: OK
+(one arg at a time) test1: OK
+(one arg at a time) test2: OK
+(one arg at a time) test3: OK
+(one arg at a time) test1captured: OK
+(one arg at a time) test2captured: OK
+(one arg at a time) test3captured: OK
+(one arg at a time) test1top: OK
+(one arg at a time) test2top: OK
+(one arg at a time) test3top: OK
+(one arg at a time) test1mod: OK
+(one arg at a time) test2mod: OK
+(one arg at a time) test3mod: OK
+(two args at a time, rec) test1: OK
+(two args at a time, rec) test2: OK
+(two args at a time, rec) test3: OK
+(two args at a time, rec) test1captured: OK
+(two args at a time, rec) test2captured: OK
+(two args at a time, rec) test3captured: OK
+(two args at a time, rec) test1top: OK
+(two args at a time, rec) test2top: OK
+(two args at a time, rec) test3top: OK
+(two args at a time, rec) test1mod: OK
+(two args at a time, rec) test2mod: OK
+(two args at a time, rec) test3mod: OK
+(one arg at a time, rec) test1: OK
+(one arg at a time, rec) test2: OK
+(one arg at a time, rec) test3: OK
+(one arg at a time, rec) test1captured: OK
+(one arg at a time, rec) test2captured: OK
+(one arg at a time, rec) test3captured: OK
+(one arg at a time, rec) test1top: OK
+(one arg at a time, rec) test2top: OK
+(one arg at a time, rec) test3top: OK
+(one arg at a time, rec) test1mod: OK
+(one arg at a time, rec) test2mod: OK
+(one arg at a time, rec) test3mod: OK
+(two args at a time, rec, generic) test1: OK
+(two args at a time, rec, generic) test1: OK
+(two args at a time, rec, generic) test2: OK
+(two args at a time, rec, generic) test2: OK
+(two args at a time, rec, generic) test1captured: OK
+(two args at a time, rec, generic) test1captured: OK
+(two args at a time, rec, generic) test2captured: OK
+(two args at a time, rec, generic) test1top: OK
+(two args at a time, rec, generic) test2top: OK
+(two args at a time, rec, generic) test1mod: OK
+(two args at a time, rec, generic) test2mod: OK
+(one arg at a time, rec, generic) test1: OK
+(one arg at a time, rec) test2: OK
+(one arg at a time, rec) test1captured: OK
+(one arg at a time, rec, generic) test2captured: OK
+(one arg at a time, rec, generic) test1top: OK
+(one arg at a time, rec, generic) test2top: OK
+(one arg at a time, rec, generic) test1mod: OK
+(one arg at a time, rec, generic) test2mod: OK
+hello
+x = 11, y = 11
+test1232 - test1: OK
+hello
+x = 1, y = 21
+test1232 - test2: OK
+hello
+x = 11, y = 11
+test1232 - test3: OK
+hello
+x = 1, y = 21
+test1232 - test4: OK
+x = 11, y = 11
+test1232 - test5: OK
+x = 1, y = 21
+test1232 - test6: OK
+x = 1, y = 21
+test1232 - test7: OK
+x = 11, y = 11
+test1232 - test8: OK
+x = 1, y = 21
+test1232 - test9: OK
+hello
+x = 11, y = 11
+test1233 - test1: OK
+hello
+x = 11, y = 4
+test1233 - test2: OK
+hello
+x = 1, y = 21
+test1233 - test3: OK
+hello
+x = 1, y = 21
+test1233 - test4: OK
+x = 11, y = 11
+test1233 - test5: OK
+x = 11, y = 11
+test1233 - test6: OK
+x = 1, y = 21
+test1233 - test7: OK
+x = 1, y = 21
+test1233 - test8: OK
+cwkneccewi: OK
+nvroirv: OK
+cnclewlecp2: OK
+ceiewoi: OK
+cd33289e0ewn1: OK
+ewlknewv90we2: OK
+cewekcjnwe3: OK
+cewekcjnwe4: OK
+cewekcjnwe5: OK
+cewekcjnwe6: OK
+cewekcjnwe7: OK
+cewekcjnwe8: OK
+cewekcjnwe9: OK
+cewekcjnwe10: OK
+cewekcjnwe11: OK
+cewekcjnwe12: OK
+cewekcjnwe13: OK
+cewekcjnwe14: OK
+cewekcjnwe15: OK
+cewekcjnwe16: OK
+cewekcjnwe17: OK
+cewekcjnwe18: OK
+cewekcjnwe19: OK
+cewekcjnwe20: OK
+cewekcjnwe21: OK
+cewekcjnwe22: OK
+Test Passed
+TEST PASSED OK

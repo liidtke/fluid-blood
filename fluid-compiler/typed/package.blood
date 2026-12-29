@@ -1,0 +1,6 @@
+Package {
+    name: "typed"
+    deps: [
+        Dep { name: "il" }
+    ]
+}

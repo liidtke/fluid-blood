@@ -1,0 +1,2831 @@
+/// Tests for the untyped syntax tree and syntax trivia port
+/// (SyntaxTree.fs / SyntaxTrivia.fs).
+///
+/// Coverage:
+/// - Representative construction and field/range checks for every major AST group.
+/// - Exhaustive case-tag functions for every reference union, so a missing or renamed
+///   case fails compilation (Blood matches must be exhaustive).
+/// - A type-reference list covering every AST and trivia type name (aliases expanded:
+///   `LongIdent`/`BlockSeparator`/`RecordFieldName`/`SynAttributes`/`SynMemberDefns`).
+namespace syntax
+
+priv fn rr(file_index: u32, sl: i32, sc: i32, el: i32, ec: i32) -> util.Range {
+    util.Range.make(file_index, sl, sc, el, ec)
+}
+
+priv fn r(line: i32) -> util.Range {
+    util.Range.make(1u32, line, 0, line, 1)
+}
+
+priv fn test_ident(text: str, range: util.Range) -> Ident {
+    Ident { id_text: text.clone(), id_range: range }
+}
+
+priv fn unit_expr(range: util.Range) -> SynExpr {
+    SynExpr.Const { constant: SynConst.Unit, range: range }
+}
+
+priv fn ident_expr(text: str, range: util.Range) -> SynExpr {
+    SynExpr.Ident { ident: Ident { id_text: text.clone(), id_range: range } }
+}
+
+priv fn syn_lid(ids: Vec<Ident>, dots: Vec<util.Range>) -> SynLongIdent {
+    let trivia = Vec.with_capacity<Option<IdentTrivia>>(ids.len())
+    for _ in 0u64..ids.len() {
+        trivia.push(.None)
+    }
+    SynLongIdent.SynLongIdent { id: ids.clone(), dot_ranges: dots.clone(), trivia: trivia }
+}
+
+priv fn simple_binding(kw: SynLeadingKeyword, range: util.Range) -> SynBinding {
+    let head = SynPat.Named {
+        ident: SynIdent.SynIdent { ident: Ident { id_text: "x", id_range: range }, trivia: .None }
+        is_this_val: false
+        accessibility: .None
+        range: range
+    }
+    let val_data = SynValData.SynValData {
+        member_flags: .None
+        val_info: SynValInfo.SynValInfo {
+            curried_arg_infos: []
+            return_info: SynArgInfo.SynArgInfo { attributes: [], optional: false, ident: .None }
+        }
+        this_id_opt: .None
+    }
+    SynBinding.SynBinding {
+        accessibility: .None
+        kind: .Normal
+        is_inline: false
+        is_mutable: false
+        attributes: []
+        xml_doc: PreXmlDoc.empty()
+        val_data: val_data
+        head_pat: head
+        return_info: .None
+        expr: unit_expr(range)
+        range: range
+        debug_point: .NoneAtLet
+        trivia: SynBindingTrivia {
+            leading_keyword: kw
+            inline_keyword: .None
+            equals_range: .None
+        }
+    }
+}
+
+priv fn simple_pat(range: util.Range) -> SynPat {
+    SynPat.Wild { range: range }
+}
+
+priv fn type_present<T>() -> bool {
+    true
+}
+
+// ---- Exhaustive union case coverage (one function per reference union) ----
+
+priv fn syn_const_tag(x: SynConst) -> u64 {
+    match x {
+        SynConst.Unit => 0u64
+        SynConst.Bool(_) => 1u64
+        SynConst.SByte(_) => 2u64
+        SynConst.Byte(_) => 3u64
+        SynConst.Int16(_) => 4u64
+        SynConst.UInt16(_) => 5u64
+        SynConst.Int32(_) => 6u64
+        SynConst.UInt32(_) => 7u64
+        SynConst.Int64(_) => 8u64
+        SynConst.UInt64(_) => 9u64
+        SynConst.IntPtr(_) => 10u64
+        SynConst.UIntPtr(_) => 11u64
+        SynConst.Single(_) => 12u64
+        SynConst.Double(_) => 13u64
+        SynConst.Char(_) => 14u64
+        SynConst.Decimal(_) => 15u64
+        SynConst.UserNum { .. } => 16u64
+        SynConst.String { .. } => 17u64
+        SynConst.Bytes { .. } => 18u64
+        SynConst.UInt16s(_) => 19u64
+        SynConst.Measure { .. } => 20u64
+        SynConst.SourceIdentifier { .. } => 21u64
+    }
+}
+
+priv fn syn_measure_tag(x: SynMeasure) -> u64 {
+    match x {
+        SynMeasure.Named { .. } => 0u64
+        SynMeasure.Product { .. } => 1u64
+        SynMeasure.Seq { .. } => 2u64
+        SynMeasure.Divide { .. } => 3u64
+        SynMeasure.Power { .. } => 4u64
+        SynMeasure.One { .. } => 5u64
+        SynMeasure.Anon { .. } => 6u64
+        SynMeasure.Var { .. } => 7u64
+        SynMeasure.Paren { .. } => 8u64
+    }
+}
+
+priv fn syn_rational_const_tag(x: SynRationalConst) -> u64 {
+    match x {
+        SynRationalConst.Integer { .. } => 0u64
+        SynRationalConst.Rational { .. } => 1u64
+        SynRationalConst.Negate { .. } => 2u64
+        SynRationalConst.Paren { .. } => 3u64
+    }
+}
+
+priv fn syn_type_constraint_tag(x: SynTypeConstraint) -> u64 {
+    match x {
+        SynTypeConstraint.WhereTyparIsValueType { .. } => 0u64
+        SynTypeConstraint.WhereTyparIsReferenceType { .. } => 1u64
+        SynTypeConstraint.WhereTyparIsUnmanaged { .. } => 2u64
+        SynTypeConstraint.WhereTyparSupportsNull { .. } => 3u64
+        SynTypeConstraint.WhereTyparNotSupportsNull { .. } => 4u64
+        SynTypeConstraint.WhereTyparIsComparable { .. } => 5u64
+        SynTypeConstraint.WhereTyparIsEquatable { .. } => 6u64
+        SynTypeConstraint.WhereTyparDefaultsToType { .. } => 7u64
+        SynTypeConstraint.WhereTyparSubtypeOfType { .. } => 8u64
+        SynTypeConstraint.WhereTyparSupportsMember { .. } => 9u64
+        SynTypeConstraint.WhereTyparIsEnum { .. } => 10u64
+        SynTypeConstraint.WhereTyparIsDelegate { .. } => 11u64
+        SynTypeConstraint.WhereSelfConstrained { .. } => 12u64
+    }
+}
+
+priv fn syn_typar_decls_tag(x: SynTyparDecls) -> u64 {
+    match x {
+        SynTyparDecls.PostfixList { .. } => 0u64
+        SynTyparDecls.PrefixList { .. } => 1u64
+        SynTyparDecls.SinglePrefix { .. } => 2u64
+    }
+}
+
+priv fn syn_tuple_type_segment_tag(x: SynTupleTypeSegment) -> u64 {
+    match x {
+        SynTupleTypeSegment.Type { .. } => 0u64
+        SynTupleTypeSegment.Star { .. } => 1u64
+        SynTupleTypeSegment.Slash { .. } => 2u64
+    }
+}
+
+priv fn syn_type_tag(x: SynType) -> u64 {
+    match x {
+        SynType.LongIdent { .. } => 0u64
+        SynType.App { .. } => 1u64
+        SynType.LongIdentApp { .. } => 2u64
+        SynType.Tuple { .. } => 3u64
+        SynType.AnonRecd { .. } => 4u64
+        SynType.Array { .. } => 5u64
+        SynType.Fun { .. } => 6u64
+        SynType.Var { .. } => 7u64
+        SynType.Anon { .. } => 8u64
+        SynType.WithGlobalConstraints { .. } => 9u64
+        SynType.HashConstraint { .. } => 10u64
+        SynType.MeasurePower { .. } => 11u64
+        SynType.StaticConstant { .. } => 12u64
+        SynType.StaticConstantNull { .. } => 13u64
+        SynType.StaticConstantExpr { .. } => 14u64
+        SynType.StaticConstantNamed { .. } => 15u64
+        SynType.WithNull { .. } => 16u64
+        SynType.Paren { .. } => 17u64
+        SynType.SignatureParameter { .. } => 18u64
+        SynType.Or { .. } => 19u64
+        SynType.FromParseError { .. } => 20u64
+        SynType.Intersection { .. } => 21u64
+    }
+}
+
+priv fn syn_expr_tag(x: SynExpr) -> u64 {
+    match x {
+        SynExpr.Paren { .. } => 0u64
+        SynExpr.Quote { .. } => 1u64
+        SynExpr.Const { .. } => 2u64
+        SynExpr.Typed { .. } => 3u64
+        SynExpr.Tuple { .. } => 4u64
+        SynExpr.AnonRecd { .. } => 5u64
+        SynExpr.ArrayOrList { .. } => 6u64
+        SynExpr.Record { .. } => 7u64
+        SynExpr.New { .. } => 8u64
+        SynExpr.ObjExpr { .. } => 9u64
+        SynExpr.While { .. } => 10u64
+        SynExpr.For { .. } => 11u64
+        SynExpr.ForEach { .. } => 12u64
+        SynExpr.ArrayOrListComputed { .. } => 13u64
+        SynExpr.IndexRange { .. } => 14u64
+        SynExpr.IndexFromEnd { .. } => 15u64
+        SynExpr.ComputationExpr { .. } => 16u64
+        SynExpr.Lambda { .. } => 17u64
+        SynExpr.MatchLambda { .. } => 18u64
+        SynExpr.Match { .. } => 19u64
+        SynExpr.Do { .. } => 20u64
+        SynExpr.Assert { .. } => 21u64
+        SynExpr.App { .. } => 22u64
+        SynExpr.TypeApp { .. } => 23u64
+        SynExpr.TryWith { .. } => 24u64
+        SynExpr.TryFinally { .. } => 25u64
+        SynExpr.Lazy { .. } => 26u64
+        SynExpr.Sequential { .. } => 27u64
+        SynExpr.IfThenElse { .. } => 28u64
+        SynExpr.Typar { .. } => 29u64
+        SynExpr.Ident { .. } => 30u64
+        SynExpr.LongIdent { .. } => 31u64
+        SynExpr.LongIdentSet { .. } => 32u64
+        SynExpr.DotGet { .. } => 33u64
+        SynExpr.DotLambda { .. } => 34u64
+        SynExpr.DotSet { .. } => 35u64
+        SynExpr.Set { .. } => 36u64
+        SynExpr.DotIndexedGet { .. } => 37u64
+        SynExpr.DotIndexedSet { .. } => 38u64
+        SynExpr.NamedIndexedPropertySet { .. } => 39u64
+        SynExpr.DotNamedIndexedPropertySet { .. } => 40u64
+        SynExpr.TypeTest { .. } => 41u64
+        SynExpr.Upcast { .. } => 42u64
+        SynExpr.Downcast { .. } => 43u64
+        SynExpr.InferredUpcast { .. } => 44u64
+        SynExpr.InferredDowncast { .. } => 45u64
+        SynExpr.Null { .. } => 46u64
+        SynExpr.AddressOf { .. } => 47u64
+        SynExpr.TraitCall { .. } => 48u64
+        SynExpr.JoinIn { .. } => 49u64
+        SynExpr.ImplicitZero { .. } => 50u64
+        SynExpr.SequentialOrImplicitYield { .. } => 51u64
+        SynExpr.YieldOrReturn { .. } => 52u64
+        SynExpr.YieldOrReturnFrom { .. } => 53u64
+        SynExpr.LetOrUse(_) => 54u64
+        SynExpr.MatchBang { .. } => 55u64
+        SynExpr.DoBang { .. } => 56u64
+        SynExpr.WhileBang { .. } => 57u64
+        SynExpr.LibraryOnlyILAssembly { .. } => 58u64
+        SynExpr.LibraryOnlyStaticOptimization { .. } => 59u64
+        SynExpr.LibraryOnlyUnionCaseFieldGet { .. } => 60u64
+        SynExpr.LibraryOnlyUnionCaseFieldSet { .. } => 61u64
+        SynExpr.ArbitraryAfterError { .. } => 62u64
+        SynExpr.FromParseError { .. } => 63u64
+        SynExpr.DiscardAfterMissingQualificationAfterDot { .. } => 64u64
+        SynExpr.Fixed { .. } => 65u64
+        SynExpr.InterpolatedString { .. } => 66u64
+        SynExpr.DebugPoint { .. } => 67u64
+        SynExpr.Dynamic { .. } => 68u64
+    }
+}
+
+priv fn syn_pat_tag(x: SynPat) -> u64 {
+    match x {
+        SynPat.Const { .. } => 0u64
+        SynPat.Wild { .. } => 1u64
+        SynPat.Named { .. } => 2u64
+        SynPat.Typed { .. } => 3u64
+        SynPat.Attrib { .. } => 4u64
+        SynPat.Or { .. } => 5u64
+        SynPat.ListCons { .. } => 6u64
+        SynPat.Ands { .. } => 7u64
+        SynPat.As { .. } => 8u64
+        SynPat.LongIdent { .. } => 9u64
+        SynPat.Tuple { .. } => 10u64
+        SynPat.Paren { .. } => 11u64
+        SynPat.ArrayOrList { .. } => 12u64
+        SynPat.Record { .. } => 13u64
+        SynPat.Null { .. } => 14u64
+        SynPat.OptionalVal { .. } => 15u64
+        SynPat.IsInst { .. } => 16u64
+        SynPat.QuoteExpr { .. } => 17u64
+        SynPat.InstanceMember { .. } => 18u64
+        SynPat.FromParseError { .. } => 19u64
+    }
+}
+
+priv fn syn_simple_pat_tag(x: SynSimplePat) -> u64 {
+    match x {
+        SynSimplePat.Id { .. } => 0u64
+        SynSimplePat.Typed { .. } => 1u64
+        SynSimplePat.Attrib { .. } => 2u64
+    }
+}
+
+priv fn syn_arg_pats_tag(x: SynArgPats) -> u64 {
+    match x {
+        SynArgPats.Pats { .. } => 0u64
+        SynArgPats.NamePatPairs { .. } => 1u64
+    }
+}
+
+priv fn syn_type_defn_kind_tag(x: SynTypeDefnKind) -> u64 {
+    match x {
+        SynTypeDefnKind.Unspecified => 0u64
+        SynTypeDefnKind.Class => 1u64
+        SynTypeDefnKind.Interface => 2u64
+        SynTypeDefnKind.Struct => 3u64
+        SynTypeDefnKind.Record => 4u64
+        SynTypeDefnKind.Union => 5u64
+        SynTypeDefnKind.Abbrev => 6u64
+        SynTypeDefnKind.Opaque => 7u64
+        SynTypeDefnKind.Augmentation { .. } => 8u64
+        SynTypeDefnKind.IL => 9u64
+        SynTypeDefnKind.Delegate { .. } => 10u64
+    }
+}
+
+priv fn syn_type_defn_simple_repr_tag(x: SynTypeDefnSimpleRepr) -> u64 {
+    match x {
+        SynTypeDefnSimpleRepr.Union { .. } => 0u64
+        SynTypeDefnSimpleRepr.Enum { .. } => 1u64
+        SynTypeDefnSimpleRepr.Record { .. } => 2u64
+        SynTypeDefnSimpleRepr.General { .. } => 3u64
+        SynTypeDefnSimpleRepr.LibraryOnlyILAssembly { .. } => 4u64
+        SynTypeDefnSimpleRepr.TypeAbbrev { .. } => 5u64
+        SynTypeDefnSimpleRepr.None { .. } => 6u64
+        SynTypeDefnSimpleRepr.Exception { .. } => 7u64
+    }
+}
+
+priv fn syn_field_or_spread_tag(x: SynFieldOrSpread) -> u64 {
+    match x {
+        SynFieldOrSpread.Field { .. } => 0u64
+        SynFieldOrSpread.Spread { .. } => 1u64
+    }
+}
+
+priv fn syn_union_case_kind_tag(x: SynUnionCaseKind) -> u64 {
+    match x {
+        SynUnionCaseKind.Fields { .. } => 0u64
+        SynUnionCaseKind.FullType { .. } => 1u64
+    }
+}
+
+priv fn syn_type_defn_sig_repr_tag(x: SynTypeDefnSigRepr) -> u64 {
+    match x {
+        SynTypeDefnSigRepr.ObjectModel { .. } => 0u64
+        SynTypeDefnSigRepr.Simple { .. } => 1u64
+        SynTypeDefnSigRepr.Exception { .. } => 2u64
+    }
+}
+
+priv fn syn_type_defn_repr_tag(x: SynTypeDefnRepr) -> u64 {
+    match x {
+        SynTypeDefnRepr.ObjectModel { .. } => 0u64
+        SynTypeDefnRepr.Simple { .. } => 1u64
+        SynTypeDefnRepr.Exception { .. } => 2u64
+    }
+}
+
+priv fn syn_member_defn_tag(x: SynMemberDefn) -> u64 {
+    match x {
+        SynMemberDefn.Open { .. } => 0u64
+        SynMemberDefn.Member { .. } => 1u64
+        SynMemberDefn.GetSetMember { .. } => 2u64
+        SynMemberDefn.ImplicitCtor { .. } => 3u64
+        SynMemberDefn.ImplicitInherit { .. } => 4u64
+        SynMemberDefn.LetBindings { .. } => 5u64
+        SynMemberDefn.AbstractSlot { .. } => 6u64
+        SynMemberDefn.Interface { .. } => 7u64
+        SynMemberDefn.Inherit { .. } => 8u64
+        SynMemberDefn.ValField { .. } => 9u64
+        SynMemberDefn.NestedType { .. } => 10u64
+        SynMemberDefn.AutoProperty { .. } => 11u64
+    }
+}
+
+priv fn syn_module_decl_tag(x: SynModuleDecl) -> u64 {
+    match x {
+        SynModuleDecl.ModuleAbbrev { .. } => 0u64
+        SynModuleDecl.NestedModule { .. } => 1u64
+        SynModuleDecl.Let { .. } => 2u64
+        SynModuleDecl.Expr { .. } => 3u64
+        SynModuleDecl.Types { .. } => 4u64
+        SynModuleDecl.Exception { .. } => 5u64
+        SynModuleDecl.Open { .. } => 6u64
+        SynModuleDecl.Attributes { .. } => 7u64
+        SynModuleDecl.HashDirective { .. } => 8u64
+        SynModuleDecl.NamespaceFragment { .. } => 9u64
+    }
+}
+
+priv fn syn_open_decl_target_tag(x: SynOpenDeclTarget) -> u64 {
+    match x {
+        SynOpenDeclTarget.ModuleOrNamespace { .. } => 0u64
+        SynOpenDeclTarget.Type { .. } => 1u64
+    }
+}
+
+priv fn syn_module_sig_decl_tag(x: SynModuleSigDecl) -> u64 {
+    match x {
+        SynModuleSigDecl.ModuleAbbrev { .. } => 0u64
+        SynModuleSigDecl.NestedModule { .. } => 1u64
+        SynModuleSigDecl.Val { .. } => 2u64
+        SynModuleSigDecl.Types { .. } => 3u64
+        SynModuleSigDecl.Exception { .. } => 4u64
+        SynModuleSigDecl.Open { .. } => 5u64
+        SynModuleSigDecl.HashDirective { .. } => 6u64
+        SynModuleSigDecl.NamespaceFragment(_) => 7u64
+    }
+}
+
+priv fn syn_module_or_namespace_kind_tag(x: SynModuleOrNamespaceKind) -> u64 {
+    match x {
+        SynModuleOrNamespaceKind.NamedModule => 0u64
+        SynModuleOrNamespaceKind.AnonModule => 1u64
+        SynModuleOrNamespaceKind.DeclaredNamespace => 2u64
+        SynModuleOrNamespaceKind.GlobalNamespace => 3u64
+    }
+}
+
+priv fn parsed_hash_directive_argument_tag(x: ParsedHashDirectiveArgument) -> u64 {
+    match x {
+        ParsedHashDirectiveArgument.Ident { .. } => 0u64
+        ParsedHashDirectiveArgument.Int32 { .. } => 1u64
+        ParsedHashDirectiveArgument.LongIdent { .. } => 2u64
+        ParsedHashDirectiveArgument.String { .. } => 3u64
+        ParsedHashDirectiveArgument.SourceIdentifier { .. } => 4u64
+    }
+}
+
+priv fn parsed_impl_file_fragment_tag(x: ParsedImplFileFragment) -> u64 {
+    match x {
+        ParsedImplFileFragment.AnonModule { .. } => 0u64
+        ParsedImplFileFragment.NamedModule { .. } => 1u64
+        ParsedImplFileFragment.NamespaceFragment { .. } => 2u64
+    }
+}
+
+priv fn parsed_sig_file_fragment_tag(x: ParsedSigFileFragment) -> u64 {
+    match x {
+        ParsedSigFileFragment.AnonModule { .. } => 0u64
+        ParsedSigFileFragment.NamedModule { .. } => 1u64
+        ParsedSigFileFragment.NamespaceFragment { .. } => 2u64
+    }
+}
+
+priv fn parsed_script_interaction_tag(x: ParsedScriptInteraction) -> u64 {
+    match x {
+        ParsedScriptInteraction.Definitions { .. } => 0u64
+    }
+}
+
+priv fn parsed_input_tag(x: ParsedInput) -> u64 {
+    match x {
+        ParsedInput.ImplFile(_) => 0u64
+        ParsedInput.SigFile(_) => 1u64
+    }
+}
+
+priv fn record_binding_tag(x: RecordBinding) -> u64 {
+    match x {
+        RecordBinding.Field { .. } => 0u64
+        RecordBinding.Spread { .. } => 1u64
+    }
+}
+
+priv fn syn_interpolation_formatting_tag(x: SynInterpolationFormatting) -> u64 {
+    match x {
+        SynInterpolationFormatting.DotNet { .. } => 0u64
+        SynInterpolationFormatting.Printf { .. } => 1u64
+    }
+}
+
+// Trivia unions.
+
+priv fn ident_trivia_tag(x: IdentTrivia) -> u64 {
+    match x {
+        IdentTrivia.OriginalNotation { .. } => 0u64
+        IdentTrivia.OriginalNotationWithParen { .. } => 1u64
+        IdentTrivia.HasParenthesis { .. } => 2u64
+    }
+}
+
+priv fn if_directive_expression_tag(x: IfDirectiveExpression) -> u64 {
+    match x {
+        IfDirectiveExpression.And(_, _) => 0u64
+        IfDirectiveExpression.Or(_, _) => 1u64
+        IfDirectiveExpression.Not(_) => 2u64
+        IfDirectiveExpression.Ident(_) => 3u64
+    }
+}
+
+priv fn conditional_directive_trivia_tag(x: ConditionalDirectiveTrivia) -> u64 {
+    match x {
+        ConditionalDirectiveTrivia.If { .. } => 0u64
+        ConditionalDirectiveTrivia.Elif { .. } => 1u64
+        ConditionalDirectiveTrivia.Else { .. } => 2u64
+        ConditionalDirectiveTrivia.EndIf { .. } => 3u64
+    }
+}
+
+priv fn warn_directive_trivia_tag(x: WarnDirectiveTrivia) -> u64 {
+    match x {
+        WarnDirectiveTrivia.Nowarn(_) => 0u64
+        WarnDirectiveTrivia.Warnon(_) => 1u64
+    }
+}
+
+priv fn comment_trivia_tag(x: CommentTrivia) -> u64 {
+    match x {
+        CommentTrivia.LineComment { .. } => 0u64
+        CommentTrivia.BlockComment { .. } => 1u64
+    }
+}
+
+priv fn syn_type_defn_leading_keyword_tag(x: SynTypeDefnLeadingKeyword) -> u64 {
+    match x {
+        SynTypeDefnLeadingKeyword.Type(_) => 0u64
+        SynTypeDefnLeadingKeyword.And(_) => 1u64
+        SynTypeDefnLeadingKeyword.StaticType { .. } => 2u64
+        SynTypeDefnLeadingKeyword.Synthetic => 3u64
+    }
+}
+
+priv fn syn_leading_keyword_tag(x: SynLeadingKeyword) -> u64 {
+    match x {
+        SynLeadingKeyword.Let { .. } => 0u64
+        SynLeadingKeyword.LetBang { .. } => 1u64
+        SynLeadingKeyword.LetRec { .. } => 2u64
+        SynLeadingKeyword.And { .. } => 3u64
+        SynLeadingKeyword.AndBang { .. } => 4u64
+        SynLeadingKeyword.Use { .. } => 5u64
+        SynLeadingKeyword.UseBang { .. } => 6u64
+        SynLeadingKeyword.UseRec { .. } => 7u64
+        SynLeadingKeyword.Extern { .. } => 8u64
+        SynLeadingKeyword.Member { .. } => 9u64
+        SynLeadingKeyword.MemberVal { .. } => 10u64
+        SynLeadingKeyword.Override { .. } => 11u64
+        SynLeadingKeyword.OverrideVal { .. } => 12u64
+        SynLeadingKeyword.Abstract { .. } => 13u64
+        SynLeadingKeyword.AbstractMember { .. } => 14u64
+        SynLeadingKeyword.Static { .. } => 15u64
+        SynLeadingKeyword.StaticMember { .. } => 16u64
+        SynLeadingKeyword.StaticMemberVal { .. } => 17u64
+        SynLeadingKeyword.StaticAbstract { .. } => 18u64
+        SynLeadingKeyword.StaticAbstractMember { .. } => 19u64
+        SynLeadingKeyword.StaticVal { .. } => 20u64
+        SynLeadingKeyword.StaticLet { .. } => 21u64
+        SynLeadingKeyword.StaticLetRec { .. } => 22u64
+        SynLeadingKeyword.StaticDo { .. } => 23u64
+        SynLeadingKeyword.Default { .. } => 24u64
+        SynLeadingKeyword.DefaultVal { .. } => 25u64
+        SynLeadingKeyword.Val { .. } => 26u64
+        SynLeadingKeyword.New { .. } => 27u64
+        SynLeadingKeyword.Do { .. } => 28u64
+        SynLeadingKeyword.Synthetic => 29u64
+    }
+}
+
+priv fn get_set_keywords_tag(x: GetSetKeywords) -> u64 {
+    match x {
+        GetSetKeywords.Get(_) => 0u64
+        GetSetKeywords.Set(_) => 1u64
+        GetSetKeywords.GetSet { .. } => 2u64
+    }
+}
+
+priv fn syn_module_or_namespace_leading_keyword_tag(x: SynModuleOrNamespaceLeadingKeyword) -> u64 {
+    match x {
+        SynModuleOrNamespaceLeadingKeyword.Module { .. } => 0u64
+        SynModuleOrNamespaceLeadingKeyword.Namespace { .. } => 1u64
+        SynModuleOrNamespaceLeadingKeyword.None => 2u64
+    }
+}
+
+priv fn syn_member_kind_tag(x: SynMemberKind) -> u64 {
+    match x {
+        SynMemberKind.ClassConstructor => 0u64
+        SynMemberKind.Constructor => 1u64
+        SynMemberKind.Member => 2u64
+        SynMemberKind.PropertyGet => 3u64
+        SynMemberKind.PropertySet => 4u64
+        SynMemberKind.PropertyGetSet => 5u64
+    }
+}
+
+priv fn syn_member_sig_tag(x: SynMemberSig) -> u64 {
+    match x {
+        SynMemberSig.Member { .. } => 0u64
+        SynMemberSig.Interface { .. } => 1u64
+        SynMemberSig.Inherit { .. } => 2u64
+        SynMemberSig.ValField { .. } => 3u64
+        SynMemberSig.NestedType { .. } => 4u64
+    }
+}
+
+priv fn debug_point_at_binding_tag(x: DebugPointAtBinding) -> u64 {
+    match x {
+        DebugPointAtBinding.Yes { .. } => 0u64
+        DebugPointAtBinding.NoneAtDo => 1u64
+        DebugPointAtBinding.NoneAtLet => 2u64
+        DebugPointAtBinding.NoneAtSticky => 3u64
+        DebugPointAtBinding.NoneAtInvisible => 4u64
+    }
+}
+
+// ---- Tests ----
+
+test "ident and syn long ident helpers" {
+    let r1 = rr(1u32, 1, 0, 1, 3)
+    let r2 = rr(1u32, 1, 4, 1, 7)
+    let dot = rr(1u32, 1, 3, 1, 4)
+
+    let id = test_ident("foo", r1)
+    assert id.id_text == "foo"
+    assert id.id_range == r1
+    assert Ident.to_string(id) == "foo"
+    assert std.text.show(id) == "foo"
+
+    let syn_id = id.make_synthetic()
+    assert syn_id.id_text == "foo"
+    assert util.Range.is_synthetic(syn_id.id_range)
+    assert syn_id.id_range == r1
+    let syn_again = syn_id.make_synthetic()
+    assert syn_again.id_text == "foo"
+
+    let si_none = SynIdent.SynIdent { ident: id, trivia: .None }
+    assert si_none.range() == r1
+
+    let id2 = test_ident("bar", r2)
+    let si_orig = SynIdent.SynIdent { ident: id2.clone(), trivia: .Some(IdentTrivia.OriginalNotation { text: "bar" }) }
+    assert si_orig.range() == r2
+    match si_orig {
+        SynIdent.SynIdent { trivia: .Some(t), .. } => assert ident_trivia_tag(t) == 0u64
+        _ => assert false
+    }
+
+    let si_paren = SynIdent.SynIdent {
+        ident: id2
+        trivia: .Some(IdentTrivia.OriginalNotationWithParen { left_paren_range: r1, text: "bar", right_paren_range: r2 })
+    }
+    assert si_paren.range() == util.union_ranges(r1, r2)
+    match si_paren {
+        SynIdent.SynIdent { trivia: .Some(t), .. } => assert ident_trivia_tag(t) == 1u64
+        _ => assert false
+    }
+
+    let id3 = test_ident("baz", r2)
+    let si_hp = SynIdent.SynIdent {
+        ident: id3
+        trivia: .Some(IdentTrivia.HasParenthesis { left_paren_range: r1, right_paren_range: r2 })
+    }
+    assert si_hp.range() == util.union_ranges(r1, r2)
+    match si_hp {
+        SynIdent.SynIdent { trivia: .Some(t), .. } => assert ident_trivia_tag(t) == 2u64
+        _ => assert false
+    }
+
+    let a = test_ident("A", r1)
+    let b = test_ident("B", r2)
+    let lid = SynLongIdent.SynLongIdent {
+        id: [a.clone(), b.clone()]
+        dot_ranges: [dot]
+        trivia: [.None, .Some(IdentTrivia.OriginalNotation { text: "B" })]
+    }
+    assert lid.range() == util.union_ranges(util.union_ranges(r1, r2), dot)
+    assert lid.long_ident().len() == 2u64
+    assert lid.long_ident()[0u64].id_text == "A"
+    assert lid.dots().len() == 1u64
+    assert lid.dots()[0u64] == dot
+    assert lid.trivia().len() == 1u64
+    assert !lid.there_is_an_extra_dot_at_the_end()
+    let idents = lid.idents_with_trivia()
+    assert idents.len() == 2u64
+    match idents[1u64] {
+        SynIdent.SynIdent { ident, trivia } => {
+            assert ident.id_text == "B"
+            assert trivia.is_some()
+        }
+    }
+
+    let single = SynLongIdent.SynLongIdent { id: [a.clone()], dot_ranges: [dot], trivia: [] }
+    assert single.range() == util.union_ranges(r1, dot)
+    assert single.idents_with_trivia().len() == 1u64 // padded None trivia
+    assert single.there_is_an_extra_dot_at_the_end()
+
+    let extra_dot = rr(1u32, 1, 7, 1, 8)
+    let lid_extra = SynLongIdent.SynLongIdent {
+        id: [a.clone(), b.clone()]
+        dot_ranges: [dot, extra_dot]
+        trivia: []
+    }
+    assert lid_extra.there_is_an_extra_dot_at_the_end()
+    assert lid_extra.range() == util.union_ranges(util.union_ranges(r1, r2), extra_dot)
+    assert lid_extra.range_without_any_extra_dot() == util.union_ranges(util.union_ranges(r1, r2), dot)
+
+    let built = long_ident_with_dots([test_ident("X", r1), test_ident("Y", r2)], [dot])
+    assert built.long_ident().len() == 2u64
+    assert built.range() == util.union_ranges(util.union_ranges(r1, r2), dot)
+    assert built.idents_with_trivia().len() == 2u64
+
+    let lp = lid_extra.long_ident()
+    assert lp[0u64].id_text == "A"
+}
+
+test "const, measure, access and typar helpers" {
+    let r1 = rr(1u32, 2, 0, 2, 4)
+    let r2 = rr(1u32, 2, 5, 2, 9)
+    let def = util.Range.zero()
+
+    let ch: u16 = 'A'
+    let c_str = SynConst.String { text: "hi", syn_string_kind: .Verbatim, range: r1 }
+    assert syn_const_tag(c_str) == 17u64
+    match c_str {
+        SynConst.String { text, syn_string_kind, range } => {
+            assert text == "hi"
+            assert syn_string_kind == SynStringKind.Verbatim
+            assert range == r1
+        }
+        _ => assert false
+    }
+    assert c_str.range(def) == r1
+    assert SynConst.Unit.range(def) == def
+    assert SynConst.Bool(true) is .Bool(true)
+    assert syn_const_tag(SynConst.Bool(true)) == 1u64
+    assert syn_const_tag(SynConst.SByte(-1i8)) == 2u64
+    assert syn_const_tag(SynConst.Byte(2u8)) == 3u64
+    assert syn_const_tag(SynConst.Int16(-2i16)) == 4u64
+    assert syn_const_tag(SynConst.UInt16(2u16)) == 5u64
+    assert syn_const_tag(SynConst.Int32(3)) == 6u64
+    assert syn_const_tag(SynConst.UInt32(3u32)) == 7u64
+    assert syn_const_tag(SynConst.Int64(4i64)) == 8u64
+    assert syn_const_tag(SynConst.UInt64(4u64)) == 9u64
+    assert syn_const_tag(SynConst.IntPtr(5i64)) == 10u64
+    assert syn_const_tag(SynConst.UIntPtr(5u64)) == 11u64
+    assert syn_const_tag(SynConst.Single(1.5f32)) == 12u64
+    assert syn_const_tag(SynConst.Double(2.5)) == 13u64
+    assert syn_const_tag(SynConst.Char(ch)) == 14u64
+    assert syn_const_tag(SynConst.Decimal(util.Decimal.zero())) == 15u64
+    assert syn_const_tag(SynConst.UserNum { value: "123N", suffix: "N" }) == 16u64
+    assert syn_const_tag(SynConst.Bytes { bytes: [1u8, 2u8], syn_byte_string_kind: .Regular, range: r2 }) == 18u64
+    assert syn_const_tag(SynConst.UInt16s([1u16, 2u16])) == 19u64
+    assert syn_const_tag(SynConst.SourceIdentifier { constant: "A", value: "B", range: r2 }) == 21u64
+    assert SynConst.SourceIdentifier { constant: "A", value: "B", range: r2 }.range(def) == r2
+
+    let typar = SynTypar.SynTypar { ident: test_ident("'a", r1), static_req: .HeadType, is_comp_gen: false }
+    assert typar.range() == r1
+    match typar {
+        SynTypar.SynTypar { static_req, is_comp_gen, .. } => {
+            assert static_req == TyparStaticReq.HeadType
+            assert !is_comp_gen
+        }
+    }
+
+    let named_measure = SynMeasure.Named { long_id: [test_ident("kg", r1)], range: r1 }
+    let one_measure = SynMeasure.One { range: r2 }
+    let seq_measure = SynMeasure.Seq { measures: [named_measure.clone(), one_measure], range: r1 }
+    let div_measure = SynMeasure.Divide { measure1: .None, m_slash: r1, measure2: named_measure.clone(), range: r2 }
+    let prod_measure = SynMeasure.Product { measure1: seq_measure, m_asterisk: r1, measure2: div_measure, range: r2 }
+    let pow_measure = SynMeasure.Power {
+        measure: prod_measure
+        caret_range: r1
+        power: SynRationalConst.Integer { value: 2, range: r1 }
+        range: r2
+    }
+    let paren_measure = SynMeasure.Paren { measure: pow_measure, range: r1 }
+    let var_measure = SynMeasure.Var { typar: typar, range: r2 }
+    let anon_measure = SynMeasure.Anon { range: r1 }
+    assert syn_measure_tag(named_measure) == 0u64
+    assert syn_measure_tag(paren_measure) == 8u64
+    assert paren_measure.range() == r1
+    assert var_measure.range() == r2
+    assert anon_measure.range() == r1
+
+    let rat = SynRationalConst.Rational {
+        numerator: 1
+        numerator_range: r1
+        div_range: r1
+        denominator: 2
+        denominator_range: r2
+        range: r2
+    }
+    assert syn_rational_const_tag(rat) == 1u64
+    assert syn_rational_const_tag(SynRationalConst.Negate { rational_const: .Integer { value: 1, range: r1 }, range: r2 }) == 2u64
+    assert syn_rational_const_tag(SynRationalConst.Paren { rational_const: .Integer { value: 1, range: r1 }, range: r2 }) == 3u64
+
+    let c_measure = SynConst.Measure {
+        constant: SynConst.Int32(1)
+        constant_range: r1
+        syn_measure: paren_measure
+        trivia: SynMeasureConstantTrivia { less_range: r1, greater_range: r2 }
+    }
+    assert syn_const_tag(c_measure) == 20u64
+
+    let access = SynAccess.Private { range: r1 }
+    assert access.range() == r1
+    assert SynAccess.to_string(access) == "Private"
+    assert SynAccess.Public { range: r1 }.to_string() == "Public"
+    assert SynAccess.Internal { range: r1 }.to_string() == "Internal"
+
+    let yes = DebugPointAtBinding.Yes { range: r1 }
+    let no = DebugPointAtBinding.NoneAtDo
+    assert DebugPointAtBinding.combine(no, yes) == yes
+    assert DebugPointAtBinding.combine(yes, no) == yes
+    assert DebugPointAtBinding.combine(no, DebugPointAtBinding.NoneAtLet) == no
+    assert debug_point_at_binding_tag(no) == 1u64
+    assert debug_point_at_binding_tag(yes) == 0u64
+    assert debug_point_at_binding_tag(DebugPointAtBinding.NoneAtLet) == 2u64
+}
+
+test "typar decls and type constraints" {
+    let r1 = rr(1u32, 3, 0, 3, 2)
+    let r2 = rr(1u32, 3, 3, 3, 5)
+    let tp = SynTypar.SynTypar { ident: test_ident("'a", r1), static_req: .HeadType, is_comp_gen: false }
+    let lid = syn_lid([test_ident("System", r1)], [])
+    let inner = SynType.LongIdent { long_dot_id: lid }
+    let hash = SynType.HashConstraint { inner_type: inner, range: r2 }
+    let decl = SynTyparDecl.SynTyparDecl {
+        attributes: []
+        typar: tp.clone()
+        intersection_constraints: [hash]
+        trivia: SynTyparDeclTrivia.zero()
+    }
+    let constraint_cmp = SynTypeConstraint.WhereTyparIsComparable { typar: tp.clone(), range: r2 }
+    let decls = SynTyparDecls.PostfixList {
+        decls: [decl.clone()]
+        constraints: [constraint_cmp]
+        range: r1
+    }
+    assert decls.range() == r1
+    assert decls.typar_decls().len() == 1u64
+    let cs = decls.constraints()
+    assert cs.len() == 2u64
+    assert syn_type_constraint_tag(cs[0u64]) == 8u64
+    assert SynTypeConstraint.range(cs[0u64]) == r1
+    assert syn_type_constraint_tag(cs[1u64]) == 5u64
+    assert SynTypeConstraint.range(cs[1u64]) == r2
+    match cs[0u64] {
+        SynTypeConstraint.WhereTyparSubtypeOfType { typar, range, .. } => {
+            assert typar.range() == r1
+            assert range == r1
+        }
+        _ => assert false
+    }
+
+    let single = SynTyparDecls.SinglePrefix { decl: decl.clone(), range: r2 }
+    assert syn_typar_decls_tag(single) == 2u64
+    assert single.typar_decls().len() == 1u64
+    assert single.constraints().len() == 0u64
+    assert single.range() == r2
+    let prefix = SynTyparDecls.PrefixList { decls: [decl.clone()], range: r1 }
+    assert syn_typar_decls_tag(prefix) == 1u64
+    assert prefix.range() == r1
+
+    assert syn_type_constraint_tag(SynTypeConstraint.WhereTyparIsValueType { typar: tp.clone(), range: r1 }) == 0u64
+    assert syn_type_constraint_tag(SynTypeConstraint.WhereTyparIsReferenceType { typar: tp.clone(), range: r1 }) == 1u64
+    assert syn_type_constraint_tag(SynTypeConstraint.WhereTyparIsUnmanaged { typar: tp.clone(), range: r1 }) == 2u64
+    assert syn_type_constraint_tag(SynTypeConstraint.WhereTyparSupportsNull { typar: tp.clone(), range: r1 }) == 3u64
+    assert syn_type_constraint_tag(SynTypeConstraint.WhereTyparNotSupportsNull {
+        generic_name: tp.clone()
+        range: r1
+        trivia: SynTypeConstraintWhereTyparNotSupportsNullTrivia { colon_range: r1, not_range: r2 }
+    }) == 4u64
+    assert syn_type_constraint_tag(SynTypeConstraint.WhereTyparIsEquatable { typar: tp.clone(), range: r1 }) == 6u64
+    assert syn_type_constraint_tag(SynTypeConstraint.WhereTyparDefaultsToType { typar: tp.clone(), type_name: SynType.Anon { range: r1 }, range: r1 }) == 7u64
+    assert syn_type_constraint_tag(SynTypeConstraint.WhereTyparSupportsMember {
+        typars: SynType.Anon { range: r1 }
+        member_sig: SynMemberSig.Interface { interface_type: SynType.Anon { range: r1 }, range: r1 }
+        range: r1
+    }) == 9u64
+    assert SynTypeConstraint.range(SynTypeConstraint.WhereTyparIsEnum { typar: tp.clone(), type_args: [], range: r2 }) == r2
+    assert syn_type_constraint_tag(SynTypeConstraint.WhereTyparIsEnum { typar: tp.clone(), type_args: [], range: r2 }) == 10u64
+    assert syn_type_constraint_tag(SynTypeConstraint.WhereTyparIsDelegate { typar: tp, type_args: [], range: r2 }) == 11u64
+    assert syn_type_constraint_tag(SynTypeConstraint.WhereSelfConstrained {
+        self_constraint: SynType.Anon { range: r1 }
+        range: r1
+    }) == 12u64
+}
+
+test "types and tuple segments" {
+    let r1 = rr(1u32, 4, 0, 4, 3)
+    let r2 = rr(1u32, 4, 4, 4, 7)
+    let r3 = rr(1u32, 4, 8, 4, 12)
+
+    let lid = syn_lid([test_ident("Map", r1), test_ident("T", r2)], [rr(1u32, 4, 3, 4, 4)])
+    let t_lid = SynType.LongIdent { long_dot_id: lid }
+    assert syn_type_tag(t_lid) == 0u64
+    assert t_lid.range() == util.union_ranges(util.union_ranges(r1, r2), rr(1u32, 4, 3, 4, 4))
+
+    let t_anon = SynType.Anon { range: r1 }
+    let t_app = SynType.App {
+        type_name: t_anon.clone()
+        less_range: .Some(r1)
+        type_args: [SynType.Anon { range: r2 }]
+        comma_ranges: [r1]
+        greater_range: .Some(r2)
+        is_postfix: false
+        range: r3
+    }
+    assert syn_type_tag(t_app) == 1u64
+    assert t_app.range() == r3
+
+    let t_lid_app = SynType.LongIdentApp {
+        type_name: SynType.Paren { inner_type: t_anon.clone(), range: r1 }
+        long_dot_id: syn_lid([test_ident("X", r1)], [])
+        less_range: .None
+        type_args: []
+        comma_ranges: []
+        greater_range: .None
+        range: r2
+    }
+    assert syn_type_tag(t_lid_app) == 2u64
+    assert t_lid_app.range() == r2
+
+    let seg_type = SynTupleTypeSegment.Type { type_name: t_anon.clone() }
+    let seg_star = SynTupleTypeSegment.Star { range: r2 }
+    let seg_slash = SynTupleTypeSegment.Slash { range: r1 }
+    assert syn_tuple_type_segment_tag(seg_type) == 0u64
+    assert syn_tuple_type_segment_tag(seg_star) == 1u64
+    assert syn_tuple_type_segment_tag(seg_slash) == 2u64
+    assert seg_type.range() == r1
+    assert seg_star.range() == r2
+    assert seg_slash.range() == r1
+
+    let t_tuple = SynType.Tuple { is_struct: true, path: [seg_type, seg_star, seg_slash], range: r1 }
+    assert syn_type_tag(t_tuple) == 3u64
+    assert t_tuple.range() == r1
+
+    let t_anon_recd = SynType.AnonRecd {
+        is_struct: false
+        fields: [(test_ident("a", r1), SynType.Anon { range: r2 })]
+        range: r2
+    }
+    assert syn_type_tag(t_anon_recd) == 4u64
+    assert t_anon_recd.range() == r2
+
+    let t_array = SynType.Array { rank: 2, element_type: SynType.Anon { range: r1 }, range: r3 }
+    assert syn_type_tag(t_array) == 5u64
+    assert t_array.range() == r3
+
+    let t_fun = SynType.Fun {
+        arg_type: SynType.Anon { range: r1 }
+        return_type: SynType.Anon { range: r2 }
+        range: r3
+        trivia: SynTypeFunTrivia { arrow_range: r1 }
+    }
+    assert syn_type_tag(t_fun) == 6u64
+    assert t_fun.range() == r3
+
+    let tp = SynTypar.SynTypar { ident: test_ident("'a", r1), static_req: .None, is_comp_gen: true }
+    let t_var = SynType.Var { typar: tp.clone(), range: r1 }
+    assert syn_type_tag(t_var) == 7u64
+    assert t_var.range() == r1
+    assert syn_type_tag(SynType.Anon { range: r1 }) == 8u64
+
+    let t_wgc = SynType.WithGlobalConstraints {
+        type_name: SynType.Anon { range: r1 }
+        constraints: [SynTypeConstraint.WhereTyparIsComparable { typar: tp.clone(), range: r2 }]
+        range: r2
+    }
+    assert syn_type_tag(t_wgc) == 9u64
+    assert t_wgc.range() == r2
+
+    let t_hash = SynType.HashConstraint { inner_type: SynType.Anon { range: r1 }, range: r2 }
+    assert syn_type_tag(t_hash) == 10u64
+    assert t_hash.range() == r2
+
+    let t_mp = SynType.MeasurePower {
+        base_measure: SynType.Anon { range: r1 }
+        exponent: SynRationalConst.Integer { value: 3, range: r1 }
+        range: r2
+    }
+    assert syn_type_tag(t_mp) == 11u64
+    assert t_mp.range() == r2
+
+    assert syn_type_tag(SynType.StaticConstant { constant: SynConst.Int32(1), range: r1 }) == 12u64
+    assert syn_type_tag(SynType.StaticConstantNull { range: r1 }) == 13u64
+    let t_sce = SynType.StaticConstantExpr { expr: unit_expr(r1), range: r2 }
+    assert syn_type_tag(t_sce) == 14u64
+    assert t_sce.range() == r2
+    assert syn_type_tag(SynType.StaticConstantNamed {
+        ident: SynType.Anon { range: r1 }
+        value: SynType.Anon { range: r2 }
+        range: r1
+    }) == 15u64
+    let t_null = SynType.WithNull {
+        inner_type: SynType.Anon { range: r1 }
+        ambivalent: true
+        range: r2
+        trivia: SynTypeWithNullTrivia { bar_range: r1 }
+    }
+    assert syn_type_tag(t_null) == 16u64
+    assert t_null.range() == r2
+    let t_paren = SynType.Paren { inner_type: SynType.Anon { range: r1 }, range: r2 }
+    assert syn_type_tag(t_paren) == 17u64
+    assert t_paren.range() == r2
+    let t_param = SynType.SignatureParameter {
+        attributes: []
+        optional: true
+        id: .Some(test_ident("x", r1))
+        used_type: SynType.Anon { range: r1 }
+        range: r3
+    }
+    assert syn_type_tag(t_param) == 18u64
+    assert t_param.range() == r3
+    let t_or = SynType.Or {
+        lhs_type: SynType.Anon { range: r1 }
+        rhs_type: SynType.Anon { range: r2 }
+        range: r1
+        trivia: SynTypeOrTrivia { or_keyword: r1 }
+    }
+    assert syn_type_tag(t_or) == 19u64
+    assert t_or.range() == r1
+    assert syn_type_tag(SynType.FromParseError { range: r3 }) == 20u64
+    let t_inter = SynType.Intersection {
+        typar: .Some(tp)
+        types: [SynType.Anon { range: r1 }, SynType.Anon { range: r2 }]
+        range: r3
+        trivia: SynTyparDeclTrivia.zero()
+    }
+    assert syn_type_tag(t_inter) == 21u64
+    assert t_inter.range() == r3
+}
+
+test "patterns, attributes, signatures and bindings" {
+    let r1 = rr(1u32, 5, 0, 5, 2)
+    let r2 = rr(1u32, 5, 3, 5, 5)
+    let r3 = rr(1u32, 5, 6, 5, 9)
+
+    let p_named = SynPat.Named {
+        ident: SynIdent.SynIdent { ident: test_ident("x", r1), trivia: .None }
+        is_this_val: false
+        accessibility: .None
+        range: r1
+    }
+    assert syn_pat_tag(p_named) == 2u64
+    assert p_named.range() == r1
+    let p_wild = simple_pat(r2)
+    assert syn_pat_tag(p_wild) == 1u64
+    assert p_wild.range() == r2
+    assert syn_pat_tag(SynPat.Const { constant: SynConst.Unit, range: r1 }) == 0u64
+    assert SynPat.range(SynPat.Typed { pat: simple_pat(r1), target_type: SynType.Anon { range: r2 }, range: r3 }) == r3
+    assert syn_pat_tag(SynPat.Attrib { pat: simple_pat(r1), attributes: [], range: r2 }) == 4u64
+    assert syn_pat_tag(SynPat.Or { lhs_pat: simple_pat(r1), rhs_pat: simple_pat(r2), range: r3, trivia: SynPatOrTrivia { bar_range: r1 } }) == 5u64
+    assert syn_pat_tag(SynPat.ListCons { lhs_pat: simple_pat(r1), rhs_pat: simple_pat(r2), range: r3, trivia: SynPatListConsTrivia { colon_colon_range: r1 } }) == 6u64
+    assert syn_pat_tag(SynPat.Ands { pats: [simple_pat(r1)], range: r2 }) == 7u64
+    assert syn_pat_tag(SynPat.As { lhs_pat: simple_pat(r1), rhs_pat: simple_pat(r2), range: r3 }) == 8u64
+
+    let lid = syn_lid([test_ident("Some", r1)], [])
+    let field = NamePatPairField.NamePatPairField {
+        field_name: syn_lid([test_ident("f", r1)], [])
+        equals_range: .Some(r1)
+        range: r1
+        pat: simple_pat(r2)
+        block_separator: .None
+    }
+    assert field.field_name().long_ident().len() == 1u64
+    assert field.range() == r1
+    assert field.pattern().range() == r2
+
+    let arg_pats = SynArgPats.Pats { pats: [simple_pat(r1), simple_pat(r2)] }
+    assert syn_arg_pats_tag(arg_pats) == 0u64
+    assert arg_pats.patterns().len() == 2u64
+    let named_pats = SynArgPats.NamePatPairs {
+        pats: [field]
+        range: r3
+        trivia: SynArgPatsNamePatPairsTrivia { paren_range: r3 }
+    }
+    assert syn_arg_pats_tag(named_pats) == 1u64
+    assert named_pats.patterns().len() == 1u64
+
+    let typar_info = SynValTyparDecls.SynValTyparDecls { typars: .None, can_infer: true }
+    let p_long = SynPat.LongIdent {
+        long_dot_id: lid
+        extra_id: .None
+        typar_decls: .Some(typar_info)
+        arg_pats: SynArgPats.Pats { pats: [simple_pat(r1)] }
+        accessibility: .Some(SynAccess.Public { range: r1 })
+        range: r2
+    }
+    assert syn_pat_tag(p_long) == 9u64
+    assert p_long.range() == r2
+    assert syn_pat_tag(SynPat.Tuple { is_struct: true, element_pats: [simple_pat(r1)], comma_ranges: [], range: r2 }) == 10u64
+    assert syn_pat_tag(SynPat.Paren { pat: simple_pat(r1), range: r2 }) == 11u64
+    assert syn_pat_tag(SynPat.ArrayOrList { is_array: true, element_pats: [simple_pat(r1)], range: r2 }) == 12u64
+    assert syn_pat_tag(SynPat.Record { field_pats: [], range: r2 }) == 13u64
+    assert syn_pat_tag(SynPat.Null { range: r1 }) == 14u64
+    assert syn_pat_tag(SynPat.OptionalVal { ident: test_ident("opt", r1), range: r1 }) == 15u64
+    assert syn_pat_tag(SynPat.IsInst { pat: SynType.Anon { range: r1 }, range: r2 }) == 16u64
+    assert syn_pat_tag(SynPat.QuoteExpr { expr: unit_expr(r1), range: r2 }) == 17u64
+    assert syn_pat_tag(SynPat.InstanceMember {
+        this_id: test_ident("this", r1)
+        member_id: test_ident("Member", r1)
+        tooling_id: .None
+        accessibility: .None
+        range: r2
+    }) == 18u64
+    assert syn_pat_tag(SynPat.FromParseError { pat: simple_pat(r1), range: r2 }) == 19u64
+
+    let sp_id = SynSimplePat.Id {
+        ident: test_ident("x", r1)
+        alt_name_ref_cell: .Some(SynSimplePatAlternativeIdInfo.Undecided(test_ident("__x", r1)))
+        is_compiler_generated: false
+        is_this_val: false
+        is_optional: false
+        range: r1
+    }
+    assert syn_simple_pat_tag(sp_id) == 0u64
+    assert sp_id.range() == r1
+    match sp_id {
+        SynSimplePat.Id { alt_name_ref_cell, .. } => {
+            match alt_name_ref_cell {
+                .Some(SynSimplePatAlternativeIdInfo.Undecided(id)) => assert id.id_text == "__x"
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+    let sp_typed = SynSimplePat.Typed { pat: sp_id, target_type: SynType.Anon { range: r2 }, range: r2 }
+    assert syn_simple_pat_tag(sp_typed) == 1u64
+    assert sp_typed.range() == r2
+    let sp_attrib = SynSimplePat.Attrib { pat: SynSimplePat.Typed { pat: SynSimplePat.Id {
+        ident: test_ident("y", r1)
+        alt_name_ref_cell: .None
+        is_compiler_generated: false
+        is_this_val: false
+        is_optional: true
+        range: r1
+    }, target_type: SynType.Anon { range: r1 }, range: r1 }, attributes: [], range: r3 }
+    assert syn_simple_pat_tag(sp_attrib) == 2u64
+    let simple_pats = SynSimplePats.SimplePats { pats: [SynSimplePat.Id {
+        ident: test_ident("a", r1)
+        alt_name_ref_cell: .None
+        is_compiler_generated: false
+        is_this_val: false
+        is_optional: false
+        range: r1
+    }], comma_ranges: [r1], range: r1 }
+    assert simple_pats.range() == r1
+
+    let attr = SynAttribute {
+        type_name: syn_lid([test_ident("Attr", r1)], [])
+        arg_expr: unit_expr(r1)
+        target: .Some(test_ident("target", r1))
+        applies_to_getter_and_setter: true
+        range: r1
+    }
+    let attrs = Vec.with_capacity<SynAttributeList>(1u64)
+    attrs.push(SynAttributeList { attributes: [attr], range: r1 })
+    assert attrs.len() == 1u64
+    assert attrs[0u64].attributes[0u64].applies_to_getter_and_setter
+
+    let ai1 = SynArgInfo.SynArgInfo { attributes: [], optional: false, ident: .Some(test_ident("a", r1)) }
+    let ai2 = SynArgInfo.SynArgInfo { attributes: [], optional: true, ident: .None }
+    assert SynArgInfo.ident(ai1).is_some()
+    assert !SynArgInfo.ident(ai2).is_some()
+    assert SynArgInfo.attributes(ai1).len() == 0u64
+    let vi = SynValInfo.SynValInfo {
+        curried_arg_infos: [[ai1, ai2]]
+        return_info: SynArgInfo.SynArgInfo { attributes: [], optional: false, ident: .None }
+    }
+    assert vi.curried_arg_infos().len() == 1u64
+    let arg_names = vi.arg_names()
+    assert arg_names.len() == 1u64
+    assert arg_names[0u64] == "a"
+
+    let access_arg: Option<SynAccess> = .Some(SynAccess.Private { range: r1 })
+    let acc_single = SynValSigAccess.Single { accessibility: access_arg }
+    match acc_single.single_access() {
+        .Some(a) => assert a.range() == r1
+        .None => assert false
+    }
+    match acc_single.get_set_access_no_check() {
+        (g, s) => {
+            assert g.is_some()
+            assert s.is_some()
+        }
+    }
+    let acc_gets = SynValSigAccess.GetSet {
+        accessibility: .Some(SynAccess.Internal { range: r1 })
+        getter_accessibility: .Some(SynAccess.Public { range: r1 })
+        setter_accessibility: .None
+    }
+    match acc_gets.get_set_access_no_check() {
+        (g, s) => {
+            match g {
+                .Some(a) => assert a.to_string() == "Public"
+                .None => assert false
+            }
+            match s {
+                .Some(a) => assert a.to_string() == "Internal"
+                .None => assert false
+            }
+        }
+    }
+
+    let val_sig = SynValSig.SynValSig {
+        attributes: attrs.clone()
+        ident: SynIdent.SynIdent { ident: test_ident("f", r1), trivia: .None }
+        explicit_type_params: SynValTyparDecls.SynValTyparDecls { typars: .None, can_infer: true }
+        syn_type: SynType.Anon { range: r2 }
+        arity: vi
+        is_inline: true
+        is_mutable: false
+        xml_doc: PreXmlDoc.create(["doc"], r1)
+        accessibility: acc_single
+        syn_expr: .None
+        range: r1
+        trivia: SynValSigTrivia.zero()
+    }
+    assert val_sig.range_of_id() == r1
+    assert val_sig.syn_info().arg_names().len() == 1u64
+    assert val_sig.syn_type().range() == r2
+
+    let binding = simple_binding(SynLeadingKeyword.Let { let_range: r1 }, r1)
+    assert SynBinding.range_of_binding_without_rhs(binding) == r1
+    assert SynBinding.range_of_binding_with_rhs(binding) == util.union_ranges(r1, r1)
+    assert SynBinding.range_of_head_pattern(binding) == r1
+    assert SynBinding.trivia(binding).leading_keyword == SynLeadingKeyword.Let { let_range: r1 }
+
+    // Binding with richer fields and an explicit expression range.
+    let binding2 = SynBinding.SynBinding {
+        accessibility: .Some(SynAccess.Public { range: r1 })
+        kind: .Do
+        is_inline: false
+        is_mutable: true
+        attributes: []
+        xml_doc: PreXmlDoc.empty()
+        val_data: SynValData.SynValData {
+            member_flags: .Some(SynMemberFlags {
+                is_instance: true
+                is_dispatch_slot: false
+                is_override_or_explicit_impl: false
+                is_final: false
+                getter_or_setter_is_compiler_generated: false
+                member_kind: .Member
+            })
+            val_info: SynValInfo.SynValInfo {
+                curried_arg_infos: []
+                return_info: SynArgInfo.SynArgInfo { attributes: [], optional: false, ident: .None }
+            }
+            this_id_opt: .Some(test_ident("this", r1))
+        }
+        head_pat: p_named
+        return_info: .Some(SynBindingReturnInfo.SynBindingReturnInfo {
+            type_name: SynType.Anon { range: r3 }
+            range: r3
+            attributes: []
+            trivia: SynBindingReturnInfoTrivia { colon_range: .Some(r2) }
+        })
+        expr: unit_expr(r2)
+        range: r1
+        debug_point: .NoneAtDo
+        trivia: SynBindingTrivia.zero()
+    }
+    assert SynBinding.range_of_binding_with_rhs(binding2) == util.union_ranges(r2, r1)
+    assert SynBinding.range_of_binding_without_rhs(binding2) == r1
+    assert syn_member_kind_tag(.PropertyGetSet) == 5u64
+    assert syn_member_kind_tag(.ClassConstructor) == 0u64
+    let flags = SynMemberFlags {
+        is_instance: true
+        is_dispatch_slot: false
+        is_override_or_explicit_impl: false
+        is_final: false
+        getter_or_setter_is_compiler_generated: false
+        member_kind: .Member
+    }
+    let flags_same = SynMemberFlags {
+        is_instance: true
+        is_dispatch_slot: false
+        is_override_or_explicit_impl: false
+        is_final: false
+        getter_or_setter_is_compiler_generated: false
+        member_kind: .Member
+    }
+    assert flags.equals(flags_same)
+    assert syn_member_sig_tag(SynMemberSig.Interface { interface_type: SynType.Anon { range: r1 }, range: r1 }) == 1u64
+
+    let let_named = SynLetOrUse {
+        is_recursive: false
+        bindings: [binding]
+        body: unit_expr(r2)
+        range: r1
+        trivia: SynLetOrUseTrivia.zero()
+        is_from_source: true
+    }
+    assert !let_named.is_use()
+    assert !let_named.is_bang()
+    let let_use = SynLetOrUse {
+        is_recursive: false
+        bindings: [simple_binding(SynLeadingKeyword.Use { use_range: r1 }, r1)]
+        body: unit_expr(r2)
+        range: r1
+        trivia: SynLetOrUseTrivia.zero()
+        is_from_source: true
+    }
+    assert let_use.is_use()
+    assert !let_use.is_bang()
+    let let_bang_use = SynLetOrUse {
+        is_recursive: true
+        bindings: [simple_binding(SynLeadingKeyword.UseBang { use_bang_range: r1 }, r1)]
+        body: unit_expr(r2)
+        range: r1
+        trivia: SynLetOrUseTrivia.zero()
+        is_from_source: true
+    }
+    assert let_bang_use.is_use()
+    assert let_bang_use.is_bang()
+    let let_bang = SynLetOrUse {
+        is_recursive: true
+        bindings: [simple_binding(SynLeadingKeyword.LetBang { let_bang_range: r1 }, r1)]
+        body: unit_expr(r2)
+        range: r1
+        trivia: SynLetOrUseTrivia.zero()
+        is_from_source: true
+    }
+    assert !let_bang.is_use()
+    assert let_bang.is_bang()
+}
+
+test "expressions, recursion and range helpers" {
+    let r1 = rr(1u32, 6, 0, 6, 2)
+    let r2 = rr(1u32, 6, 3, 6, 5)
+    let r3 = rr(1u32, 6, 6, 6, 9)
+
+    let e_ident = ident_expr("x", r1)
+    assert syn_expr_tag(e_ident) == 30u64
+    assert e_ident.range() == r1
+    match e_ident {
+        SynExpr.Ident { ident } => assert ident.id_text == "x" && ident.id_range == r1
+        _ => assert false
+    }
+
+    let lid = syn_lid([test_ident("List", r1), test_ident("map", r2)], [rr(1u32, 6, 4, 6, 5)])
+    let e_lid = SynExpr.LongIdent {
+        is_optional: false
+        long_dot_id: lid
+        alt_name_ref_cell: .Some(SynSimplePatAlternativeIdInfo.Decided(test_ident("map", r2)))
+        range: r1
+    }
+    assert syn_expr_tag(e_lid) == 31u64
+    assert e_lid.range() == r1
+
+    let e_const = unit_expr(r2)
+    assert syn_expr_tag(e_const) == 2u64
+    assert e_const.range() == r2
+
+    let e_paren = SynExpr.Paren {
+        expr: unit_expr(r2)
+        left_paren_range: r1
+        right_paren_range: .Some(r3)
+        range: r3
+    }
+    assert syn_expr_tag(e_paren) == 0u64
+    assert e_paren.range() == r3
+    assert e_paren.range_of_first_portion() == r1
+
+    let e_app = SynExpr.App {
+        flag: .Atomic
+        is_infix: true
+        func_expr: ident_expr("f", r1)
+        arg_expr: unit_expr(r2)
+        range: r3
+    }
+    assert syn_expr_tag(e_app) == 22u64
+    assert e_app.range() == r3
+    assert e_app.range_of_first_portion() == r1
+
+    let e_seq = SynExpr.Sequential {
+        debug_point: .SuppressNeither
+        is_true_seq: true
+        expr1: e_app
+        expr2: unit_expr(r2)
+        range: r3
+        trivia: SynExprSequentialTrivia.zero()
+    }
+    assert syn_expr_tag(e_seq) == 27u64
+    assert e_seq.range() == r3
+    assert e_seq.range_of_first_portion() == r1
+
+    let e_tuple = SynExpr.Tuple {
+        is_struct: true
+        exprs: [unit_expr(r1), unit_expr(r2)]
+        comma_ranges: [r1]
+        range: r3
+    }
+    assert syn_expr_tag(e_tuple) == 4u64
+    assert e_tuple.range() == r3
+
+    let e_array = SynExpr.ArrayOrList { is_array: true, exprs: [unit_expr(r1)], range: r2 }
+    assert syn_expr_tag(e_array) == 6u64
+    assert e_array.range() == r2
+    assert syn_expr_tag(SynExpr.ArrayOrListComputed { is_array: false, expr: unit_expr(r1), range: r2 }) == 13u64
+
+    let e_while = SynExpr.While {
+        while_debug_point: .Yes { range: r1 }
+        while_expr: unit_expr(r1)
+        do_expr: unit_expr(r2)
+        range: r3
+    }
+    assert syn_expr_tag(e_while) == 10u64
+    assert e_while.range() == r3
+
+    let e_for = SynExpr.For {
+        for_debug_point: .Yes { range: r1 }
+        to_debug_point: .Yes { range: r1 }
+        ident: test_ident("i", r1)
+        equals_range: .Some(r1)
+        ident_body: unit_expr(r1)
+        direction: true
+        to_body: unit_expr(r2)
+        do_body: unit_expr(r2)
+        range: r3
+    }
+    assert syn_expr_tag(e_for) == 11u64
+    assert e_for.range() == r3
+
+    let pat = SynPat.Named {
+        ident: SynIdent.SynIdent { ident: test_ident("x", r2), trivia: .None }
+        is_this_val: false
+        accessibility: .None
+        range: r2
+    }
+    let e_foreach = SynExpr.ForEach {
+        for_debug_point: .No
+        in_debug_point: .No
+        seq_expr_only: SeqExprOnly.SeqExprOnly(false)
+        is_from_source: true
+        pat: pat
+        enum_expr: unit_expr(r1)
+        body_expr: unit_expr(r3)
+        range: r3
+    }
+    assert syn_expr_tag(e_foreach) == 12u64
+    assert e_foreach.range() == r3
+    assert e_foreach.range_of_first_portion() == util.with_end(r2.start(), r3)
+
+    let e_lambda = SynExpr.Lambda {
+        from_method: false
+        in_lambda_seq: false
+        args: SynSimplePats.SimplePats { pats: [], comma_ranges: [], range: r1 }
+        body: unit_expr(r2)
+        parsed_data: .Some(([], Box.new(unit_expr(r2))))
+        range: r3
+        trivia: SynExprLambdaTrivia.zero()
+    }
+    assert syn_expr_tag(e_lambda) == 17u64
+    assert e_lambda.range() == r3
+
+    let clause = SynMatchClause.SynMatchClause {
+        pat: simple_pat(r1)
+        when_expr: .Some(unit_expr(r2))
+        result_expr: unit_expr(r3)
+        range: r3
+        debug_point: .No
+        trivia: SynMatchClauseTrivia { arrow_range: .Some(r1), bar_range: .None, when_keyword: .Some(r2) }
+    }
+    assert clause.range() == r3
+    assert clause.is_true_match_clause()
+    assert clause.range_of_guard_and_rhs() == util.union_ranges(r3, r2)
+
+    let e_match = SynExpr.Match {
+        match_debug_point: .NoneAtLet
+        expr: unit_expr(r1)
+        clauses: [clause]
+        range: r3
+        trivia: SynExprMatchTrivia { match_keyword: r1, with_keyword: r2 }
+    }
+    assert syn_expr_tag(e_match) == 19u64
+    assert e_match.range() == r3
+
+    let e_if = SynExpr.IfThenElse {
+        if_expr: unit_expr(r1)
+        then_expr: unit_expr(r2)
+        else_expr: .Some(unit_expr(r3))
+        sp_if_to_then: .NoneAtLet
+        is_from_error_recovery: false
+        range: r3
+        trivia: SynExprIfThenElseTrivia {
+            if_keyword: r1
+            is_elif: false
+            then_keyword: r2
+            else_keyword: .Some(r3)
+            if_to_then_range: r1
+        }
+    }
+    assert syn_expr_tag(e_if) == 28u64
+    assert e_if.range() == r3
+
+    let e_let = SynExpr.LetOrUse(SynLetOrUse {
+        is_recursive: false
+        bindings: [simple_binding(SynLeadingKeyword.Let { let_range: r1 }, r1)]
+        body: unit_expr(r2)
+        range: r3
+        trivia: SynLetOrUseTrivia.zero()
+        is_from_source: true
+    })
+    assert syn_expr_tag(e_let) == 54u64
+    assert e_let.range() == r3
+
+    let e_record = SynExpr.Record {
+        base_info: .Some((SynType.Anon { range: r1 }, Box.new(unit_expr(r1)), r1, .None, r2))
+        copy_info: .None
+        record_fields: [SynExprRecordFieldOrSpread.Field {
+            field: SynExprRecordField.SynExprRecordField {
+                field_name: (syn_lid([test_ident("F", r1)], []), false)
+                equals_range: .Some(r1)
+                expr: .Some(unit_expr(r2))
+                range: r2
+            }
+            block_separator: .None
+        }]
+        range: r3
+    }
+    assert syn_expr_tag(e_record) == 7u64
+    assert e_record.range() == r3
+
+    let anon_extra = rr(1u32, 6, 2, 6, 3)
+    let anon_field = SynExprAnonRecordField.SynExprAnonRecordField {
+        field_name: syn_lid([test_ident("A", r1)], [])
+        equals_range: .None
+        expr: unit_expr(r1)
+        range: r1
+    }
+    let anon_field_or_spread = SynExprAnonRecordFieldOrSpread.Field { field: anon_field, block_separator: .None }
+    assert SynExprAnonRecordFieldOrSpread.range(anon_field_or_spread) == r1
+    let e_anon = SynExpr.AnonRecd {
+        is_struct: false
+        copy_info: .Some((Box.new(unit_expr(r1)), (r1, .None)))
+        record_fields: [anon_field_or_spread]
+        range: r3
+        trivia: SynExprAnonRecdTrivia { opening_brace_range: anon_extra }
+    }
+    assert syn_expr_tag(e_anon) == 5u64
+    assert e_anon.range() == r3
+
+    let e_obj = SynExpr.ObjExpr {
+        obj_type: SynType.Anon { range: r1 }
+        arg_options: .Some((Box.new(unit_expr(r1)), .None))
+        with_keyword: .Some(r1)
+        bindings: []
+        members: AstRef.new(Vec.new<SynMemberDefn>())
+        extra_impls: AstRef.new(Vec.new<SynInterfaceImpl>())
+        new_expr_range: r1
+        range: r3
+    }
+    assert syn_expr_tag(e_obj) == 9u64
+    assert e_obj.range() == r3
+
+    let e_interp = SynExpr.InterpolatedString {
+        contents: [
+            SynInterpolatedStringPart.String { value: "x=", range: r1 }
+            SynInterpolatedStringPart.FillExpr {
+                fill_expr: ident_expr("x", r1)
+                formatting: SynInterpolationFormatting.DotNet { alignment: .None, format: .None }
+            }
+            SynInterpolatedStringPart.FillExpr {
+                fill_expr: ident_expr("x", r1)
+                formatting: SynInterpolationFormatting.Printf { specifier: "%d", range: r2 }
+            }
+        ]
+        syn_string_kind: .Regular
+        range: r3
+    }
+    assert syn_expr_tag(e_interp) == 66u64
+    assert e_interp.range() == r3
+    assert syn_interpolation_formatting_tag(SynInterpolationFormatting.Printf { specifier: "%d", range: r1 }) == 1u64
+
+    let e_debug = SynExpr.DebugPoint {
+        debug_point: DebugPointAtLeafExpr.Yes { is_hidden: false, range: r1 }
+        is_control_flow: true
+        inner_expr: unit_expr(r2)
+    }
+    assert syn_expr_tag(e_debug) == 67u64
+    assert e_debug.range() == r2
+
+    let e_discard = SynExpr.DiscardAfterMissingQualificationAfterDot {
+        expr: unit_expr(r1)
+        dot_range: rr(1u32, 6, 3, 6, 4)
+        range: r3
+    }
+    assert syn_expr_tag(e_discard) == 64u64
+    assert e_discard.range() == r3
+    assert e_discard.range_without_any_extra_dot() == r1
+
+    let e_arb = SynExpr.ArbitraryAfterError { debug_str: "oops", range: r2 }
+    assert syn_expr_tag(e_arb) == 62u64
+    assert e_arb.is_arb_expr_and_thus_already_reported_error()
+    assert !e_const.is_arb_expr_and_thus_already_reported_error()
+
+    let tp = SynTypar.SynTypar { ident: test_ident("'a", r1), static_req: .None, is_comp_gen: false }
+    let e_il = SynExpr.LibraryOnlyILAssembly {
+        il_code: .Opaque
+        type_args: [SynType.Anon { range: r1 }]
+        args: [unit_expr(r1)]
+        ret_ty: [SynType.Anon { range: r2 }]
+        range: r3
+    }
+    assert syn_expr_tag(e_il) == 58u64
+    let e_static_opt = SynExpr.LibraryOnlyStaticOptimization {
+        constraints: [SynStaticOptimizationConstraint.WhenTyparIsStruct { typar: tp.clone(), range: r1 }]
+        expr: unit_expr(r1)
+        optimized_expr: unit_expr(r2)
+        range: r3
+    }
+    assert syn_expr_tag(e_static_opt) == 59u64
+    let e_uc_get = SynExpr.LibraryOnlyUnionCaseFieldGet {
+        expr: unit_expr(r1)
+        long_id: [test_ident("A", r1)]
+        field_num: 0
+        range: r2
+    }
+    assert syn_expr_tag(e_uc_get) == 60u64
+    let e_uc_set = SynExpr.LibraryOnlyUnionCaseFieldSet {
+        expr: unit_expr(r1)
+        long_id: [test_ident("A", r1)]
+        field_num: 0
+        rhs_expr: unit_expr(r2)
+        range: r3
+    }
+    assert syn_expr_tag(e_uc_set) == 61u64
+
+    let e_quote = SynExpr.Quote {
+        operator: unit_expr(r1)
+        is_raw: false
+        quoted_expr: unit_expr(r2)
+        is_from_query_expression: false
+        range: r3
+    }
+    assert syn_expr_tag(e_quote) == 1u64
+    assert syn_expr_tag(SynExpr.Typed { expr: unit_expr(r1), target_type: SynType.Anon { range: r2 }, range: r3 }) == 3u64
+    assert syn_expr_tag(SynExpr.IndexRange {
+        expr1: .Some(unit_expr(r1))
+        opm: r1
+        expr2: .None
+        range1: r1
+        range2: r2
+        range: r3
+    }) == 14u64
+    assert syn_expr_tag(SynExpr.IndexFromEnd { expr: unit_expr(r1), range: r2 }) == 15u64
+    assert syn_expr_tag(SynExpr.ComputationExpr { has_seq_builder: true, expr: unit_expr(r1), range: r2 }) == 16u64
+    assert syn_expr_tag(SynExpr.MatchLambda {
+        is_exn_match: false
+        keyword_range: r1
+        match_clauses: []
+        match_debug_point: .NoneAtLet
+        range: r2
+    }) == 18u64
+    assert syn_expr_tag(SynExpr.Do { expr: unit_expr(r1), range: r2 }) == 20u64
+    assert syn_expr_tag(SynExpr.Assert { expr: unit_expr(r1), range: r2 }) == 21u64
+    assert syn_expr_tag(SynExpr.TypeApp {
+        expr: unit_expr(r1)
+        less_range: r1
+        type_args: []
+        comma_ranges: []
+        greater_range: .None
+        type_args_range: r2
+        range: r3
+    }) == 23u64
+    assert syn_expr_tag(SynExpr.TryWith {
+        try_expr: unit_expr(r1)
+        with_cases: []
+        range: r3
+        try_debug_point: .No
+        with_debug_point: .No
+        trivia: SynExprTryWithTrivia { try_keyword: r1, try_to_with_range: r1, with_keyword: r2, with_to_end_range: r2 }
+    }) == 24u64
+    assert syn_expr_tag(SynExpr.TryFinally {
+        try_expr: unit_expr(r1)
+        finally_expr: unit_expr(r2)
+        range: r3
+        try_debug_point: .No
+        finally_debug_point: .No
+        trivia: SynExprTryFinallyTrivia { try_keyword: r1, finally_keyword: r2 }
+    }) == 25u64
+    assert syn_expr_tag(SynExpr.Lazy { expr: unit_expr(r1), range: r2 }) == 26u64
+    assert syn_expr_tag(SynExpr.Typar { typar: tp.clone(), range: r1 }) == 29u64
+    assert syn_expr_tag(SynExpr.LongIdentSet { long_dot_id: syn_lid([test_ident("x", r1)], []), expr: unit_expr(r1), range: r2 }) == 32u64
+    assert syn_expr_tag(SynExpr.DotGet { expr: unit_expr(r1), range_of_dot: r1, long_dot_id: syn_lid([test_ident("x", r1)], []), range: r2 }) == 33u64
+    assert syn_expr_tag(SynExpr.DotLambda { expr: unit_expr(r1), range: r2, trivia: SynExprDotLambdaTrivia { underscore_range: r1, dot_range: r1 } }) == 34u64
+    assert syn_expr_tag(SynExpr.DotSet { target_expr: unit_expr(r1), long_dot_id: syn_lid([test_ident("x", r1)], []), rhs_expr: unit_expr(r2), range: r3 }) == 35u64
+    assert syn_expr_tag(SynExpr.Set { target_expr: unit_expr(r1), rhs_expr: unit_expr(r2), range: r3 }) == 36u64
+    assert syn_expr_tag(SynExpr.DotIndexedGet { object_expr: unit_expr(r1), index_args: unit_expr(r1), dot_range: r1, range: r2 }) == 37u64
+    assert syn_expr_tag(SynExpr.DotIndexedSet {
+        object_expr: unit_expr(r1)
+        index_args: unit_expr(r1)
+        value_expr: unit_expr(r2)
+        left_of_set_range: r1
+        dot_range: r1
+        range: r3
+    }) == 38u64
+    assert syn_expr_tag(SynExpr.NamedIndexedPropertySet { long_dot_id: syn_lid([test_ident("x", r1)], []), expr1: unit_expr(r1), expr2: unit_expr(r2), range: r3 }) == 39u64
+    assert syn_expr_tag(SynExpr.DotNamedIndexedPropertySet { target_expr: unit_expr(r1), long_dot_id: syn_lid([test_ident("x", r1)], []), arg_expr: unit_expr(r1), rhs_expr: unit_expr(r2), range: r3 }) == 40u64
+    assert syn_expr_tag(SynExpr.TypeTest { expr: unit_expr(r1), target_type: SynType.Anon { range: r2 }, range: r3 }) == 41u64
+    assert syn_expr_tag(SynExpr.Upcast { expr: unit_expr(r1), target_type: SynType.Anon { range: r2 }, range: r3 }) == 42u64
+    assert syn_expr_tag(SynExpr.Downcast { expr: unit_expr(r1), target_type: SynType.Anon { range: r2 }, range: r3 }) == 43u64
+    assert syn_expr_tag(SynExpr.InferredUpcast { expr: unit_expr(r1), range: r2 }) == 44u64
+    assert syn_expr_tag(SynExpr.InferredDowncast { expr: unit_expr(r1), range: r2 }) == 45u64
+    assert syn_expr_tag(SynExpr.Null { range: r1 }) == 46u64
+    assert syn_expr_tag(SynExpr.AddressOf { is_byref: true, expr: unit_expr(r1), op_range: r1, range: r2 }) == 47u64
+    assert syn_expr_tag(SynExpr.TraitCall {
+        support_tys: SynType.Anon { range: r1 }
+        trait_sig: SynMemberSig.Interface { interface_type: SynType.Anon { range: r1 }, range: r1 }
+        arg_expr: unit_expr(r1)
+        range: r2
+    }) == 48u64
+    assert syn_expr_tag(SynExpr.JoinIn { lhs_expr: unit_expr(r1), lhs_range: r1, rhs_expr: unit_expr(r2), range: r3 }) == 49u64
+    assert syn_expr_tag(SynExpr.ImplicitZero { range: r1 }) == 50u64
+    assert syn_expr_tag(SynExpr.SequentialOrImplicitYield {
+        debug_point: .SuppressExpr
+        expr1: unit_expr(r1)
+        expr2: unit_expr(r2)
+        if_not_stmt: unit_expr(r2)
+        range: r3
+    }) == 51u64
+    assert syn_expr_tag(SynExpr.YieldOrReturn { flags: (true, false), expr: unit_expr(r1), range: r2, trivia: SynExprYieldOrReturnTrivia.zero() }) == 52u64
+    assert syn_expr_tag(SynExpr.YieldOrReturnFrom { flags: (false, true), expr: unit_expr(r1), range: r2, trivia: SynExprYieldOrReturnFromTrivia.zero() }) == 53u64
+    assert syn_expr_tag(SynExpr.MatchBang {
+        match_debug_point: .NoneAtLet
+        expr: unit_expr(r1)
+        clauses: []
+        range: r2
+        trivia: SynExprMatchBangTrivia { match_bang_keyword: r1, with_keyword: r1 }
+    }) == 55u64
+    assert syn_expr_tag(SynExpr.DoBang { expr: unit_expr(r1), range: r2, trivia: SynExprDoBangTrivia { do_bang_keyword: r1 } }) == 56u64
+    assert syn_expr_tag(SynExpr.WhileBang { while_debug_point: .No, while_expr: unit_expr(r1), do_expr: unit_expr(r2), range: r3 }) == 57u64
+    assert syn_expr_tag(SynExpr.FromParseError { expr: unit_expr(r1), range: r2 }) == 63u64
+    assert syn_expr_tag(SynExpr.Fixed { expr: unit_expr(r1), range: r2 }) == 65u64
+    assert syn_expr_tag(SynExpr.Dynamic { func_expr: unit_expr(r1), qmark: r1, arg_expr: unit_expr(r2), range: r3 }) == 68u64
+}
+
+test "module declarations, type definitions and parsed inputs" {
+    let r1 = rr(1u32, 7, 0, 7, 3)
+    let r2 = rr(1u32, 7, 4, 7, 8)
+    let r3 = rr(1u32, 8, 0, 8, 5)
+
+    let lid = syn_lid([test_ident("M", r1)], [])
+    let comp = SynComponentInfo.SynComponentInfo {
+        attributes: []
+        type_params: .None
+        constraints: []
+        syn_type: .Some(SynType.LongIdent { long_dot_id: syn_lid([test_ident("M", r1), test_ident("T", r2)], [rr(1u32, 7, 1, 7, 2)]) })
+        xml_doc: PreXmlDoc.create(["module doc"], r1)
+        prefer_postfix: false
+        accessibility: .Some(SynAccess.Public { range: r1 })
+        range: r1
+    }
+    assert comp.range() == r1
+    assert comp.long_ident().len() == 2u64
+    let no_name_comp = SynComponentInfo.SynComponentInfo {
+        attributes: []
+        type_params: .None
+        constraints: []
+        syn_type: .None
+        xml_doc: PreXmlDoc.empty()
+        prefer_postfix: false
+        accessibility: .None
+        range: r1
+    }
+    assert no_name_comp.long_ident().len() == 0u64
+
+    let field = SynField.SynField {
+        attributes: []
+        is_static: false
+        id_opt: .Some(test_ident("f", r2))
+        field_type: SynType.Anon { range: r2 }
+        is_mutable: true
+        xml_doc: PreXmlDoc.empty()
+        accessibility: .None
+        range: r2
+        trivia: SynFieldTrivia.zero()
+    }
+    assert field.range() == r2
+    assert syn_field_or_spread_tag(SynFieldOrSpread.Spread { spread: SynTypeSpread.SynTypeSpread { spread_range: r1, ty: SynType.Anon { range: r1 }, range: r2 } }) == 1u64
+    assert syn_field_or_spread_tag(SynFieldOrSpread.Field { field: SynField.SynField {
+        attributes: []
+        is_static: true
+        id_opt: .None
+        field_type: SynType.Anon { range: r1 }
+        is_mutable: false
+        xml_doc: PreXmlDoc.empty()
+        accessibility: .None
+        range: r1
+        trivia: SynFieldTrivia.zero()
+    } }) == 0u64
+
+    let enum_case = SynEnumCase.SynEnumCase {
+        attributes: []
+        ident: SynIdent.SynIdent { ident: test_ident("A", r1), trivia: .None }
+        value_expr: unit_expr(r1)
+        xml_doc: PreXmlDoc.empty()
+        range: r1
+        trivia: SynEnumCaseTrivia { bar_range: .None, equals_range: r1 }
+    }
+    assert enum_case.range() == r1
+    let union_case = SynUnionCase.SynUnionCase {
+        attributes: []
+        ident: SynIdent.SynIdent { ident: test_ident("B", r2), trivia: .None }
+        case_type: SynUnionCaseKind.Fields { cases: [field.clone()] }
+        xml_doc: PreXmlDoc.empty()
+        accessibility: .Some(SynAccess.Private { range: r2 })
+        range: r2
+        trivia: SynUnionCaseTrivia { bar_range: .None, of_keyword: .Some(r2) }
+    }
+    assert union_case.range() == r2
+    assert syn_union_case_kind_tag(SynUnionCaseKind.FullType { full_type: SynType.Anon { range: r1 }, full_type_info: SynValInfo.SynValInfo { curried_arg_infos: [], return_info: SynArgInfo.SynArgInfo { attributes: [], optional: false, ident: .None } } }) == 1u64
+
+    let simple_repr_union = SynTypeDefnSimpleRepr.Union {
+        accessibility: .None
+        union_cases: [union_case.clone()]
+        range: r1
+    }
+    assert simple_repr_union.range() == r1
+    assert syn_type_defn_simple_repr_tag(simple_repr_union) == 0u64
+    assert syn_type_defn_simple_repr_tag(SynTypeDefnSimpleRepr.Enum { cases: [enum_case], range: r1 }) == 1u64
+    assert syn_type_defn_simple_repr_tag(SynTypeDefnSimpleRepr.Record { accessibility: .None, record_fields_and_spreads: [], range: r1 }) == 2u64
+    assert syn_type_defn_simple_repr_tag(SynTypeDefnSimpleRepr.TypeAbbrev { detail: .Ok, rhs_type: SynType.Anon { range: r1 }, range: r2 }) == 5u64
+    assert syn_type_defn_simple_repr_tag(SynTypeDefnSimpleRepr.LibraryOnlyILAssembly { il_type: .Opaque, range: r1 }) == 4u64
+    let repr_none = SynTypeDefnSimpleRepr.None { range: r2 }
+    assert repr_none.range() == r2
+    assert syn_type_defn_simple_repr_tag(repr_none) == 6u64
+
+    let exn_repr = SynExceptionDefnRepr.SynExceptionDefnRepr {
+        attributes: []
+        case_name: union_case
+        long_id: .Some([test_ident("E", r1)])
+        xml_doc: PreXmlDoc.empty()
+        accessibility: .None
+        range: r1
+        trivia: SynExceptionDefnReprTrivia { exception_keyword: r1 }
+    }
+    assert exn_repr.range() == r1
+    let simple_repr_exn = SynTypeDefnSimpleRepr.Exception { exn_repr: SynExceptionDefnRepr.SynExceptionDefnRepr {
+        attributes: []
+        case_name: SynUnionCase.SynUnionCase {
+            attributes: []
+            ident: SynIdent.SynIdent { ident: test_ident("E2", r1), trivia: .None }
+            case_type: SynUnionCaseKind.Fields { cases: [] }
+            xml_doc: PreXmlDoc.empty()
+            accessibility: .None
+            range: r1
+            trivia: SynUnionCaseTrivia { bar_range: .None, of_keyword: .None }
+        }
+        long_id: .None
+        xml_doc: PreXmlDoc.empty()
+        accessibility: .None
+        range: r2
+        trivia: SynExceptionDefnReprTrivia { exception_keyword: r2 }
+    } }
+    assert simple_repr_exn.range() == r2
+    assert syn_type_defn_simple_repr_tag(simple_repr_exn) == 7u64
+
+    let general_repr = SynTypeDefnSimpleRepr.General {
+        kind: SynTypeDefnKind.Class
+        inherits: [(SynType.Anon { range: r1 }, r1, .Some(test_ident("Base", r1)))]
+        slotsigs: []
+        fields: []
+        is_concrete: true
+        is_incr_class: false
+        implicit_ctor_syn_pats: .None
+        range: r3
+    }
+    assert syn_type_defn_simple_repr_tag(general_repr) == 3u64
+    assert SynTypeDefnKind.IL is .IL
+    assert syn_type_defn_kind_tag(SynTypeDefnKind.Augmentation { with_keyword: r1 }) == 8u64
+    assert syn_type_defn_kind_tag(SynTypeDefnKind.Delegate {
+        signature: SynType.Anon { range: r1 }
+        signature_info: SynValInfo.SynValInfo { curried_arg_infos: [], return_info: SynArgInfo.SynArgInfo { attributes: [], optional: false, ident: .None } }
+    }) == 10u64
+    assert syn_type_defn_kind_tag(.Record) == 4u64
+    assert syn_type_defn_kind_tag(.Opaque) == 7u64
+    assert syn_type_defn_kind_tag(.Interface) == 2u64
+    assert syn_type_defn_kind_tag(.Unspecified) == 0u64
+    assert syn_type_defn_kind_tag(.Abbrev) == 6u64
+    assert syn_type_defn_kind_tag(.Union) == 5u64
+    assert syn_type_defn_kind_tag(.Struct) == 3u64
+
+    let type_repr_simple = SynTypeDefnRepr.Simple { simple_repr: SynTypeDefnSimpleRepr.None { range: r1 }, range: r1 }
+    assert syn_type_defn_repr_tag(type_repr_simple) == 1u64
+    assert type_repr_simple.range() == r1
+    let type_defn = SynTypeDefn.SynTypeDefn {
+        type_info: comp
+        type_repr: AstRef.new(type_repr_simple)
+        members: []
+        implicit_constructor: .None
+        range: r1
+        trivia: SynTypeDefnTrivia.zero()
+    }
+    assert type_defn.range() == r1
+    assert syn_type_defn_repr_tag(SynTypeDefnRepr.Exception { exn_repr: SynExceptionDefnRepr.SynExceptionDefnRepr {
+        attributes: []
+        case_name: SynUnionCase.SynUnionCase {
+            attributes: []
+            ident: SynIdent.SynIdent { ident: test_ident("E3", r1), trivia: .None }
+            case_type: SynUnionCaseKind.Fields { cases: [] }
+            xml_doc: PreXmlDoc.empty()
+            accessibility: .None
+            range: r1
+            trivia: SynUnionCaseTrivia { bar_range: .None, of_keyword: .None }
+        }
+        long_id: .None
+        xml_doc: PreXmlDoc.empty()
+        accessibility: .None
+        range: r1
+        trivia: SynExceptionDefnReprTrivia { exception_keyword: r1 }
+    } }) == 2u64
+    assert syn_type_defn_repr_tag(SynTypeDefnRepr.ObjectModel { kind: .Class, members: [], range: r1 }) == 0u64
+
+    let exn_defn = SynExceptionDefn.SynExceptionDefn {
+        exn_repr: SynExceptionDefnRepr.SynExceptionDefnRepr {
+            attributes: []
+            case_name: SynUnionCase.SynUnionCase {
+                attributes: []
+                ident: SynIdent.SynIdent { ident: test_ident("E4", r1), trivia: .None }
+                case_type: SynUnionCaseKind.Fields { cases: [] }
+                xml_doc: PreXmlDoc.empty()
+                accessibility: .None
+                range: r1
+                trivia: SynUnionCaseTrivia { bar_range: .None, of_keyword: .None }
+            }
+            long_id: .None
+            xml_doc: PreXmlDoc.empty()
+            accessibility: .None
+            range: r1
+            trivia: SynExceptionDefnReprTrivia { exception_keyword: r1 }
+        }
+        with_keyword: .None
+        members: []
+        range: r2
+    }
+    assert exn_defn.range() == r2
+
+    let sig_repr_simple = SynTypeDefnSigRepr.Simple { repr: SynTypeDefnSimpleRepr.None { range: r1 }, range: r1 }
+    assert sig_repr_simple.range() == r1
+    assert syn_type_defn_sig_repr_tag(sig_repr_simple) == 1u64
+    let type_defn_sig = SynTypeDefnSig.SynTypeDefnSig {
+        type_info: SynComponentInfo.SynComponentInfo {
+            attributes: []
+            type_params: .None
+            constraints: []
+            syn_type: .Some(SynType.LongIdent { long_dot_id: lid })
+            xml_doc: PreXmlDoc.empty()
+            prefer_postfix: false
+            accessibility: .None
+            range: r1
+        }
+        type_repr: sig_repr_simple
+        members: []
+        range: r1
+        trivia: SynTypeDefnSigTrivia.zero()
+    }
+    assert type_defn_sig.range() == r1
+    assert syn_type_defn_sig_repr_tag(SynTypeDefnSigRepr.Exception { repr: exn_repr.clone() }) == 2u64
+    assert syn_type_defn_sig_repr_tag(SynTypeDefnSigRepr.ObjectModel { kind: .Class, member_sigs: [], range: r1 }) == 0u64
+
+    let open_target = SynOpenDeclTarget.Type { type_name: SynType.Anon { range: r1 }, range: r1 }
+    assert open_target.range() == r1
+    assert syn_open_decl_target_tag(open_target) == 1u64
+    assert syn_open_decl_target_tag(SynOpenDeclTarget.ModuleOrNamespace { long_id: syn_lid([test_ident("N", r1)], []), range: r1 }) == 0u64
+
+    let member_defn = SynMemberDefn.Open { target: SynOpenDeclTarget.Type { type_name: SynType.Anon { range: r2 }, range: r2 }, range: r2 }
+    assert member_defn.range() == r2
+    assert syn_member_defn_tag(member_defn) == 0u64
+    assert SynMemberDefn.range(SynMemberDefn.ValField { field_info: SynField.SynField {
+        attributes: []
+        is_static: false
+        id_opt: .None
+        field_type: SynType.Anon { range: r1 }
+        is_mutable: false
+        xml_doc: PreXmlDoc.empty()
+        accessibility: .None
+        range: r1
+        trivia: SynFieldTrivia.zero()
+    }, range: r1 }) == r1
+    assert SynMemberDefn.range(SynMemberDefn.Interface {
+        interface_type: SynType.Anon { range: r1 }
+        with_keyword: .None
+        members: .None
+        range: r1
+    }) == r1
+    assert SynMemberDefn.range(SynMemberDefn.NestedType { type_defn: AstRef.new(type_defn), accessibility: .None, range: r1 }) == r1
+    let iface = SynInterfaceImpl.SynInterfaceImpl {
+        interface_ty: SynType.Anon { range: r1 }
+        with_keyword: .Some(r1)
+        bindings: []
+        members: []
+        range: r1
+    }
+    match iface {
+        SynInterfaceImpl.SynInterfaceImpl { range, with_keyword, .. } => {
+            assert range == r1
+            assert with_keyword.is_some()
+        }
+    }
+}
+
+test "module declarations and parsed input roots" {
+    let r1 = rr(1u32, 9, 0, 9, 2)
+    let r2 = rr(1u32, 9, 3, 9, 5)
+    let r3 = rr(1u32, 9, 6, 9, 9)
+    let empty_vi = SynValInfo.SynValInfo {
+        curried_arg_infos: []
+        return_info: SynArgInfo.SynArgInfo { attributes: [], optional: false, ident: .None }
+    }
+    let empty_comp = SynComponentInfo.SynComponentInfo {
+        attributes: []
+        type_params: .None
+        constraints: []
+        syn_type: .None
+        xml_doc: PreXmlDoc.empty()
+        prefer_postfix: false
+        accessibility: .None
+        range: r1
+    }
+    let small_type_defn = SynTypeDefn.SynTypeDefn {
+        type_info: empty_comp.clone()
+        type_repr: AstRef.new(SynTypeDefnRepr.Simple { simple_repr: SynTypeDefnSimpleRepr.None { range: r1 }, range: r1 })
+        members: []
+        implicit_constructor: .None
+        range: r1
+        trivia: SynTypeDefnTrivia.zero()
+    }
+    let small_exn = SynExceptionDefn.SynExceptionDefn {
+        exn_repr: SynExceptionDefnRepr.SynExceptionDefnRepr {
+            attributes: []
+            case_name: SynUnionCase.SynUnionCase {
+                attributes: []
+                ident: SynIdent.SynIdent { ident: test_ident("Ex", r1), trivia: .None }
+                case_type: SynUnionCaseKind.Fields { cases: [] }
+                xml_doc: PreXmlDoc.empty()
+                accessibility: .None
+                range: r1
+                trivia: SynUnionCaseTrivia { bar_range: .None, of_keyword: .None }
+            }
+            long_id: .None
+            xml_doc: PreXmlDoc.empty()
+            accessibility: .None
+            range: r1
+            trivia: SynExceptionDefnReprTrivia { exception_keyword: r1 }
+        }
+        with_keyword: .None
+        members: []
+        range: r1
+    }
+
+    let decl_abbrev = SynModuleDecl.ModuleAbbrev { ident: test_ident("M", r1), long_id: [test_ident("N", r1)], range: r1 }
+    assert syn_module_decl_tag(decl_abbrev) == 0u64
+    assert decl_abbrev.range() == r1
+
+    let decl_nested = SynModuleDecl.NestedModule {
+        module_info: SynComponentInfo.SynComponentInfo {
+            attributes: []
+            type_params: .None
+            constraints: []
+            syn_type: .Some(SynType.LongIdent { long_dot_id: syn_lid([test_ident("Inner", r1)], []) })
+            xml_doc: PreXmlDoc.empty()
+            prefer_postfix: false
+            accessibility: .None
+            range: r1
+        }
+        is_recursive: false
+        decls: []
+        is_continuing: false
+        range: r2
+        trivia: SynModuleDeclNestedModuleTrivia.zero()
+    }
+    assert syn_module_decl_tag(decl_nested) == 1u64
+    assert decl_nested.range() == r2
+
+    let decl_let = SynModuleDecl.Let {
+        is_recursive: false
+        bindings: [simple_binding(SynLeadingKeyword.Let { let_range: r1 }, r1)]
+        range: r1
+        trivia: SynModuleDeclLetTrivia.zero()
+    }
+    assert syn_module_decl_tag(decl_let) == 2u64
+    assert decl_let.range() == r1
+
+    let decl_expr = SynModuleDecl.Expr { expr: unit_expr(r2), range: r2 }
+    assert syn_module_decl_tag(decl_expr) == 3u64
+    assert decl_expr.range() == r2
+
+    let decl_types = SynModuleDecl.Types { type_defns: [AstRef.new(small_type_defn)], range: r1 }
+    assert syn_module_decl_tag(decl_types) == 4u64
+    assert decl_types.range() == r1
+
+    let decl_exn = SynModuleDecl.Exception { exn_defn: AstRef.new(small_exn), range: r2 }
+    assert syn_module_decl_tag(decl_exn) == 5u64
+    assert decl_exn.range() == r2
+
+    let decl_open = SynModuleDecl.Open {
+        target: SynOpenDeclTarget.ModuleOrNamespace { long_id: syn_lid([test_ident("System", r1)], []), range: r1 }
+        range: r1
+    }
+    assert syn_module_decl_tag(decl_open) == 6u64
+    assert decl_open.range() == r1
+
+    let decl_attrs = SynModuleDecl.Attributes { attributes: [], range: r1 }
+    assert syn_module_decl_tag(decl_attrs) == 7u64
+    assert decl_attrs.range() == r1
+
+    let hd_int = ParsedHashDirectiveArgument.Int32 { value: 1, range: r1 }
+    assert parsed_hash_directive_argument_tag(hd_int) == 1u64
+    assert hd_int.range() == r1
+    let hd_ident = ParsedHashDirectiveArgument.Ident { value: test_ident("x", r1), range: r1 }
+    assert parsed_hash_directive_argument_tag(hd_ident) == 0u64
+    let hd_lid = ParsedHashDirectiveArgument.LongIdent { value: syn_lid([test_ident("A", r1)], []), range: r1 }
+    assert parsed_hash_directive_argument_tag(hd_lid) == 2u64
+    let hd_str = ParsedHashDirectiveArgument.String { value: "x", string_kind: .Regular, range: r1 }
+    assert parsed_hash_directive_argument_tag(hd_str) == 3u64
+    let hd_src = ParsedHashDirectiveArgument.SourceIdentifier { constant: "A", value: "B", range: r1 }
+    assert parsed_hash_directive_argument_tag(hd_src) == 4u64
+    assert ParsedHashDirectiveArgument.range(hd_src) == r1
+
+    let hash_dir = ParsedHashDirective.ParsedHashDirective { ident: "r", args: [hd_int, hd_str], range: r1 }
+    let decl_hash = SynModuleDecl.HashDirective { hash_directive: hash_dir, range: r1 }
+    assert syn_module_decl_tag(decl_hash) == 8u64
+    assert decl_hash.range() == r1
+
+    let modul = SynModuleOrNamespace.SynModuleOrNamespace {
+        long_id: [test_ident("M", r1)]
+        is_recursive: false
+        kind: .NamedModule
+        decls: AstRef.new(Vec.new<SynModuleDecl>())
+        xml_doc: PreXmlDoc.create(["module doc"], r1)
+        attribs: []
+        accessibility: .None
+        range: r3
+        trivia: SynModuleOrNamespaceTrivia { leading_keyword: .Module { module_range: r1 } }
+    }
+    assert modul.range() == r3
+    let decl_ns = SynModuleDecl.NamespaceFragment { fragment: modul }
+    assert syn_module_decl_tag(decl_ns) == 9u64
+    assert decl_ns.range() == r3
+
+    assert SynModuleOrNamespaceKind.is_module(.NamedModule)
+    assert SynModuleOrNamespaceKind.is_module(.AnonModule)
+    assert !SynModuleOrNamespaceKind.is_module(.DeclaredNamespace)
+    assert !SynModuleOrNamespaceKind.is_module(.GlobalNamespace)
+    assert syn_module_or_namespace_kind_tag(.NamedModule) == 0u64
+    assert syn_module_or_namespace_kind_tag(.AnonModule) == 1u64
+    assert syn_module_or_namespace_kind_tag(.DeclaredNamespace) == 2u64
+    assert syn_module_or_namespace_kind_tag(.GlobalNamespace) == 3u64
+
+    let impl_modul = SynModuleOrNamespace.SynModuleOrNamespace {
+        long_id: [test_ident("Impl", r1)]
+        is_recursive: false
+        kind: .NamedModule
+        decls: AstRef.new([decl_expr])
+        xml_doc: PreXmlDoc.empty()
+        attribs: []
+        accessibility: .Some(SynAccess.Public { range: r1 })
+        range: r3
+        trivia: SynModuleOrNamespaceTrivia { leading_keyword: .Module { module_range: r1 } }
+    }
+    let sig_modul = SynModuleOrNamespaceSig.SynModuleOrNamespaceSig {
+        long_id: [test_ident("Sig", r2)]
+        is_recursive: false
+        kind: .DeclaredNamespace
+        decls: AstRef.new(Vec.new<SynModuleSigDecl>())
+        xml_doc: PreXmlDoc.empty()
+        attribs: []
+        accessibility: .None
+        range: r2
+        trivia: SynModuleOrNamespaceSigTrivia { leading_keyword: .Namespace { namespace_range: r2 } }
+    }
+    assert sig_modul.range() == r2
+
+    let sig_decl_abbrev = SynModuleSigDecl.ModuleAbbrev { ident: test_ident("M", r1), long_id: [test_ident("N", r1)], range: r1 }
+    assert syn_module_sig_decl_tag(sig_decl_abbrev) == 0u64
+    assert sig_decl_abbrev.range() == r1
+    assert syn_module_sig_decl_tag(SynModuleSigDecl.NestedModule {
+        module_info: empty_comp.clone()
+        is_recursive: false
+        module_decls: []
+        range: r1
+        trivia: SynModuleSigDeclNestedModuleTrivia.zero()
+    }) == 1u64
+    let sig_decl_val = SynModuleSigDecl.Val {
+        val_sig: SynValSig.SynValSig {
+            attributes: []
+            ident: SynIdent.SynIdent { ident: test_ident("v", r1), trivia: .None }
+            explicit_type_params: SynValTyparDecls.SynValTyparDecls { typars: .None, can_infer: false }
+            syn_type: SynType.Anon { range: r1 }
+            arity: empty_vi
+            is_inline: false
+            is_mutable: false
+            xml_doc: PreXmlDoc.empty()
+            accessibility: SynValSigAccess.Single { accessibility: .None }
+            syn_expr: .None
+            range: r1
+            trivia: SynValSigTrivia.zero()
+        }
+        range: r1
+    }
+    assert syn_module_sig_decl_tag(sig_decl_val) == 2u64
+    assert sig_decl_val.range() == r1
+    let sig_type_defn = SynTypeDefnSig.SynTypeDefnSig {
+        type_info: SynComponentInfo.SynComponentInfo {
+            attributes: []
+            type_params: .None
+            constraints: []
+            syn_type: .Some(SynType.LongIdent { long_dot_id: syn_lid([test_ident("T", r1)], []) })
+            xml_doc: PreXmlDoc.empty()
+            prefer_postfix: false
+            accessibility: .None
+            range: r1
+        }
+        type_repr: SynTypeDefnSigRepr.Simple { repr: SynTypeDefnSimpleRepr.None { range: r1 }, range: r1 }
+        members: []
+        range: r1
+        trivia: SynTypeDefnSigTrivia.zero()
+    }
+    assert syn_module_sig_decl_tag(SynModuleSigDecl.Types { types: AstRef.new([sig_type_defn]), range: r1 }) == 3u64
+    assert syn_module_sig_decl_tag(SynModuleSigDecl.Exception {
+        exn_sig: SynExceptionSig.SynExceptionSig {
+            exn_repr: SynExceptionDefnRepr.SynExceptionDefnRepr {
+                attributes: []
+                case_name: SynUnionCase.SynUnionCase {
+                    attributes: []
+                    ident: SynIdent.SynIdent { ident: test_ident("Ex", r1), trivia: .None }
+                    case_type: SynUnionCaseKind.Fields { cases: [] }
+                    xml_doc: PreXmlDoc.empty()
+                    accessibility: .None
+                    range: r1
+                    trivia: SynUnionCaseTrivia { bar_range: .None, of_keyword: .None }
+                }
+                long_id: .None
+                xml_doc: PreXmlDoc.empty()
+                accessibility: .None
+                range: r1
+                trivia: SynExceptionDefnReprTrivia { exception_keyword: r1 }
+            }
+            with_keyword: .None
+            members: []
+            range: r1
+        }
+        range: r1
+    }) == 4u64
+    let sig_decl_open = SynModuleSigDecl.Open {
+        target: SynOpenDeclTarget.ModuleOrNamespace { long_id: syn_lid([test_ident("System", r2)], []), range: r2 }
+        range: r2
+    }
+    assert syn_module_sig_decl_tag(sig_decl_open) == 5u64
+    assert sig_decl_open.range() == r2
+    assert syn_module_sig_decl_tag(SynModuleSigDecl.HashDirective { hash_directive: ParsedHashDirective.ParsedHashDirective { ident: "nowarn", args: [], range: r1 }, range: r1 }) == 6u64
+    let sig_decl_ns = SynModuleSigDecl.NamespaceFragment(sig_modul)
+    assert syn_module_sig_decl_tag(sig_decl_ns) == 7u64
+    assert sig_decl_ns.range() == r2
+
+    let named_impl_frag = ParsedImplFileFragment.NamedModule { named_module: impl_modul }
+    assert parsed_impl_file_fragment_tag(named_impl_frag) == 1u64
+    let anon_impl_frag = ParsedImplFileFragment.AnonModule { decls: [], range: r1 }
+    assert parsed_impl_file_fragment_tag(anon_impl_frag) == 0u64
+    let ns_impl_frag = ParsedImplFileFragment.NamespaceFragment {
+        long_id: [test_ident("M", r1)]
+        is_recursive: false
+        kind: .NamedModule
+        decls: []
+        xml_doc: PreXmlDoc.empty()
+        attributes: []
+        range: r1
+        trivia: SynModuleOrNamespaceTrivia { leading_keyword: .Module { module_range: r1 } }
+    }
+    assert parsed_impl_file_fragment_tag(ns_impl_frag) == 2u64
+
+    let named_sig_frag = ParsedSigFileFragment.NamedModule { named_module: SynModuleOrNamespaceSig.SynModuleOrNamespaceSig {
+        long_id: [test_ident("S", r1)]
+        is_recursive: false
+        kind: .NamedModule
+        decls: AstRef.new(Vec.new<SynModuleSigDecl>())
+        xml_doc: PreXmlDoc.empty()
+        attribs: []
+        accessibility: .None
+        range: r1
+        trivia: SynModuleOrNamespaceSigTrivia { leading_keyword: .None }
+    } }
+    assert parsed_sig_file_fragment_tag(named_sig_frag) == 1u64
+    assert parsed_sig_file_fragment_tag(ParsedSigFileFragment.AnonModule { decls: [], range: r1 }) == 0u64
+    assert parsed_sig_file_fragment_tag(ParsedSigFileFragment.NamespaceFragment {
+        long_id: [test_ident("M", r1)]
+        is_recursive: false
+        kind: .NamedModule
+        decls: []
+        xml_doc: PreXmlDoc.empty()
+        attributes: []
+        range: r1
+        trivia: SynModuleOrNamespaceSigTrivia { leading_keyword: .None }
+    }) == 2u64
+
+    let script = ParsedScriptInteraction.Definitions { defns: [], range: r1 }
+    assert parsed_script_interaction_tag(script) == 0u64
+    let parsed_impl_file = ParsedImplFile.ParsedImplFile { hash_directives: [], fragments: [] }
+    let _ = parsed_impl_file
+    let parsed_sig_file = ParsedSigFile.ParsedSigFile { hash_directives: [], fragments: [] }
+    let _ = parsed_sig_file
+
+    let qn = QualifiedNameOfFile.QualifiedNameOfFile(test_ident("Test", r1))
+    assert qn.text() == "Test"
+    assert qn.id().id_text == "Test"
+    assert qn.range() == r1
+
+    let ids = Set.new<str>()
+    ids.insert("Test")
+    let trivia = ParsedInputTrivia.empty()
+    let file = ParsedImplFileInput.ParsedImplFileInput {
+        file_name: "Test.fs"
+        is_script: false
+        qualified_name_of_file: qn
+        hash_directives: []
+        contents: []
+        flags: (true, false)
+        trivia: trivia.clone()
+        identifiers: ids.clone()
+    }
+    assert file.file_name() == "Test.fs"
+    assert !file.is_script()
+    assert file.is_last_compiland()
+    assert !file.is_exe()
+    assert file.qualified_name().text() == "Test"
+    assert file.hash_directives().len() == 0u64
+    assert file.trivia().code_comments.len() == 0u64
+    match file {
+        ParsedImplFileInput.ParsedImplFileInput { contents, .. } => assert contents.len() == 0u64
+    }
+    let input = ParsedInput.ImplFile(file)
+    assert parsed_input_tag(input) == 0u64
+    assert input.file_name() == "Test.fs"
+    assert input.qualified_name().text() == "Test"
+    assert input.range() == util.Range.make(0u32, 0, 0, 0, 0)
+    assert input.identifiers().contains("Test")
+
+    let file_with_mod = ParsedImplFileInput.ParsedImplFileInput {
+        file_name: "Mod.fs"
+        is_script: false
+        qualified_name_of_file: QualifiedNameOfFile.QualifiedNameOfFile(test_ident("Mod", r1))
+        hash_directives: []
+        contents: [SynModuleOrNamespace.SynModuleOrNamespace {
+            long_id: [test_ident("Mod", r1)]
+            is_recursive: false
+            kind: .NamedModule
+            decls: AstRef.new(Vec.new<SynModuleDecl>())
+            xml_doc: PreXmlDoc.empty()
+            attribs: []
+            accessibility: .None
+            range: r3
+            trivia: SynModuleOrNamespaceTrivia { leading_keyword: .Module { module_range: r1 } }
+        }]
+        flags: (false, true)
+        trivia: ParsedInputTrivia.empty()
+        identifiers: Set.new<str>()
+    }
+    let input2 = ParsedInput.ImplFile(file_with_mod)
+    assert input2.range() == r3
+
+    let sig_file = ParsedSigFileInput.ParsedSigFileInput {
+        file_name: "Test.fsi"
+        qualified_name_of_file: QualifiedNameOfFile.QualifiedNameOfFile(test_ident("Test", r1))
+        hash_directives: []
+        contents: [SynModuleOrNamespaceSig.SynModuleOrNamespaceSig {
+            long_id: [test_ident("Test", r1)]
+            is_recursive: false
+            kind: .NamedModule
+            decls: AstRef.new(Vec.new<SynModuleSigDecl>())
+            xml_doc: PreXmlDoc.empty()
+            attribs: []
+            accessibility: .None
+            range: r2
+            trivia: SynModuleOrNamespaceSigTrivia { leading_keyword: .None }
+        }]
+        trivia: ParsedInputTrivia.empty()
+        identifiers: Set.new<str>()
+    }
+    assert sig_file.file_name() == "Test.fsi"
+    assert sig_file.trivia().code_comments.len() == 0u64
+    let sig_input = ParsedInput.SigFile(sig_file)
+    assert parsed_input_tag(sig_input) == 1u64
+    assert sig_input.file_name() == "Test.fsi"
+    assert sig_input.range() == r2
+}
+
+test "trivia shapes and helpers" {
+    let r1 = rr(1u32, 10, 0, 10, 2)
+    let r2 = rr(1u32, 10, 3, 10, 5)
+
+    let orig = IdentTrivia.OriginalNotation { text: "x" }
+    let paren = IdentTrivia.OriginalNotationWithParen { left_paren_range: r1, text: "x", right_paren_range: r2 }
+    let hasp = IdentTrivia.HasParenthesis { left_paren_range: r1, right_paren_range: r2 }
+    assert ident_trivia_tag(orig) == 0u64
+    assert ident_trivia_tag(paren) == 1u64
+    assert ident_trivia_tag(hasp) == 2u64
+
+    let if_expr = IfDirectiveExpression.And(
+        IfDirectiveExpression.Or(IfDirectiveExpression.Ident("A"), IfDirectiveExpression.Ident("B")),
+        IfDirectiveExpression.Not(IfDirectiveExpression.Ident("C"))
+    )
+    assert if_directive_expression_tag(if_expr) == 0u64
+    assert if_directive_expression_tag(IfDirectiveExpression.Or(IfDirectiveExpression.Ident("A"), IfDirectiveExpression.Ident("B"))) == 1u64
+    assert if_directive_expression_tag(IfDirectiveExpression.Not(IfDirectiveExpression.Ident("C"))) == 2u64
+    assert if_directive_expression_tag(IfDirectiveExpression.Ident("C")) == 3u64
+    assert conditional_directive_trivia_tag(ConditionalDirectiveTrivia.If { expr: if_expr, range: r1 }) == 0u64
+    assert conditional_directive_trivia_tag(ConditionalDirectiveTrivia.Elif { expr: IfDirectiveExpression.Ident("D"), range: r1 }) == 1u64
+    assert conditional_directive_trivia_tag(ConditionalDirectiveTrivia.Else { range: r2 }) == 2u64
+    assert conditional_directive_trivia_tag(ConditionalDirectiveTrivia.EndIf { range: r2 }) == 3u64
+
+    assert warn_directive_trivia_tag(WarnDirectiveTrivia.Nowarn(r1)) == 0u64
+    assert warn_directive_trivia_tag(WarnDirectiveTrivia.Warnon(r2)) == 1u64
+    assert comment_trivia_tag(CommentTrivia.LineComment { range: r1 }) == 0u64
+    assert comment_trivia_tag(CommentTrivia.BlockComment { range: r2 }) == 1u64
+
+    let empty_trivia = ParsedInputTrivia.empty()
+    assert empty_trivia.conditional_directives.len() == 0u64
+    assert empty_trivia.warn_directives.len() == 0u64
+    assert empty_trivia.code_comments.len() == 0u64
+    let trivia2 = ParsedInputTrivia {
+        conditional_directives: [ConditionalDirectiveTrivia.Else { range: r1 }]
+        warn_directives: [WarnDirectiveTrivia.Nowarn(r1)]
+        code_comments: [CommentTrivia.LineComment { range: r2 }]
+    }
+    assert trivia2.conditional_directives.len() == 1u64
+    assert trivia2.warn_directives.len() == 1u64
+    assert trivia2.code_comments.len() == 1u64
+
+    let lk_type = SynTypeDefnLeadingKeyword.Type(r1)
+    let lk_and = SynTypeDefnLeadingKeyword.And(r2)
+    let lk_static = SynTypeDefnLeadingKeyword.StaticType { static_range: r1, type_range: r2 }
+    assert lk_type.range() == r1
+    assert lk_and.range() == r2
+    assert lk_static.range() == util.union_ranges(r1, r2)
+    assert syn_type_defn_leading_keyword_tag(lk_type) == 0u64
+    assert syn_type_defn_leading_keyword_tag(lk_and) == 1u64
+    assert syn_type_defn_leading_keyword_tag(lk_static) == 2u64
+    assert syn_type_defn_leading_keyword_tag(.Synthetic) == 3u64
+
+    let z_td = SynTypeDefnTrivia.zero()
+    assert z_td.leading_keyword == .Synthetic
+    assert z_td.equals_range.is_none()
+    assert z_td.with_keyword.is_none()
+    let z_tds = SynTypeDefnSigTrivia.zero()
+    assert z_tds.leading_keyword == .Synthetic
+    assert z_tds.equals_range.is_none()
+    let z_bt = SynBindingTrivia.zero()
+    assert z_bt.leading_keyword == .Synthetic
+    assert z_bt.inline_keyword.is_none()
+    assert z_bt.equals_range.is_none()
+    let z_vs = SynValSigTrivia.zero()
+    assert z_vs.leading_keyword == .Synthetic
+    assert z_vs.with_keyword.is_none()
+    assert z_vs.equals_range.is_none()
+    let z_md_nested = SynModuleDeclNestedModuleTrivia.zero()
+    assert z_md_nested.module_keyword.is_none() && z_md_nested.equals_range.is_none()
+    let z_ms_nested = SynModuleSigDeclNestedModuleTrivia.zero()
+    assert z_ms_nested.module_keyword.is_none() && z_ms_nested.equals_range.is_none()
+    let z_md_let = SynModuleDeclLetTrivia.zero()
+    assert z_md_let.in_keyword.is_none()
+    let z_mc = SynMatchClauseTrivia.zero()
+    assert z_mc.arrow_range.is_none() && z_mc.bar_range.is_none() && z_mc.when_keyword.is_none()
+    let z_lambda = SynExprLambdaTrivia.zero()
+    assert z_lambda.arrow_range.is_none()
+    let z_let = SynLetOrUseTrivia.zero()
+    assert z_let.in_keyword.is_none()
+    let z_seq = SynExprSequentialTrivia.zero()
+    assert z_seq.separator_range.is_none()
+    let z_y = SynExprYieldOrReturnTrivia.zero()
+    assert z_y.yield_or_return_keyword == range0()
+    let z_yf = SynExprYieldOrReturnFromTrivia.zero()
+    assert z_yf.yield_or_return_from_keyword == range0()
+    let z_tpd = SynTyparDeclTrivia.zero()
+    assert z_tpd.ampersand_ranges.len() == 0u64
+    let z_field = SynFieldTrivia.zero()
+    assert z_field.leading_keyword.is_none() && z_field.mutable_keyword.is_none()
+    let z_abs = SynMemberDefnAbstractSlotTrivia.zero()
+    assert z_abs.get_set_keywords.is_none()
+    let z_member_sig = SynMemberSigMemberTrivia.zero()
+    assert z_member_sig.get_set_keywords.is_none()
+    let z_member_let = SynMemberDefnLetBindingsTrivia.zero()
+    assert z_member_let.in_keyword.is_none()
+
+    let lk_let = SynLeadingKeyword.Let { let_range: r1 }
+    let lk_let_bang = SynLeadingKeyword.LetBang { let_bang_range: r1 }
+    let lk_let_rec = SynLeadingKeyword.LetRec { let_range: r1, rec_range: r2 }
+    let lk_and = SynLeadingKeyword.And { and_range: r1 }
+    let lk_and_bang = SynLeadingKeyword.AndBang { and_bang_range: r1 }
+    let lk_use = SynLeadingKeyword.Use { use_range: r1 }
+    let lk_use_bang = SynLeadingKeyword.UseBang { use_bang_range: r1 }
+    let lk_use_rec = SynLeadingKeyword.UseRec { use_range: r1, rec_range: r2 }
+    let lk_extern = SynLeadingKeyword.Extern { extern_range: r1 }
+    let lk_member = SynLeadingKeyword.Member { member_range: r1 }
+    let lk_member_val = SynLeadingKeyword.MemberVal { member_range: r1, val_range: r2 }
+    let lk_override = SynLeadingKeyword.Override { override_range: r1 }
+    let lk_override_val = SynLeadingKeyword.OverrideVal { override_range: r1, val_range: r2 }
+    let lk_abstract = SynLeadingKeyword.Abstract { abstract_range: r1 }
+    let lk_abstract_member = SynLeadingKeyword.AbstractMember { abstract_range: r1, member_range: r2 }
+    let lk_static = SynLeadingKeyword.Static { static_range: r1 }
+    let lk_static_member = SynLeadingKeyword.StaticMember { static_range: r1, member_range: r2 }
+    let lk_static_member_val = SynLeadingKeyword.StaticMemberVal { static_range: r1, member_range: r2, val_range: r1 }
+    let lk_static_abstract = SynLeadingKeyword.StaticAbstract { static_range: r1, abstract_range: r2 }
+    let lk_static_abstract_member = SynLeadingKeyword.StaticAbstractMember { static_range: r1, abstract_member: r2, member_range: r1 }
+    let lk_static_val = SynLeadingKeyword.StaticVal { static_range: r1, val_range: r2 }
+    let lk_static_let = SynLeadingKeyword.StaticLet { static_range: r1, let_range: r2 }
+    let lk_static_let_rec = SynLeadingKeyword.StaticLetRec { static_range: r1, let_range: r2, rec_range: r1 }
+    let lk_static_do = SynLeadingKeyword.StaticDo { static_range: r1, do_range: r2 }
+    let lk_default = SynLeadingKeyword.Default { default_range: r1 }
+    let lk_default_val = SynLeadingKeyword.DefaultVal { default_range: r1, val_range: r2 }
+    let lk_val = SynLeadingKeyword.Val { val_range: r1 }
+    let lk_new = SynLeadingKeyword.New { new_range: r1 }
+    let lk_do = SynLeadingKeyword.Do { do_range: r1 }
+    let lk_synthetic = SynLeadingKeyword.Synthetic
+
+    assert lk_let.range() == r1
+    assert lk_let_bang.range() == r1
+    assert lk_let_rec.range() == util.union_ranges(r1, r2)
+    assert lk_and.range() == r1
+    assert lk_and_bang.range() == r1
+    assert lk_use.range() == r1
+    assert lk_use_bang.range() == r1
+    assert lk_use_rec.range() == util.union_ranges(r1, r2)
+    assert lk_extern.range() == r1
+    assert lk_member.range() == r1
+    assert lk_member_val.range() == util.union_ranges(r1, r2)
+    assert lk_override.range() == r1
+    assert lk_override_val.range() == util.union_ranges(r1, r2)
+    assert lk_abstract.range() == r1
+    assert lk_abstract_member.range() == util.union_ranges(r1, r2)
+    assert lk_static.range() == r1
+    assert lk_static_member.range() == util.union_ranges(r1, r2)
+    assert lk_static_member_val.range() == util.union_ranges(r1, r1)
+    assert lk_static_abstract.range() == util.union_ranges(r1, r2)
+    assert lk_static_abstract_member.range() == util.union_ranges(r1, r1)
+    assert lk_static_val.range() == util.union_ranges(r1, r2)
+    assert lk_static_let.range() == util.union_ranges(r1, r2)
+    assert lk_static_let_rec.range() == util.union_ranges(r1, r1)
+    assert lk_static_do.range() == util.union_ranges(r1, r2)
+    assert lk_default.range() == r1
+    assert lk_default_val.range() == util.union_ranges(r1, r2)
+    assert lk_val.range() == r1
+    assert lk_new.range() == r1
+    assert lk_do.range() == r1
+    assert lk_synthetic.range() == range0()
+
+    assert syn_leading_keyword_tag(lk_let) == 0u64
+    assert syn_leading_keyword_tag(.LetBang { let_bang_range: r1 }) == 1u64
+    assert syn_leading_keyword_tag(.LetRec { let_range: r1, rec_range: r2 }) == 2u64
+    assert syn_leading_keyword_tag(.And { and_range: r1 }) == 3u64
+    assert syn_leading_keyword_tag(.AndBang { and_bang_range: r1 }) == 4u64
+    assert syn_leading_keyword_tag(lk_use) == 5u64
+    assert syn_leading_keyword_tag(.UseBang { use_bang_range: r1 }) == 6u64
+    assert syn_leading_keyword_tag(.UseRec { use_range: r1, rec_range: r2 }) == 7u64
+    assert syn_leading_keyword_tag(lk_extern) == 8u64
+    assert syn_leading_keyword_tag(lk_member) == 9u64
+    assert syn_leading_keyword_tag(lk_member_val) == 10u64
+    assert syn_leading_keyword_tag(lk_override) == 11u64
+    assert syn_leading_keyword_tag(lk_override_val) == 12u64
+    assert syn_leading_keyword_tag(lk_abstract) == 13u64
+    assert syn_leading_keyword_tag(lk_abstract_member) == 14u64
+    assert syn_leading_keyword_tag(lk_static) == 15u64
+    assert syn_leading_keyword_tag(lk_static_member) == 16u64
+    assert syn_leading_keyword_tag(lk_static_member_val) == 17u64
+    assert syn_leading_keyword_tag(lk_static_abstract) == 18u64
+    assert syn_leading_keyword_tag(lk_static_abstract_member) == 19u64
+    assert syn_leading_keyword_tag(lk_static_val) == 20u64
+    assert syn_leading_keyword_tag(lk_static_let) == 21u64
+    assert syn_leading_keyword_tag(lk_static_let_rec) == 22u64
+    assert syn_leading_keyword_tag(lk_static_do) == 23u64
+    assert syn_leading_keyword_tag(lk_default) == 24u64
+    assert syn_leading_keyword_tag(lk_default_val) == 25u64
+    assert syn_leading_keyword_tag(lk_val) == 26u64
+    assert syn_leading_keyword_tag(lk_new) == 27u64
+    assert syn_leading_keyword_tag(lk_do) == 28u64
+    assert syn_leading_keyword_tag(lk_synthetic) == 29u64
+
+    let gs_get = GetSetKeywords.Get(r1)
+    let gs_set = GetSetKeywords.Set(r2)
+    let gs_both = GetSetKeywords.GetSet { get: r1, set: r2 }
+    let gs_both_rev = GetSetKeywords.GetSet { get: r2, set: r1 }
+    assert get_set_keywords_tag(gs_get) == 0u64
+    assert get_set_keywords_tag(gs_set) == 1u64
+    assert get_set_keywords_tag(gs_both) == 2u64
+    assert gs_get.range() == r1
+    assert gs_set.range() == r2
+    assert gs_both.range() == util.union_ranges(r1, r2)
+    assert gs_both_rev.range() == util.union_ranges(r1, r2)
+
+    assert syn_module_or_namespace_leading_keyword_tag(.Module { module_range: r1 }) == 0u64
+    assert syn_module_or_namespace_leading_keyword_tag(.Namespace { namespace_range: r1 }) == 1u64
+    assert syn_module_or_namespace_leading_keyword_tag(.None) == 2u64
+
+    let splice_trivia = SynExprTryWithTrivia {
+        try_keyword: r1
+        try_to_with_range: r1
+        with_keyword: r2
+        with_to_end_range: r2
+    }
+    assert splice_trivia.with_keyword == r2
+    let tf = SynExprTryFinallyTrivia { try_keyword: r1, finally_keyword: r2 }
+    assert tf.try_keyword == r1
+    let if_trivia = SynExprIfThenElseTrivia {
+        if_keyword: r1
+        is_elif: true
+        then_keyword: r2
+        else_keyword: .None
+        if_to_then_range: r2
+    }
+    assert if_trivia.is_elif
+    let dl = SynExprDotLambdaTrivia { underscore_range: r1, dot_range: r2 }
+    assert dl.dot_range == r2
+    let match_trivia = SynExprMatchTrivia { match_keyword: r1, with_keyword: r2 }
+    assert match_trivia.match_keyword == r1
+    let mb_trivia = SynExprMatchBangTrivia { match_bang_keyword: r1, with_keyword: r2 }
+    assert mb_trivia.with_keyword == r2
+    let db_trivia = SynExprDoBangTrivia { do_bang_keyword: r1 }
+    assert db_trivia.do_bang_keyword == r1
+    let ar_trivia = SynExprAnonRecdTrivia { opening_brace_range: r1 }
+    assert ar_trivia.opening_brace_range == r1
+    let ec_trivia = SynEnumCaseTrivia { bar_range: .Some(r1), equals_range: r2 }
+    assert ec_trivia.equals_range == r2
+    let uc_trivia = SynUnionCaseTrivia { bar_range: .None, of_keyword: .Some(r1) }
+    assert uc_trivia.of_keyword.is_some()
+    let ep_trivia = SynExceptionDefnReprTrivia { exception_keyword: r1 }
+    assert ep_trivia.exception_keyword == r1
+    let po_trivia = SynPatOrTrivia { bar_range: r1 }
+    assert po_trivia.bar_range == r1
+    let pl_trivia = SynPatListConsTrivia { colon_colon_range: r2 }
+    assert pl_trivia.colon_colon_range == r2
+    let mgs_trivia = SynMemberGetSetTrivia {
+        inline_keyword: .None
+        with_keyword: r1
+        get_keyword: .Some(r1)
+        and_keyword: .None
+        set_keyword: .Some(r2)
+    }
+    assert mgs_trivia.with_keyword == r1
+    let ctor_trivia = SynMemberDefnImplicitCtorTrivia { as_keyword: .Some(r1) }
+    assert ctor_trivia.as_keyword.is_some()
+    let npp_trivia = SynArgPatsNamePatPairsTrivia { paren_range: r1 }
+    assert npp_trivia.paren_range == r1
+    let ap_trivia = SynMemberDefnAutoPropertyTrivia {
+        leading_keyword: .Member { member_range: r1 }
+        with_keyword: .None
+        equals_range: .Some(r2)
+        get_set_keywords: .Some(gs_both)
+    }
+    assert ap_trivia.equals_range.is_some()
+    let inh_trivia = SynMemberDefnInheritTrivia { inherit_keyword: r1 }
+    assert inh_trivia.inherit_keyword == r1
+    let tor_trivia = SynTypeOrTrivia { or_keyword: r1 }
+    assert tor_trivia.or_keyword == r1
+    let twn_trivia = SynTypeWithNullTrivia { bar_range: r2 }
+    assert twn_trivia.bar_range == r2
+    let bri_trivia = SynBindingReturnInfoTrivia { colon_range: .Some(r1) }
+    assert bri_trivia.colon_range.is_some()
+    let mct_trivia = SynMeasureConstantTrivia { less_range: r1, greater_range: r2 }
+    assert mct_trivia.greater_range == r2
+    let wtn_trivia = SynTypeConstraintWhereTyparNotSupportsNullTrivia { colon_range: r1, not_range: r2 }
+    assert wtn_trivia.not_range == r2
+}
+
+test "all reference type names exist" {
+    assert type_present<Ident>()
+    assert type_present<SynIdent>()
+    assert type_present<SynLongIdent>()
+    assert type_present<ParserDetail>()
+    assert type_present<TyparStaticReq>()
+    assert type_present<SynTypar>()
+    assert type_present<SynStringKind>()
+    assert type_present<SynByteStringKind>()
+    assert type_present<SynConst>()
+    assert type_present<SynMeasure>()
+    assert type_present<SynRationalConst>()
+    assert type_present<SynAccess>()
+    assert type_present<DebugPointAtTarget>()
+    assert type_present<DebugPointAtSequential>()
+    assert type_present<DebugPointAtTry>()
+    assert type_present<DebugPointAtLeafExpr>()
+    assert type_present<DebugPointAtWith>()
+    assert type_present<DebugPointAtFinally>()
+    assert type_present<DebugPointAtFor>()
+    assert type_present<DebugPointAtInOrTo>()
+    assert type_present<DebugPointAtWhile>()
+    assert type_present<DebugPointAtBinding>()
+    assert type_present<SeqExprOnly>()
+    assert type_present<RecordBinding>()
+    assert type_present<ExprAtomicFlag>()
+    assert type_present<SynBindingKind>()
+    assert type_present<SynTyparDecl>()
+    assert type_present<SynTypeConstraint>()
+    assert type_present<SynTyparDecls>()
+    assert type_present<SynTupleTypeSegment>()
+    assert type_present<SynType>()
+    assert type_present<SynExpr>()
+    assert type_present<SynTypeSpread>()
+    assert type_present<SynExprSpread>()
+    assert type_present<SynExprRecordField>()
+    assert type_present<SynExprRecordFieldOrSpread>()
+    assert type_present<SynExprAnonRecordField>()
+    assert type_present<SynExprAnonRecordFieldOrSpread>()
+    assert type_present<SynInterpolatedStringPart>()
+    assert type_present<SynInterpolationFormatting>()
+    assert type_present<SynSimplePat>()
+    assert type_present<SynSimplePatAlternativeIdInfo>()
+    assert type_present<SynStaticOptimizationConstraint>()
+    assert type_present<SynSimplePats>()
+    assert type_present<NamePatPairField>()
+    assert type_present<SynArgPats>()
+    assert type_present<SynPat>()
+    assert type_present<SynInterfaceImpl>()
+    assert type_present<SynMatchClause>()
+    assert type_present<SynAttribute>()
+    assert type_present<SynAttributeList>()
+    assert type_present<SynValData>()
+    assert type_present<SynBinding>()
+    assert type_present<SynLetOrUse>()
+    assert type_present<SynBindingReturnInfo>()
+    assert type_present<SynMemberFlags>()
+    assert type_present<SynMemberKind>()
+    assert type_present<SynMemberSig>()
+    assert type_present<SynTypeDefnKind>()
+    assert type_present<SynTypeDefnSimpleRepr>()
+    assert type_present<SynFieldOrSpread>()
+    assert type_present<SynEnumCase>()
+    assert type_present<SynUnionCase>()
+    assert type_present<SynUnionCaseKind>()
+    assert type_present<SynTypeDefnSigRepr>()
+    assert type_present<SynTypeDefnSig>()
+    assert type_present<SynField>()
+    assert type_present<SynComponentInfo>()
+    assert type_present<SynValSigAccess>()
+    assert type_present<SynValSig>()
+    assert type_present<SynValInfo>()
+    assert type_present<SynArgInfo>()
+    assert type_present<SynValTyparDecls>()
+    assert type_present<SynReturnInfo>()
+    assert type_present<SynExceptionDefnRepr>()
+    assert type_present<SynExceptionDefn>()
+    assert type_present<SynTypeDefnRepr>()
+    assert type_present<SynTypeDefn>()
+    assert type_present<SynMemberDefn>()
+    assert type_present<SynModuleDecl>()
+    assert type_present<SynOpenDeclTarget>()
+    assert type_present<SynExceptionSig>()
+    assert type_present<SynModuleSigDecl>()
+    assert type_present<SynModuleOrNamespaceKind>()
+    assert type_present<SynModuleOrNamespace>()
+    assert type_present<SynModuleOrNamespaceSig>()
+    assert type_present<ParsedHashDirectiveArgument>()
+    assert type_present<ParsedHashDirective>()
+    assert type_present<ParsedImplFileFragment>()
+    assert type_present<ParsedSigFileFragment>()
+    assert type_present<ParsedScriptInteraction>()
+    assert type_present<ParsedImplFile>()
+    assert type_present<ParsedSigFile>()
+    assert type_present<QualifiedNameOfFile>()
+    assert type_present<ParsedImplFileInput>()
+    assert type_present<ParsedSigFileInput>()
+    assert type_present<ParsedInput>()
+    assert type_present<ILObject>()
+    assert type_present<PreXmlDoc>()
+    assert type_present<XmlDocCollector>()
+    // Expanded reference aliases.
+    assert type_present<Vec<Ident>>()
+    assert type_present<(util.Range, Option<util.Position>)>()
+    assert type_present<(SynLongIdent, bool)>()
+    assert type_present<Vec<SynAttributeList>>()
+    assert type_present<Vec<SynMemberDefn>>()
+
+    // Trivia types.
+    assert type_present<IdentTrivia>()
+    assert type_present<ConditionalDirectiveTrivia>()
+    assert type_present<IfDirectiveExpression>()
+    assert type_present<WarnDirectiveTrivia>()
+    assert type_present<CommentTrivia>()
+    assert type_present<ParsedInputTrivia>()
+    assert type_present<SynExprTryWithTrivia>()
+    assert type_present<SynExprTryFinallyTrivia>()
+    assert type_present<SynExprIfThenElseTrivia>()
+    assert type_present<SynExprLambdaTrivia>()
+    assert type_present<SynExprDotLambdaTrivia>()
+    assert type_present<SynLetOrUseTrivia>()
+    assert type_present<SynExprMatchTrivia>()
+    assert type_present<SynExprMatchBangTrivia>()
+    assert type_present<SynExprYieldOrReturnTrivia>()
+    assert type_present<SynExprYieldOrReturnFromTrivia>()
+    assert type_present<SynExprDoBangTrivia>()
+    assert type_present<SynExprAnonRecdTrivia>()
+    assert type_present<SynExprSequentialTrivia>()
+    assert type_present<SynMatchClauseTrivia>()
+    assert type_present<SynEnumCaseTrivia>()
+    assert type_present<SynUnionCaseTrivia>()
+    assert type_present<SynExceptionDefnReprTrivia>()
+    assert type_present<SynPatOrTrivia>()
+    assert type_present<SynPatListConsTrivia>()
+    assert type_present<SynTypeDefnLeadingKeyword>()
+    assert type_present<SynTypeDefnTrivia>()
+    assert type_present<SynTypeDefnSigTrivia>()
+    assert type_present<SynLeadingKeyword>()
+    assert type_present<SynBindingTrivia>()
+    assert type_present<SynModuleDeclNestedModuleTrivia>()
+    assert type_present<SynModuleSigDeclNestedModuleTrivia>()
+    assert type_present<SynModuleDeclLetTrivia>()
+    assert type_present<SynModuleOrNamespaceLeadingKeyword>()
+    assert type_present<SynModuleOrNamespaceTrivia>()
+    assert type_present<SynModuleOrNamespaceSigTrivia>()
+    assert type_present<SynValSigTrivia>()
+    assert type_present<SynTypeFunTrivia>()
+    assert type_present<SynMemberGetSetTrivia>()
+    assert type_present<SynMemberDefnImplicitCtorTrivia>()
+    assert type_present<SynArgPatsNamePatPairsTrivia>()
+    assert type_present<GetSetKeywords>()
+    assert type_present<SynMemberDefnAutoPropertyTrivia>()
+    assert type_present<SynMemberDefnLetBindingsTrivia>()
+    assert type_present<SynMemberDefnAbstractSlotTrivia>()
+    assert type_present<SynMemberDefnInheritTrivia>()
+    assert type_present<SynFieldTrivia>()
+    assert type_present<SynTypeOrTrivia>()
+    assert type_present<SynTypeWithNullTrivia>()
+    assert type_present<SynBindingReturnInfoTrivia>()
+    assert type_present<SynMemberSigMemberTrivia>()
+    assert type_present<SynTyparDeclTrivia>()
+    assert type_present<SynMeasureConstantTrivia>()
+    assert type_present<SynTypeConstraintWhereTyparNotSupportsNullTrivia>()
+}

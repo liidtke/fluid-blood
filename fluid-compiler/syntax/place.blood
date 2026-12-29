@@ -1,0 +1,4 @@
+namespace syntax
+
+/// Placeholder while M2 syntax files are being added.
+pub fn syntax_ready() -> bool { true }

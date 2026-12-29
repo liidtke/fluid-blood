@@ -1,0 +1,8 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariables01.fsx(61,33): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'b has been constrained to be type 'int'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariables01.fsx(63,33): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'b has been constrained to be type 'int'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariables01.fsx(64,33): warning FS0064: This construct causes code to be less generic than indicated by the type annotations. The type variable 'b has been constrained to be type 'int'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoDifferentTypeVariables01.fsx(65,1): warning FS0988: Main module of program is empty: nothing will happen when it is run

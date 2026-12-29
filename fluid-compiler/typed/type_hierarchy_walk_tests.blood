@@ -1,0 +1,541 @@
+/// Tests for type hierarchy walks, head-type queries and metadata import wrappers.
+namespace typed.tt
+
+fn thw_vec1<T>(move x: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(x)
+    v
+}
+
+fn thw_il_tref(asm: str, name: str) -> il.ILTypeRef {
+    il.ILTypeRef {
+        scope: il.ILScopeRef.Assembly {
+            assembly_ref: il.ILAssemblyRef {
+                name: asm.clone()
+                hash: Option.None
+                public_key: Option.None
+                retargetable: false
+                version: Option.None
+                locale: Option.None
+            }
+        }
+        enclosing: Vec.new<str>()
+        name: name.clone()
+    }
+}
+
+fn thw_attr_tref(name: str) -> il.ILTypeRef {
+    il.ILTypeRef {
+        scope: il.ILScopeRef.PrimaryAssembly
+        enclosing: Vec.new<str>()
+        name: name.clone()
+    }
+}
+
+fn thw_il_type(name: str, boxed: bool) -> il.ILType {
+    let spec = il.ILTypeSpec { type_ref: thw_attr_tref(name), generic_args: Vec.new<il.ILType>() }
+    if boxed { il.ILType.Boxed { spec } } else { il.ILType.Value { spec } }
+}
+
+fn thw_nullable_attr(value: u8) -> il.ILAttribute {
+    let tref = thw_attr_tref("System.Runtime.CompilerServices.NullableAttribute")
+    let mref = il.ILMethodRef {
+        declaring_type_ref: tref.clone()
+        calling_conv: il.ILCallingConv.instance()
+        name: ".ctor".clone()
+        generic_arity: 0
+        arg_types: thw_vec1(thw_il_type("System.Byte", false))
+        return_type: il.ILType.Void
+    }
+    let method = il.ILMethodSpec {
+        declaring_type: il.ILType.Boxed {
+            spec: il.ILTypeSpec { type_ref: tref, generic_args: Vec.new<il.ILType>() }
+        }
+        method_ref: mref
+        generic_args: Vec.new<il.ILType>()
+    }
+    let b = Vec.new<u8>()
+    b.push(1u8)
+    b.push(0u8)
+    b.push(value)
+    b.push(0u8)
+    b.push(0u8)
+    il.ILAttribute.Encoded {
+        method
+        data: b
+        elements: Vec.new<il.ILAttribElem>()
+    }
+}
+
+fn thw_world() -> ImportWorld needs { std.sys.Host } fails { std.sys.IoError, PickleError, ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = unpack_signature(res)?
+    let w = ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    w
+}
+
+fn thw_sys_ty(w: ImportWorld, name: str, nullness: NullnessInfo) -> TType fails { ImportError } {
+    let tref = import_il_type_ref(w, thw_il_tref("System.Runtime", name.clone()))?
+    TType.App { tcref: tref, tinst: Vec.new<TType>(), nullness }
+}
+
+fn thw_core_ref(name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: "FSharp.Core".clone(), path } }
+}
+
+fn thw_core_ty(w: ImportWorld, name: str, nullness: NullnessInfo) -> TType {
+    TType.App { tcref: thw_core_ref(name.clone()), tinst: Vec.new<TType>(), nullness }
+}
+
+fn thw_add_typar(mut w: ImportWorld, name: str, constraints: Vec<TyparConstraint>) -> u32 {
+    let id = w.model.typars.len().to_u32()
+    let tp = default_typar()
+    tp.id = PIdent { text: name.clone(), range: PRange.dummy() }
+    tp.flags = 1028u32
+    tp.stamp = w.model.new_stamp()
+    tp.constraints = constraints.clone()
+    w.model.set_typar(id, tp)
+    id
+}
+
+fn thw_ref_name(w: ImportWorld, e: EntityRef) -> str {
+    match e {
+        .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone()
+        .Local { id } => w.model.entity(id).logical_name.clone()
+    }
+}
+
+fn thw_ty_name(w: ImportWorld, ty: TType) -> Option<str> {
+    match ty {
+        .App { tcref, .. } => Option.Some(thw_ref_name(w, tcref))
+        _ => Option.None
+    }
+}
+
+fn thw_has_name(w: ImportWorld, tys: Vec<TType>, name: str) -> bool {
+    let i = 0u64
+    while i < tys.len() {
+        match thw_ty_name(w, tys[i].clone()) {
+            .Some(nm) => if nm == name { return true }
+            .None => ()
+        }
+        i += 1u64
+    }
+    false
+}
+
+fn thw_index_of(w: ImportWorld, tys: Vec<TType>, name: str) -> i64 {
+    let i = 0u64
+    while i < tys.len() {
+        match thw_ty_name(w, tys[i].clone()) {
+            .Some(nm) => if nm == name { return i.to_i64() }
+            .None => ()
+        }
+        i += 1u64
+    }
+    -1i64
+}
+
+fn thw_count_name(w: ImportWorld, tys: Vec<TType>, name: str) -> u64 {
+    let count = 0u64
+    let i = 0u64
+    while i < tys.len() {
+        match thw_ty_name(w, tys[i].clone()) {
+            .Some(nm) => if nm == name { count += 1u64 }
+            .None => ()
+        }
+        i += 1u64
+    }
+    count
+}
+
+fn thw_new_iface(mut w: ImportWorld, name: str) -> EntityRef {
+    let e = default_entity()
+    e.logical_name = name.clone()
+    e.stamp = w.model.new_stamp()
+    e.tycon_repr = .FSharp {
+        kind: .Interface
+        cases: Vec.new<UnionCase>()
+        vslots: Vec.new<ValRef>()
+        rfields: Vec.new<RecdField>()
+    }
+    EntityRef.Local { id: add_entity_raw(mut w, e) }
+}
+
+fn thw_app(tcref: EntityRef, tinst: Vec<TType>) -> TType {
+    TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness: .WithoutNull }
+}
+
+test "type hierarchy walk: system super types and interfaces" {
+    provide { std.sys.Host } {
+        let w = thw_world()?
+        let int_ty = thw_sys_ty(w, "System.Int32", .Ambivalent)?
+        let str_ty = thw_sys_ty(w, "System.String", .Ambivalent)?
+
+        let int_all = all_super_types_of_type(w, .Yes, .Yes, int_ty.clone())?
+        assert thw_has_name(w, int_all.clone(), "Int32")
+        assert thw_has_name(w, int_all.clone(), "ValueType")
+        assert thw_has_name(w, int_all.clone(), "obj")
+        assert thw_has_name(w, int_all.clone(), "IComparable`1")
+        assert thw_has_name(w, int_all.clone(), "IEquatable`1")
+        assert thw_has_name(w, int_all.clone(), "IComparable")
+        assert thw_has_name(w, int_all.clone(), "IConvertible")
+        // Post-order: base types/interfaces before the derived type.
+        assert thw_index_of(w, int_all.clone(), "Int32") > thw_index_of(w, int_all.clone(), "ValueType")
+        assert thw_index_of(w, int_all.clone(), "ValueType") > thw_index_of(w, int_all.clone(), "obj")
+        assert thw_index_of(w, int_all.clone(), "Int32") > thw_index_of(w, int_all.clone(), "IComparable`1")
+
+        let int_ifs = all_interfaces_of_type(w, .Yes, .Yes, int_ty.clone())?
+        assert thw_has_name(w, int_ifs.clone(), "IComparable`1")
+        assert thw_has_name(w, int_ifs.clone(), "IEquatable`1")
+        assert thw_has_name(w, int_ifs.clone(), "IConvertible")
+        assert !thw_has_name(w, int_ifs.clone(), "Int32")
+        assert !thw_has_name(w, int_ifs.clone(), "ValueType")
+        assert !thw_has_name(w, int_ifs.clone(), "obj")
+        let ii = 0u64
+        while ii < int_ifs.len() {
+            assert is_interface_ty(w, int_ifs[ii].clone())
+            ii += 1u64
+        }
+
+        let str_all = all_super_types_of_type(w, .Yes, .Yes, str_ty.clone())?
+        assert thw_has_name(w, str_all.clone(), "String")
+        assert thw_has_name(w, str_all.clone(), "obj")
+        assert thw_has_name(w, str_all.clone(), "ICloneable")
+        assert thw_has_name(w, str_all.clone(), "seq`1")
+        assert thw_has_name(w, str_all.clone(), "IComparable`1")
+        assert thw_index_of(w, str_all.clone(), "String") > thw_index_of(w, str_all.clone(), "obj")
+        let str_ifs = all_interfaces_of_type(w, .Yes, .Yes, str_ty.clone())?
+        assert thw_has_name(w, str_ifs.clone(), "ICloneable")
+        assert !thw_has_name(w, str_ifs.clone(), "String")
+
+        // F# array: System.Array base, obj, and 1-D IList<T>.
+        let arr1 = mk_array_ty(w, 1u64, .Ambivalent, int_ty.clone())
+        let arr_all = all_super_types_of_type(w, .Yes, .Yes, arr1)?
+        assert thw_has_name(w, arr_all.clone(), "Array")
+        assert thw_has_name(w, arr_all.clone(), "obj")
+        assert thw_has_name(w, arr_all.clone(), "IList`1")
+        assert thw_has_name(w, arr_all.clone(), "ICloneable")
+        assert thw_index_of(w, arr_all.clone(), "Array") > thw_index_of(w, arr_all.clone(), "obj")
+
+        // Reference tuple: obj plus compiled Tuple`1 metadata interfaces.
+        let tup = TType.Tuple { is_struct: false, tys: thw_vec1(int_ty.clone()) }
+        let tup_all = all_super_types_of_type(w, .Yes, .Yes, tup)?
+        assert thw_has_name(w, tup_all.clone(), "obj")
+        assert thw_has_name(w, tup_all.clone(), "ITuple")
+        assert thw_has_name(w, tup_all.clone(), "IStructuralComparable")
+        let st_tup = TType.Tuple { is_struct: true, tys: thw_vec1(int_ty.clone()) }
+        let st_all = all_super_types_of_type(w, .Yes, .Yes, st_tup)?
+        assert thw_has_name(w, st_all.clone(), "ValueType")
+        assert thw_has_name(w, st_all.clone(), "obj")
+    }
+}
+
+test "type hierarchy walk: local interface and class chains, multi instantiations, cycles" {
+    provide { std.sys.Host } {
+        let w = thw_world()?
+        let int_ty = thw_sys_ty(w, "System.Int32", .Ambivalent)?
+        let str_ty = thw_sys_ty(w, "System.String", .Ambivalent)?
+
+        let ibase_ref = thw_new_iface(mut w, "IBase")
+        let ibase_ty = thw_app(ibase_ref.clone(), Vec.new<TType>())
+
+        let ider_e = default_entity()
+        ider_e.logical_name = "IDerived".clone()
+        ider_e.stamp = w.model.new_stamp()
+        ider_e.tycon_repr = .FSharp {
+            kind: .Interface
+            cases: Vec.new<UnionCase>()
+            vslots: Vec.new<ValRef>()
+            rfields: Vec.new<RecdField>()
+        }
+        let ider_ifs = Vec.with_capacity<(TType, bool)>(1u64)
+        ider_ifs.push((ibase_ty.clone(), false))
+        ider_e.tcaug.interfaces = ider_ifs
+        let ider_ref = EntityRef.Local { id: add_entity_raw(mut w, ider_e) }
+        let ider_ty = thw_app(ider_ref.clone(), Vec.new<TType>())
+
+        let impl_e = default_entity()
+        impl_e.logical_name = "Impl".clone()
+        impl_e.stamp = w.model.new_stamp()
+        impl_e.tycon_repr = .FSharp {
+            kind: .Class
+            cases: Vec.new<UnionCase>()
+            vslots: Vec.new<ValRef>()
+            rfields: Vec.new<RecdField>()
+        }
+        let impl_ifs = Vec.with_capacity<(TType, bool)>(1u64)
+        impl_ifs.push((ider_ty.clone(), false))
+        impl_e.tcaug.interfaces = impl_ifs
+        let impl_ref = EntityRef.Local { id: add_entity_raw(mut w, impl_e) }
+        let impl_ty = thw_app(impl_ref.clone(), Vec.new<TType>())
+
+        let impl_all = all_super_types_of_type(w, .Yes, .No, impl_ty.clone())?
+        assert thw_has_name(w, impl_all.clone(), "Impl")
+        assert thw_has_name(w, impl_all.clone(), "IDerived")
+        assert thw_has_name(w, impl_all.clone(), "IBase")
+        assert thw_has_name(w, impl_all.clone(), "obj")
+        assert thw_index_of(w, impl_all.clone(), "IDerived") < thw_index_of(w, impl_all.clone(), "Impl")
+        assert thw_index_of(w, impl_all.clone(), "IBase") < thw_index_of(w, impl_all.clone(), "IDerived")
+        assert thw_index_of(w, impl_all.clone(), "obj") < thw_index_of(w, impl_all.clone(), "IBase")
+
+        let impl_ifs_only = all_interfaces_of_type(w, .Yes, .Yes, impl_ty.clone())?
+        assert thw_has_name(w, impl_ifs_only.clone(), "IDerived")
+        assert thw_has_name(w, impl_ifs_only.clone(), "IBase")
+        assert !thw_has_name(w, impl_ifs_only.clone(), "Impl")
+
+        // Generic interface implemented twice at different instantiations.
+        let tp = thw_add_typar(mut w, "'T", Vec.new<TyparConstraint>())
+        let ibox_e = default_entity()
+        ibox_e.logical_name = "IBox`1".clone()
+        ibox_e.stamp = w.model.new_stamp()
+        ibox_e.typars = thw_vec1(tp)
+        ibox_e.tycon_repr = .FSharp {
+            kind: .Interface
+            cases: Vec.new<UnionCase>()
+            vslots: Vec.new<ValRef>()
+            rfields: Vec.new<RecdField>()
+        }
+        let ibox_ref = EntityRef.Local { id: add_entity_raw(mut w, ibox_e) }
+        let ibox_int = thw_app(ibox_ref.clone(), thw_vec1(int_ty.clone()))
+        let ibox_str = thw_app(ibox_ref.clone(), thw_vec1(str_ty.clone()))
+
+        let multi_e = default_entity()
+        multi_e.logical_name = "Multi".clone()
+        multi_e.stamp = w.model.new_stamp()
+        multi_e.tycon_repr = .FSharp {
+            kind: .Class
+            cases: Vec.new<UnionCase>()
+            vslots: Vec.new<ValRef>()
+            rfields: Vec.new<RecdField>()
+        }
+        let multi_ifs = Vec.with_capacity<(TType, bool)>(2u64)
+        multi_ifs.push((ibox_int.clone(), false))
+        multi_ifs.push((ibox_str.clone(), false))
+        multi_e.tcaug.interfaces = multi_ifs
+        let multi_ref = EntityRef.Local { id: add_entity_raw(mut w, multi_e) }
+        let multi_ty = thw_app(multi_ref, Vec.new<TType>())
+
+        let all_no = all_super_types_of_type(w, .No, .Yes, multi_ty.clone())?
+        assert thw_count_name(w, all_no, "IBox`1") == 1u64
+        let all_yes = all_super_types_of_type(w, .Yes, .Yes, multi_ty.clone())?
+        assert thw_count_name(w, all_yes.clone(), "IBox`1") == 2u64
+        let found_int = false
+        let found_str = false
+        let mi = 0u64
+        while mi < all_yes.len() {
+            match try_app_ty(w, all_yes[mi].clone()) {
+                .Some((tcref, tinst)) => {
+                    if tycon_ref_eq(w, tcref, ibox_ref.clone()) && tinst.len() == 1u64 {
+                        if type_equiv(w, tinst[0u64].clone(), int_ty.clone()) { found_int = true }
+                        if type_equiv(w, tinst[0u64].clone(), str_ty.clone()) { found_str = true }
+                    }
+                }
+                .None => ()
+            }
+            mi += 1u64
+        }
+        assert found_int
+        assert found_str
+
+        // Self-referential interface terminates and visits itself once.
+        let cyc_id = w.model.entities.len().to_u32()
+        let cyc_ref = EntityRef.Local { id: cyc_id }
+        let cyc_ty = thw_app(cyc_ref.clone(), Vec.new<TType>())
+        let cyc_e = default_entity()
+        cyc_e.logical_name = "ICycle".clone()
+        cyc_e.stamp = w.model.new_stamp()
+        cyc_e.tycon_repr = .FSharp {
+            kind: .Interface
+            cases: Vec.new<UnionCase>()
+            vslots: Vec.new<ValRef>()
+            rfields: Vec.new<RecdField>()
+        }
+        let cyc_ifs = Vec.with_capacity<(TType, bool)>(1u64)
+        cyc_ifs.push((cyc_ty.clone(), false))
+        cyc_e.tcaug.interfaces = cyc_ifs
+        let got_id = add_entity_raw(mut w, cyc_e)
+        assert got_id == cyc_id
+        let cyc_all = all_super_types_of_type(w, .Yes, .Yes, cyc_ty.clone())?
+        assert thw_count_name(w, cyc_all.clone(), "ICycle") == 1u64
+        assert thw_has_name(w, cyc_all.clone(), "obj")
+
+        // Typar Var walks coerces-to constraints and obj.
+        let target_ref = thw_new_iface(mut w, "ITarget")
+        let target_ty = thw_app(target_ref.clone(), Vec.new<TType>())
+        let cs = Vec.with_capacity<TyparConstraint>(1u64)
+        cs.push(.CoercesTo { ty: target_ty.clone() })
+        let vtp = thw_add_typar(mut w, "'v", cs)
+        let var_ty = TType.Var { typar: vtp, nullness: .WithoutNull }
+        let var_all = all_super_types_of_type(w, .Yes, .Yes, var_ty)?
+        assert thw_has_name(w, var_all.clone(), "ITarget")
+        assert thw_has_name(w, var_all.clone(), "obj")
+    }
+}
+
+test "type hierarchy walk: head type helpers and existence queries" {
+    provide { std.sys.Host } {
+        let w = thw_world()?
+        let int_ty = thw_sys_ty(w, "System.Int32", .Ambivalent)?
+        let int_ty_no_null = thw_sys_ty(w, "System.Int32", .WithoutNull)?
+        let str_ty = thw_sys_ty(w, "System.String", .Ambivalent)?
+        let int_ref = match try_app_ty(w, int_ty.clone()) {
+            .Some((tcref, _)) => tcref
+            .None => thw_core_ref("int")
+        }
+        let str_ref = match try_app_ty(w, str_ty.clone()) {
+            .Some((tcref, _)) => tcref
+            .None => thw_core_ref("string")
+        }
+
+        assert have_same_head_type(w, int_ty.clone(), int_ty_no_null.clone())
+        assert !have_same_head_type(w, int_ty.clone(), str_ty.clone())
+        assert !have_same_head_type(w, int_ty.clone(), TType.Tuple { is_struct: false, tys: thw_vec1(int_ty.clone()) })
+        assert !have_same_head_type(w, TType.Var { typar: 0u32, nullness: .WithoutNull }, int_ty.clone())
+
+        assert has_head_type(w, int_ref.clone(), int_ty.clone())
+        assert !has_head_type(w, str_ref.clone(), int_ty.clone())
+        assert has_head_type(w, str_ref.clone(), str_ty.clone())
+        assert !has_head_type(w, int_ref.clone(), TType.Tuple { is_struct: false, tys: thw_vec1(int_ty.clone()) })
+
+        let ibase_ref = thw_new_iface(mut w, "IBaseQ")
+        let ibase_ty = thw_app(ibase_ref.clone(), Vec.new<TType>())
+        let ider_e = default_entity()
+        ider_e.logical_name = "IDerivedQ".clone()
+        ider_e.stamp = w.model.new_stamp()
+        ider_e.tycon_repr = .FSharp {
+            kind: .Interface
+            cases: Vec.new<UnionCase>()
+            vslots: Vec.new<ValRef>()
+            rfields: Vec.new<RecdField>()
+        }
+        let ider_ifs = Vec.with_capacity<(TType, bool)>(1u64)
+        ider_ifs.push((ibase_ty.clone(), false))
+        ider_e.tcaug.interfaces = ider_ifs
+        let ider_ref = EntityRef.Local { id: add_entity_raw(mut w, ider_e) }
+        let ider_ty = thw_app(ider_ref.clone(), Vec.new<TType>())
+
+        assert exists_same_head_type_in_hierarchy(w, ider_ty.clone(), ibase_ty.clone())?
+        assert exists_same_head_type_in_hierarchy(w, ider_ty.clone(), ider_ty.clone())?
+        assert !exists_same_head_type_in_hierarchy(w, ider_ty.clone(), str_ty.clone())?
+        assert !exists_same_head_type_in_hierarchy(w, ider_ty.clone(), TType.Var { typar: 0u32, nullness: .WithoutNull })?
+
+        assert exists_head_type_in_entire_hierarchy(w, ider_ty.clone(), ibase_ref.clone())?
+        assert exists_head_type_in_entire_hierarchy(w, ider_ty.clone(), ider_ref.clone())?
+        assert !exists_head_type_in_entire_hierarchy(w, ider_ty.clone(), str_ref.clone())?
+        let valuetype_ty = thw_sys_ty(w, "System.ValueType", .Ambivalent)?
+        let valuetype_ref = match try_app_ty(w, valuetype_ty) {
+            .Some((tcref, _)) => tcref
+            .None => str_ref.clone()
+        }
+        assert exists_head_type_in_entire_hierarchy(w, int_ty.clone(), valuetype_ref)?
+        assert exists_head_type_in_entire_hierarchy(w, str_ty.clone(), str_ref.clone())?
+    }
+}
+
+test "type hierarchy walk: metadata import wrappers" {
+    provide { std.sys.Host } {
+        let w = thw_world()?
+        let scope = w.assemblies[1u64].scope
+        let int_ty = thw_sys_ty(w, "System.Int32", .Ambivalent)?
+
+        // Simple non-generic IL type: System.String.
+        let str_spec = il.ILTypeSpec {
+            type_ref: thw_il_tref("System.Runtime", "System.String")
+            generic_args: Vec.new<il.ILType>()
+        }
+        let str_il = il.ILType.Boxed { spec: str_spec }
+        let expected = import_il_type(w, Vec.new<TType>(), str_il.clone())?
+
+        let plain = import_il_type_from_metadata(
+            w,
+            scope.clone(),
+            Vec.new<TType>(),
+            Vec.new<TType>(),
+            str_il.clone(),
+        )?
+        assert type_equiv(w, plain.clone(), expected.clone())
+        match plain {
+            .App { tcref, nullness, .. } => {
+                assert thw_ref_name(w, tcref) == "string"
+                assert nullness is .Ambivalent
+            }
+            _ => assert false
+        }
+
+        let skip = import_il_type_from_metadata_skip_nullness(
+            w,
+            scope.clone(),
+            Vec.new<TType>(),
+            Vec.new<TType>(),
+            str_il.clone(),
+        )?
+        assert type_equiv(w, skip.clone(), expected.clone())
+
+        // Synthetic NullableAttribute(1) -> WithoutNull; (2) -> WithNull.
+        let attrs1 = thw_vec1(thw_nullable_attr(1u8))
+        let with1 = import_il_type_from_metadata_with_attrs(
+            w,
+            scope.clone(),
+            Vec.new<TType>(),
+            Vec.new<TType>(),
+            attrs1,
+            str_il.clone(),
+        )?
+        match with1 {
+            .App { tcref, nullness, .. } => {
+                assert thw_ref_name(w, tcref) == "string"
+                assert nullness is .WithoutNull
+            }
+            _ => assert false
+        }
+        let attrs2 = thw_vec1(thw_nullable_attr(2u8))
+        let with2 = import_il_type_from_metadata_with_attrs(
+            w,
+            scope.clone(),
+            Vec.new<TType>(),
+            Vec.new<TType>(),
+            attrs2,
+            str_il.clone(),
+        )?
+        match with2 {
+            .App { nullness, .. } => assert nullness is .WithNull
+            _ => assert false
+        }
+
+        // tinst + minst are concatenated: IEnumerable<TypeVar(0)> with minst=[int].
+        let arg = Vec.with_capacity<il.ILType>(1u64)
+        arg.push(il.ILType.TypeVar { index: 0u16 })
+        let enum_spec = il.ILTypeSpec {
+            type_ref: thw_il_tref("System.Runtime", "System.Collections.Generic.IEnumerable`1")
+            generic_args: arg
+        }
+        let enum_il = il.ILType.Boxed { spec: enum_spec }
+        let combined = thw_vec1(int_ty.clone())
+        let expected_gen = import_il_type(w, combined.clone(), enum_il.clone())?
+        let got_gen = import_il_type_from_metadata(
+            w,
+            scope.clone(),
+            Vec.new<TType>(),
+            combined.clone(),
+            enum_il.clone(),
+        )?
+        assert type_equiv(w, got_gen.clone(), expected_gen.clone())
+        let got_gen2 = import_il_type_from_metadata_skip_nullness(
+            w,
+            scope,
+            combined.clone(),
+            Vec.new<TType>(),
+            enum_il,
+        )?
+        assert type_equiv(w, got_gen2, expected_gen)
+    }
+}

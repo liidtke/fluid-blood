@@ -1,0 +1,666 @@
+/// Find unsolved, uninstantiated type variables.
+/// Port slice of `Checking/FindUnsolved.fs` over the M4/M5 typed-tree model.
+namespace check.m5
+
+/// Placeholder traversal environment; mirrors the reference `env` parameter.
+pub struct FindUnsolvedEnv {}
+
+pub fn FindUnsolvedEnv.empty() -> FindUnsolvedEnv {
+    FindUnsolvedEnv {}
+}
+
+/// Accumulated unsolved inference typars, in traversal order.
+/// The reference accumulates with `cenv.unsolved <- tp :: cenv.unsolved`
+/// and reverses once at the end, which is equivalent to appending here.
+/// Like the reference, no deduplication is performed.
+pub struct FindUnsolvedState {
+    pub unsolved: Vec<u32>
+}
+
+pub fn FindUnsolvedState.empty() -> FindUnsolvedState {
+    FindUnsolvedState { unsolved: Vec.new<u32>() }
+}
+
+fn fnu_range_is_zero(r: typed.tt.PRange) -> bool {
+    (r.file == "" || r.file == "unknown")
+        && r.start_line == 1
+        && r.start_col == 0
+        && r.end_line == 1
+        && r.end_col == 0
+}
+
+fn fnu_measure_normalize(w: typed.tt.ImportWorld, m: typed.tt.Measure) -> typed.tt.Measure {
+    let ex = typed.tt.measure_exponents(w, m)
+    if ex.vars.len() == 0u64 && ex.consts.len() == 0u64 {
+        return typed.tt.Measure.One
+    }
+    if ex.vars.len() == 1u64 && ex.consts.len() == 0u64
+        && ex.vars[0u64].1.numerator == 1i64
+        && ex.vars[0u64].1.denominator == 1i64 {
+        return typed.tt.Measure.Var { typar: ex.vars[0u64].0 }
+    }
+    let acc: typed.tt.Measure = typed.tt.Measure.One
+    let ci = ex.consts.len()
+    while ci > 0u64 {
+        ci -= 1u64
+        let p = ex.consts[ci]
+        acc = typed.tt.Measure.Prod {
+            left: Box.new(typed.tt.Measure.RationalPower {
+                arg: Box.new(typed.tt.Measure.Const { entity: p.0.clone() })
+                power: p.1
+            })
+            right: Box.new(acc)
+        }
+    }
+    let vi = ex.vars.len()
+    while vi > 0u64 {
+        vi -= 1u64
+        let p = ex.vars[vi]
+        acc = typed.tt.Measure.Prod {
+            left: Box.new(typed.tt.Measure.RationalPower {
+                arg: Box.new(typed.tt.Measure.Var { typar: p.0 })
+                power: p.1
+            })
+            right: Box.new(acc)
+        }
+    }
+    acc
+}
+
+/// Mirrors `tryNormalizeMeasureInType`: when a type is `Measure.Var v` and
+/// `v` has a measure solution, replace that solution by its exponent-normalized
+/// form in the model. Returns the original type value.
+fn fnu_try_normalize_measure_in_type(
+    mut w: typed.tt.ImportWorld,
+    ty: typed.tt.TType,
+) -> typed.tt.TType {
+    match ty.clone() {
+        .Measure { measure } => {
+            match measure {
+                .Var { typar } => {
+                    let td = w.model.typar(typar)
+                    match td.solution.clone() {
+                        .Some(.Measure { measure: ms }) => {
+                            let norm = fnu_measure_normalize(w, ms)
+                            td.solution = Option.Some(typed.tt.TType.Measure { measure: norm })
+                            w.model.set_typar(typar, td)
+                            ty.clone()
+                        }
+                        _ => ty.clone()
+                    }
+                }
+                _ => ty.clone()
+            }
+        }
+        _ => ty.clone()
+    }
+}
+
+/// Walk a type, collecting free flexible typars. Rigid typars are excluded.
+/// Typars with an unset (range0) ident range receive `fallback`.
+fn fnu_acc_ty(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    fallback: typed.tt.PRange,
+    ty: typed.tt.TType,
+) {
+    let normalized = fnu_try_normalize_measure_in_type(mut w, ty)
+    let fvs = typed.tt.free_in_type(w, normalized)
+    for tp in fvs.free_typars {
+        let td = w.model.typar(tp)
+        if !typed.tt.typar_is_rigid(td.clone()) {
+            if fnu_range_is_zero(td.id.range.clone()) {
+                let ident = td.id.clone()
+                ident.range = fallback.clone()
+                td.id = ident
+                w.model.set_typar(tp, td)
+            }
+            state.unsolved.push(tp)
+        }
+    }
+    let _ = env
+}
+
+/// Walk a list of type arguments, collecting type variables.
+fn fnu_acc_type_inst(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    fallback: typed.tt.PRange,
+    tys: Vec<typed.tt.TType>,
+) {
+    for ty in tys {
+        fnu_acc_ty(mut w, env, mut state, fallback.clone(), ty)
+    }
+}
+
+/// Walk a list of expressions, collecting type variables.
+fn fnu_acc_exprs(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    exprs: Vec<typed.tt.Expr>,
+) {
+    for e in exprs {
+        fnu_acc_expr(mut w, env, mut state, e)
+    }
+}
+
+/// Walk match targets, collecting type variables.
+fn fnu_acc_targets(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    targets: Vec<typed.tt.DecisionTreeTarget>,
+) {
+    for t in targets {
+        fnu_acc_expr(mut w, env, mut state, t.target_expr.clone())
+    }
+}
+
+/// Walk a discriminator, collecting type variables.
+fn fnu_acc_discrim(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    fallback: typed.tt.PRange,
+    d: typed.tt.DecisionTreeTest,
+) {
+    match d {
+        .UnionCase { tinst, .. } => {
+            fnu_acc_type_inst(mut w, env, mut state, fallback, tinst)
+        }
+        .ArrayLength { ty, .. } => {
+            fnu_acc_ty(mut w, env, mut state, fallback, ty)
+        }
+        .Const { .. } | .IsNull => ()
+        .IsInst { source, target } => {
+            fnu_acc_ty(mut w, env, mut state, fallback.clone(), source)
+            fnu_acc_ty(mut w, env, mut state, fallback, target)
+        }
+    }
+}
+
+/// Walk a decision tree, collecting type variables.
+fn fnu_acc_decision_tree(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    dtree: typed.tt.DecisionTree,
+) {
+    match dtree {
+        .Success { results, .. } => {
+            fnu_acc_exprs(mut w, env, mut state, results)
+        }
+        .Bind { binding, body } => {
+            fnu_acc_bind(mut w, env, mut state, binding)
+            fnu_acc_decision_tree(mut w, env, mut state, body.get().clone())
+        }
+        .Switch { input, cases, default_opt, range } => {
+            fnu_acc_expr(mut w, env, mut state, input)
+            for c in cases {
+                fnu_acc_discrim(mut w, env, mut state, range.clone(), c.discriminator.clone())
+                fnu_acc_decision_tree(mut w, env, mut state, c.case_tree.clone())
+            }
+            match default_opt {
+                .Some(dflt) => {
+                    fnu_acc_decision_tree(mut w, env, mut state, dflt.get().clone())
+                }
+                .None => ()
+            }
+        }
+    }
+}
+
+/// Walk a trait constraint info: argument/target types, return type, then support types.
+fn fnu_acc_trait_info(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    fallback: typed.tt.PRange,
+    info: typed.tt.TraitConstraintInfo,
+) {
+    fnu_acc_type_inst(mut w, env, mut state, fallback.clone(), info.obj_and_arg_tys.clone())
+    match info.return_ty.clone() {
+        .Some(ty) => fnu_acc_ty(mut w, env, mut state, fallback.clone(), ty),
+        .None => ()
+    }
+    for ty in info.support_tys {
+        fnu_acc_ty(mut w, env, mut state, fallback.clone(), ty.clone())
+    }
+}
+
+/// Walk typar constraints, collecting type variables in their type payloads.
+fn fnu_acc_constraint(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    fallback: typed.tt.PRange,
+    c: typed.tt.TyparConstraint,
+) {
+    match c {
+        .CoercesTo { ty } => {
+            fnu_acc_ty(mut w, env, mut state, fallback, ty)
+        }
+        .DefaultsTo { ty, .. } => {
+            fnu_acc_ty(mut w, env, mut state, fallback, ty)
+        }
+        .MayResolveMember { info } => {
+            fnu_acc_trait_info(mut w, env, mut state, fallback, info)
+        }
+        .IsEnum { ty } => {
+            fnu_acc_ty(mut w, env, mut state, fallback, ty)
+        }
+        .IsDelegate { aty, bty } => {
+            fnu_acc_ty(mut w, env, mut state, fallback.clone(), aty)
+            fnu_acc_ty(mut w, env, mut state, fallback, bty)
+        }
+        .SimpleChoice { tys } => {
+            fnu_acc_type_inst(mut w, env, mut state, fallback, tys)
+        }
+        .SupportsNull
+        | .NotSupportsNull
+        | .IsNonNullableStruct
+        | .IsReferenceType
+        | .RequiresDefaultConstructor
+        | .SupportsComparison
+        | .SupportsEquality
+        | .IsUnmanaged
+        | .AllowsRefStruct => ()
+    }
+}
+
+fn fnu_acc_constraints(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    fallback: typed.tt.PRange,
+    cs: Vec<typed.tt.TyparConstraint>,
+) {
+    for c in cs {
+        fnu_acc_constraint(mut w, env, mut state, fallback.clone(), c)
+    }
+}
+
+/// Walk an operation, collecting type variables.
+fn fnu_acc_op(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    op: typed.tt.TOp,
+    tyargs: Vec<typed.tt.TType>,
+    args: Vec<typed.tt.Expr>,
+    fallback: typed.tt.PRange,
+) {
+    fnu_acc_type_inst(mut w, env, mut state, fallback.clone(), tyargs)
+    fnu_acc_exprs(mut w, env, mut state, args)
+    match op {
+        .ILCall { encl_type_inst, meth_inst, ret_types, .. } => {
+            fnu_acc_type_inst(mut w, env, mut state, fallback.clone(), encl_type_inst)
+            fnu_acc_type_inst(mut w, env, mut state, fallback.clone(), meth_inst)
+            fnu_acc_type_inst(mut w, env, mut state, fallback, ret_types)
+        }
+        .TraitCall { info } => {
+            fnu_acc_trait_info(mut w, env, mut state, fallback, info)
+        }
+        .ILAsm { ret_types, .. } => {
+            fnu_acc_type_inst(mut w, env, mut state, fallback, ret_types)
+        }
+        _ => ()
+    }
+}
+
+/// Walk object-expression methods, collecting type variables.
+fn fnu_acc_method(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    method: typed.tt.ObjExprMethod,
+) {
+    for group in method.method_params.clone() {
+        for v in group {
+            fnu_acc_val(mut w, env, mut state, v)
+        }
+    }
+    fnu_acc_expr(mut w, env, mut state, method.method_body.clone())
+}
+
+fn fnu_acc_methods(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    methods: Vec<typed.tt.ObjExprMethod>,
+) {
+    for m in methods {
+        fnu_acc_method(mut w, env, mut state, m)
+    }
+}
+
+fn fnu_acc_intf_impl(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    fallback: typed.tt.PRange,
+    ty: typed.tt.TType,
+    overrides: Vec<typed.tt.ObjExprMethod>,
+) {
+    fnu_acc_ty(mut w, env, mut state, fallback, ty)
+    fnu_acc_methods(mut w, env, mut state, overrides)
+}
+
+fn fnu_acc_intf_impls(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    fallback: typed.tt.PRange,
+    impls: Vec<(typed.tt.TType, Vec<typed.tt.ObjExprMethod>)>,
+) {
+    for impl in impls {
+        fnu_acc_intf_impl(
+            mut w,
+            env,
+            mut state,
+            fallback.clone(),
+            impl.0.clone(),
+            impl.1.clone(),
+        )
+    }
+}
+
+/// Walk lambdas/tylambdas, collecting type variables.
+/// Note: the reference's arity-directed `destLambdaWithValReprInfo`
+/// flattening of nested lambdas is approximated by walking the stored lambda
+/// node and its body recursively.
+fn fnu_acc_lambdas(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    expr: typed.tt.Expr,
+    expr_ty: typed.tt.TType,
+) {
+    match expr.clone() {
+        .TyChoose { body, .. } => {
+            fnu_acc_lambdas(mut w, env, mut state, body, expr_ty)
+        }
+        .Lambda { ctor_this, base_val, val_params, body, ty } => {
+            fnu_acc_ty(mut w, env, mut state, typed.tt.PRange.dummy(), ty)
+            for v in val_params {
+                fnu_acc_val(mut w, env, mut state, v)
+            }
+            match base_val {
+                .Some(v) => fnu_acc_val(mut w, env, mut state, v),
+                .None => ()
+            }
+            match ctor_this {
+                .Some(v) => fnu_acc_val(mut w, env, mut state, v),
+                .None => ()
+            }
+            fnu_acc_expr(mut w, env, mut state, body)
+        }
+        .TyLambda { body, ty, .. } => {
+            fnu_acc_ty(mut w, env, mut state, typed.tt.PRange.dummy(), ty)
+            fnu_acc_expr(mut w, env, mut state, body)
+        }
+        _ => {
+            let _ = expr_ty
+            fnu_acc_expr(mut w, env, mut state, expr)
+        }
+    }
+}
+
+/// Walk attributes, collecting type variables.
+fn fnu_acc_attrib(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    attrib: typed.tt.Attrib,
+) {
+    match attrib {
+        .Attrib { unnamed_args, prop_val, range, .. } => {
+            for arg in unnamed_args {
+                match arg {
+                    .AttribExpr { source, evaluated } => {
+                        fnu_acc_expr(mut w, env, mut state, source)
+                        fnu_acc_expr(mut w, env, mut state, evaluated)
+                    }
+                }
+            }
+            for prop in prop_val {
+                match prop.value.clone() {
+                    .AttribExpr { source, evaluated } => {
+                        fnu_acc_expr(mut w, env, mut state, source)
+                        fnu_acc_expr(mut w, env, mut state, evaluated)
+                    }
+                }
+                fnu_acc_ty(mut w, env, mut state, range.clone(), prop.ty.clone())
+            }
+        }
+    }
+}
+
+fn fnu_acc_attribs(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    attribs: Vec<typed.tt.Attrib>,
+) {
+    for a in attribs {
+        fnu_acc_attrib(mut w, env, mut state, a)
+    }
+}
+
+fn fnu_acc_arg_repr_info(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    info: typed.tt.ArgReprInfo,
+) {
+    fnu_acc_attribs(mut w, env, mut state, info.attribs.clone())
+}
+
+fn fnu_acc_val_repr_info(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    info: typed.tt.ValReprInfo,
+) {
+    for group in info.args.clone() {
+        for arg in group {
+            fnu_acc_arg_repr_info(mut w, env, mut state, arg.clone())
+        }
+    }
+    fnu_acc_arg_repr_info(mut w, env, mut state, info.result.clone())
+}
+
+/// Walk a value, collecting type variables from its attributes, repr info and type.
+fn fnu_acc_val(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    id: u32,
+) {
+    let v = w.model.val_(id)
+    fnu_acc_attribs(mut w, env, mut state, v.attribs.clone())
+    match v.val_repr_info.clone() {
+        .Some(info) => fnu_acc_val_repr_info(mut w, env, mut state, info),
+        .None => ()
+    }
+    fnu_acc_ty(mut w, env, mut state, v.range.clone(), v.ty.clone())
+}
+
+/// Walk a binding, collecting type variables.
+fn fnu_acc_bind(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    bind: typed.tt.Binding,
+) {
+    fnu_acc_val(mut w, env, mut state, bind.var)
+    let v = w.model.val_(bind.var)
+    fnu_acc_lambdas(mut w, env, mut state, bind.expr.clone(), v.ty.clone())
+}
+
+fn fnu_acc_binds(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    binds: Vec<typed.tt.Binding>,
+) {
+    for b in binds {
+        fnu_acc_bind(mut w, env, mut state, b)
+    }
+}
+
+/// Walk an expression, collecting type variables.
+fn fnu_acc_expr(
+    mut w: typed.tt.ImportWorld,
+    env: FindUnsolvedEnv,
+    mut state: FindUnsolvedState,
+    expr: typed.tt.Expr,
+) {
+    match expr.clone() {
+        .Sequential { e1, e2, .. } => {
+            fnu_acc_expr(mut w, env, mut state, e1)
+            fnu_acc_expr(mut w, env, mut state, e2)
+        }
+        .Let { binding, body } => {
+            fnu_acc_bind(mut w, env, mut state, binding)
+            fnu_acc_expr(mut w, env, mut state, body)
+        }
+        .Const { ty, .. } => {
+            fnu_acc_ty(mut w, env, mut state, typed.tt.PRange.dummy(), ty)
+        }
+        .Val { .. } => ()
+        .Quote { expr: ast, ty } => {
+            fnu_acc_expr(mut w, env, mut state, ast)
+            fnu_acc_ty(mut w, env, mut state, typed.tt.PRange.dummy(), ty)
+        }
+        .Obj { ty, ctor_call, overrides, interfaces, .. } => {
+            fnu_acc_ty(mut w, env, mut state, typed.tt.PRange.dummy(), ty)
+            fnu_acc_expr(mut w, env, mut state, ctor_call)
+            fnu_acc_methods(mut w, env, mut state, overrides)
+            fnu_acc_intf_impls(
+                mut w,
+                env,
+                mut state,
+                typed.tt.PRange.dummy(),
+                interfaces,
+            )
+        }
+        .Op { op, type_args, args } => {
+            fnu_acc_op(
+                mut w,
+                env,
+                mut state,
+                op,
+                type_args,
+                args,
+                typed.tt.PRange.dummy(),
+            )
+        }
+        .App { func, formal_type, type_args, args } => {
+            fnu_acc_ty(mut w, env, mut state, typed.tt.PRange.dummy(), formal_type)
+            fnu_acc_type_inst(mut w, env, mut state, typed.tt.PRange.dummy(), type_args)
+            fnu_acc_expr(mut w, env, mut state, func)
+            fnu_acc_exprs(mut w, env, mut state, args)
+        }
+        .Lambda { ty, .. } => {
+            fnu_acc_lambdas(mut w, env, mut state, expr, ty)
+        }
+        .TyLambda { ty, .. } => {
+            // Reference accExpr calls accTy bodyTy, then accLambdas calls it again.
+            fnu_acc_ty(mut w, env, mut state, typed.tt.PRange.dummy(), ty.clone())
+            fnu_acc_lambdas(mut w, env, mut state, expr, ty)
+        }
+        .TyChoose { body, .. } => {
+            fnu_acc_expr(mut w, env, mut state, body)
+        }
+        .Match { decision, targets, ty } => {
+            fnu_acc_ty(mut w, env, mut state, typed.tt.PRange.dummy(), ty)
+            fnu_acc_decision_tree(mut w, env, mut state, decision)
+            fnu_acc_targets(mut w, env, mut state, targets)
+        }
+        .LetRec { bindings, body } => {
+            fnu_acc_binds(mut w, env, mut state, bindings)
+            fnu_acc_expr(mut w, env, mut state, body)
+        }
+        .StaticOptimization { constraints, expr, alt_expr } => {
+            fnu_acc_expr(mut w, env, mut state, expr)
+            fnu_acc_expr(mut w, env, mut state, alt_expr)
+            for c in constraints {
+                match c {
+                    .TTyconEqualsTycon { ty1, ty2 } => {
+                        fnu_acc_ty(mut w, env, mut state, typed.tt.PRange.dummy(), ty1)
+                        fnu_acc_ty(mut w, env, mut state, typed.tt.PRange.dummy(), ty2)
+                    }
+                    .TTyconIsStruct { ty } => {
+                        fnu_acc_ty(mut w, env, mut state, typed.tt.PRange.dummy(), ty)
+                    }
+                }
+            }
+        }
+        .WitnessArg { trait_info } => {
+            fnu_acc_trait_info(
+                mut w,
+                env,
+                mut state,
+                typed.tt.PRange.dummy(),
+                trait_info,
+            )
+        }
+    }
+}
+
+/// Find unsolved flexible inference typars in an expression, optionally also in an extra type.
+/// Returns ids in the reference accumulation order (final `List.rev` order).
+pub fn find_unsolved(
+    mut w: typed.tt.ImportWorld,
+    expr: typed.tt.Expr,
+    ty: Option<typed.tt.TType>,
+) -> Vec<u32> {
+    let env = FindUnsolvedEnv.empty()
+    let state = FindUnsolvedState.empty()
+    fnu_acc_expr(mut w, env, mut state, expr)
+    match ty {
+        .Some(t) => fnu_acc_ty(mut w, env, mut state, typed.tt.PRange.dummy(), t),
+        .None => ()
+    }
+    state.unsolved
+}
+
+pub fn find_unsolved_expr(mut w: typed.tt.ImportWorld, expr: typed.tt.Expr) -> Vec<u32> {
+    find_unsolved(mut w, expr, Option.None)
+}
+
+/// Find unsolved flexible inference typars in a list of types.
+pub fn find_unsolved_types(mut w: typed.tt.ImportWorld, tys: Vec<typed.tt.TType>) -> Vec<u32> {
+    let env = FindUnsolvedEnv.empty()
+    let state = FindUnsolvedState.empty()
+    fnu_acc_type_inst(mut w, env, mut state, typed.tt.PRange.dummy(), tys)
+    state.unsolved
+}
+
+/// Find unsolved flexible inference typars in one type, using an explicit fallback range.
+pub fn find_unsolved_ty(
+    mut w: typed.tt.ImportWorld,
+    ty: typed.tt.TType,
+    fallback: typed.tt.PRange,
+) -> Vec<u32> {
+    let env = FindUnsolvedEnv.empty()
+    let state = FindUnsolvedState.empty()
+    fnu_acc_ty(mut w, env, mut state, fallback, ty)
+    state.unsolved
+}
+
+/// Find unsolved flexible inference typars in typar constraints.
+pub fn find_unsolved_constraints(
+    mut w: typed.tt.ImportWorld,
+    cs: Vec<typed.tt.TyparConstraint>,
+    fallback: typed.tt.PRange,
+) -> Vec<u32> {
+    let env = FindUnsolvedEnv.empty()
+    let state = FindUnsolvedState.empty()
+    fnu_acc_constraints(mut w, env, mut state, fallback, cs)
+    state.unsolved
+}

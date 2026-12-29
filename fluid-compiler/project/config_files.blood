@@ -1,0 +1,223 @@
+/// Reading `global.json` and `NuGet.config` files for project/solution builds.
+namespace project
+
+@derive(Eq, Show)
+pub struct GlobalJsonInfo {
+    pub file: Option<str>
+    pub sdk_version: Option<str>
+    pub roll_forward: Option<str>
+    pub allow_prerelease: Option<bool>
+    pub errors: Vec<ProjectError>
+}
+
+pub fn GlobalJsonInfo.none() -> GlobalJsonInfo {
+    GlobalJsonInfo {
+        file: Option.None
+        sdk_version: Option.None
+        roll_forward: Option.None
+        allow_prerelease: Option.None
+        errors: Vec.new<ProjectError>()
+    }
+}
+
+fn cfg_walk_find(dir: str, names: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    let cur = dir.clone()
+    let guard = 0u32
+    while guard < 128u32 {
+        for name in names.clone() {
+            let cand = x_join_path(cur.clone(), name)
+            if x_safe_exists(cand.clone()) { return Option.Some(std.path.normalize(cand)) }
+        }
+        let parent = x_parent_dir(cur.clone())
+        if parent == cur || parent == "." { return Option.None }
+        cur = parent
+        guard += 1u32
+    }
+    Option.None
+}
+
+fn cfg_read_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        Option.Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => Option.None
+        std.Malformed { .. } => Option.None
+    }
+}
+
+/// Parse an explicit `global.json` file. Missing file yields `none`.
+pub fn load_global_json_file(path: str) -> GlobalJsonInfo needs { std.sys.Fs } {
+    let info = GlobalJsonInfo.none()
+    let abs = std.path.normalize(x_slashes(path))
+    if !x_safe_exists(abs.clone()) { return info }
+    let text = match cfg_read_text(abs.clone()) {
+        .Some(t) => t
+        .None => {
+            info.errors.push(ProjectError.make(abs.clone(), 0u32, 0u32, "global.json".clone(), "cannot read global.json"))
+            return info
+        }
+    }
+    let bytes = std.bytes.of_str(text.clone())
+    try {
+        let c = std.json.Cursor.new(bytes)
+        if !(c.kind()? is .Object) {
+            info.errors.push(ProjectError.make(abs.clone(), 1u32, 1u32, "global.json".clone(), "global.json root must be an object"))
+            return info
+        }
+        info.file = Option.Some(abs.clone())
+        let sdk = c.get_field("sdk")?
+        match sdk {
+            .Some(sc) => {
+                info.sdk_version = sc.opt_str("version")?
+                info.roll_forward = sc.opt_str("rollForward")?
+                info.allow_prerelease = sc.opt_bool("allowPrerelease")?
+            }
+            .None => ()
+        }
+    } catch {
+        std.json.Bad { .. } => {
+            info.file = Option.Some(abs.clone())
+            info.errors.push(ProjectError.make(abs.clone(), 0u32, 0u32, "global.json".clone(), "invalid JSON in global.json"))
+        }
+    }
+    info
+}
+
+/// Find and parse the nearest `global.json` at or above `dir`.
+pub fn load_global_json(dir: str) -> GlobalJsonInfo needs { std.sys.Fs } {
+    match cfg_walk_find(dir, ["global.json".clone()]) {
+        .Some(p) => load_global_json_file(p)
+        .None => GlobalJsonInfo.none()
+    }
+}
+
+@derive(Eq, Show)
+pub struct PackageSource {
+    pub key: str
+    pub value: str
+}
+
+@derive(Eq, Show)
+pub struct NuGetConfig {
+    pub file: Option<str>
+    pub sources: Vec<PackageSource>
+    pub has_credentials: bool
+    pub clear_sources_seen: bool
+    pub errors: Vec<ProjectError>
+}
+
+pub fn NuGetConfig.none() -> NuGetConfig {
+    NuGetConfig {
+        file: Option.None
+        sources: Vec.new<PackageSource>()
+        has_credentials: false
+        clear_sources_seen: false
+        errors: Vec.new<ProjectError>()
+    }
+}
+
+fn cfg_source_index(sources: Vec<PackageSource>, key: str) -> Option<u64> {
+    let i = 0u64
+    while i < sources.len() {
+        if x_str_eq_ci(sources[i].key.clone(), key.clone()) { return Option.Some(i) }
+        i += 1u64
+    }
+    Option.None
+}
+
+fn cfg_remove_source(sources: Vec<PackageSource>, key: str) -> Vec<PackageSource> {
+    let out = Vec.new<PackageSource>()
+    for s in sources {
+        if !x_str_eq_ci(s.key.clone(), key.clone()) { out.push(s.clone()) }
+    }
+    out
+}
+
+/// Parse an explicit `NuGet.config` file.
+pub fn load_nuget_config_file(path: str) -> NuGetConfig needs { std.sys.Fs } {
+    let cfg = NuGetConfig.none()
+    let abs = std.path.normalize(x_slashes(path))
+    if !x_safe_exists(abs.clone()) { return cfg }
+    let text = match cfg_read_text(abs.clone()) {
+        .Some(t) => t
+        .None => {
+            cfg.errors.push(ProjectError.make(abs.clone(), 0u32, 0u32, "NuGet.config".clone(), "cannot read NuGet.config"))
+            return cfg
+        }
+    }
+    let doc = match parse_xml(text) {
+        .Ok(d) => d
+        .Err(e) => {
+            cfg.errors.push(ProjectError.make(abs.clone(), e.line, e.col, "NuGet.config".clone(), e.message.clone()))
+            return cfg
+        }
+    }
+    cfg.file = Option.Some(abs.clone())
+    let root = doc.root
+    if !x_str_eq_ci(doc.local_name(root), "configuration") {
+        cfg.errors.push(ProjectError.make(abs.clone(), doc.node_line(root), doc.node_col(root), "NuGet.config".clone(), "root element must be <configuration>"))
+        return cfg
+    }
+    for c in doc.element_children(root) {
+        let name = doc.local_name(c)
+        let low = std.text.ascii_lower_str(name.clone())
+        if low == "packagesources" {
+            for e in doc.element_children(c) {
+                let ename = doc.local_name(e)
+                let elow = std.text.ascii_lower_str(ename.clone())
+                if elow == "clear" {
+                    cfg.sources = Vec.new<PackageSource>()
+                    cfg.clear_sources_seen = true
+                } else if elow == "add" {
+                    let key = doc.attr_ci(e, "key")
+                    let value = doc.attr_ci(e, "value")
+                    if key.is_some() && value.is_some() {
+                        let k = key ?? ""
+                        let v = value ?? ""
+                        if cfg_source_index(cfg.sources.clone(), k.clone()).is_none() {
+                            cfg.sources.push(PackageSource { key: k, value: v })
+                        }
+                    }
+                } else if elow == "remove" {
+                    match doc.attr_ci(e, "key") {
+                        .Some(k) => cfg.sources = cfg_remove_source(cfg.sources, k)
+                        .None => ()
+                    }
+                }
+            }
+        } else if low == "packagesourcecredentials" {
+            if doc.element_children(c).len() > 0u64 {
+                cfg.has_credentials = true
+            }
+        }
+    }
+    cfg
+}
+
+/// Find and parse the nearest `NuGet.config`/`nuget.config` at or above `dir`.
+pub fn load_nuget_config(dir: str) -> NuGetConfig needs { std.sys.Fs } {
+    match cfg_walk_find(dir, ["NuGet.config".clone(), "nuget.config".clone()]) {
+        .Some(p) => load_nuget_config_file(p)
+        .None => NuGetConfig.none()
+    }
+}
+
+/// Snapshot of config files visible to a project directory.
+pub struct DirConfig {
+    pub global_json: GlobalJsonInfo
+    pub nuget: NuGetConfig
+}
+
+pub fn load_dir_config(dir: str) -> DirConfig needs { std.sys.Fs } {
+    DirConfig {
+        global_json: load_global_json(dir.clone())
+        nuget: load_nuget_config(dir)
+    }
+}
+
+pub fn DirConfig.errors(c: DirConfig) -> Vec<ProjectError> {
+    let out = Vec.new<ProjectError>()
+    for e in c.global_json.errors { out.push(e.clone()) }
+    for e in c.nuget.errors { out.push(e.clone()) }
+    out
+}

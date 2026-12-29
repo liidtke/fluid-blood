@@ -1,0 +1,36 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(1167,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(1172,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(1204,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(1209,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(1214,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(1219,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(1255,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(1260,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(1300,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(2095,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(2100,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(2131,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(2136,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(2141,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(2146,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(2199,9): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(2299,35): error FS0041: A unique overload for method 'Take' could not be determined based on type information prior to this program point. A type annotation may be needed.Known type of argument: 'aCandidates: - (extension) Enumerable.Take<'TSource>(count: int) : 'TSource seq - (extension) Enumerable.Take<'TSource>(range: Range) : 'TSource seq - (extension) Queryable.Take<'TSource>(count: int) : IQueryable<'TSource> - (extension) Queryable.Take<'TSource>(range: Range) : IQueryable<'TSource>
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/queriesOverIQueryable/test.fsx(2338,90): error FS0041: A unique overload for method 'Take' could not be determined based on type information prior to this program point. A type annotation may be needed.Known types of arguments: 'a * 'c when 'a :> IQueryable<'b>Candidates: - Queryable.Take<'TSource>(source: IQueryable<'TSource>, count: int) : IQueryable<'TSource> - Queryable.Take<'TSource>(source: IQueryable<'TSource>, range: Range) : IQueryable<'TSource>

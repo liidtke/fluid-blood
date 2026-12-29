@@ -1,0 +1,577 @@
+/// Well-known type reference lookup over `ImportWorld` (slice of `TcGlobals.fs`
+/// `tryFindSysTyconRef` / well-known type fields). Uses the `ImportWorld` model so
+/// references can be resolved without a full checker; aggregate fields are stored as
+/// `Option<EntityRef>` and include only entities actually present in the imported world.
+namespace typed
+
+/// Name of the imported F# Core assembly (or the canonical default).
+pub fn fsharp_core_assembly_name(w: typed.tt.ImportWorld) -> str {
+    match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+}
+
+namespace typed.tt
+
+// ---------------------------------------------------------------------------
+// Path helpers
+// ---------------------------------------------------------------------------
+
+fn wk_path1(a: str) -> Vec<str> {
+    let out = Vec.with_capacity<str>(1u64)
+    out.push(a.clone())
+    out
+}
+
+fn wk_path2(a: str, b: str) -> Vec<str> {
+    let out = Vec.with_capacity<str>(2u64)
+    out.push(a.clone())
+    out.push(b.clone())
+    out
+}
+
+fn wk_path3(a: str, b: str, c: str) -> Vec<str> {
+    let out = Vec.with_capacity<str>(3u64)
+    out.push(a.clone())
+    out.push(b.clone())
+    out.push(c.clone())
+    out
+}
+
+fn wk_path4(a: str, b: str, c: str, d: str) -> Vec<str> {
+    let out = Vec.with_capacity<str>(4u64)
+    out.push(a.clone())
+    out.push(b.clone())
+    out.push(c.clone())
+    out.push(d.clone())
+    out
+}
+
+fn wk_sys_path(name: str) -> Vec<str> {
+    wk_path2("System".clone(), name.clone())
+}
+
+fn wk_sys_generic_path(name: str) -> Vec<str> {
+    wk_path4("System".clone(), "Collections".clone(), "Generic".clone(), name.clone())
+}
+
+fn wk_sys_collections_path(name: str) -> Vec<str> {
+    wk_path3("System".clone(), "Collections".clone(), name.clone())
+}
+
+fn wk_sys_tasks_path(name: str) -> Vec<str> {
+    wk_path4("System".clone(), "Threading".clone(), "Tasks".clone(), name.clone())
+}
+
+fn wk_core_path(name: str) -> Vec<str> {
+    wk_path4("Microsoft".clone(), "FSharp".clone(), "Core".clone(), name.clone())
+}
+
+fn wk_collections_path(name: str) -> Vec<str> {
+    wk_path4("Microsoft".clone(), "FSharp".clone(), "Collections".clone(), name.clone())
+}
+
+fn wk_control_path(name: str) -> Vec<str> {
+    wk_path4("Microsoft".clone(), "FSharp".clone(), "Control".clone(), name.clone())
+}
+
+fn wk_quotations_path(name: str) -> Vec<str> {
+    wk_path4("Microsoft".clone(), "FSharp".clone(), "Quotations".clone(), name.clone())
+}
+
+// ---------------------------------------------------------------------------
+// Assembly and path/ref helpers
+// ---------------------------------------------------------------------------
+
+pub fn primary_assembly_name(w: ImportWorld) -> str {
+    match w.primary_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => {
+            let i = 0u64
+            while i < w.assemblies.len() {
+                if !w.assemblies[i].is_fsharp {
+                    return w.assemblies[i].name.clone()
+                }
+                i += 1u64
+            }
+            "System.Runtime".clone()
+        }
+    }
+}
+
+/// Build a non-local reference into the imported F# Core assembly. `path` includes
+/// namespace segments followed by the final entity name, e.g.
+/// `["Microsoft", "FSharp", "Collections", "list`1"]`.
+pub fn fsharp_core_tcref(w: ImportWorld, path: Vec<str>) -> EntityRef {
+    EntityRef.NonLocal {
+        nlr: NonLocalName {
+            assembly: typed.fsharp_core_assembly_name(w)
+            path: path.clone()
+        }
+    }
+}
+
+/// Build a non-local reference into the primary (System.Runtime / framework) assembly.
+/// `path` includes namespace segments followed by the final entity name, e.g.
+/// `["System", "Collections", "Generic", "IList`1"]`.
+pub fn system_tcref(w: ImportWorld, path: Vec<str>) -> EntityRef {
+    EntityRef.NonLocal {
+        nlr: NonLocalName {
+            assembly: primary_assembly_name(w)
+            path: path.clone()
+        }
+    }
+}
+
+/// Resolve `tcref` against the imported world, returning the original reference when
+/// it resolves to an entity id.
+pub fn resolve_tcref(w: ImportWorld, tcref: EntityRef) -> Option<EntityRef> {
+    match w.resolve_entity_id(tcref.clone()) {
+        .Some(_) => Option.Some(tcref.clone())
+        .None => Option.None
+    }
+}
+
+pub fn try_find_sys_tycon_ref(w: ImportWorld, path: Vec<str>) -> Option<EntityRef> {
+    resolve_tcref(w, system_tcref(w, path))
+}
+
+pub fn try_find_fsharp_core_tycon_ref(w: ImportWorld, path: Vec<str>) -> Option<EntityRef> {
+    resolve_tcref(w, fsharp_core_tcref(w, path))
+}
+
+/// Reference-style wrapper: returns `Some` when the system type is found in the world.
+pub fn find_sys_tycon_ref(w: ImportWorld, path: Vec<str>) -> Option<EntityRef> {
+    try_find_sys_tycon_ref(w, path)
+}
+
+pub fn mk_non_generic_sys_ty(
+    w: ImportWorld,
+    path: Vec<str>,
+    nullness: NullnessInfo,
+) -> Option<TType> {
+    match try_find_sys_tycon_ref(w, path) {
+        .Some(tcref) => Option.Some(TType.App {
+            tcref
+            tinst: Vec.new<TType>()
+            nullness
+        })
+        .None => Option.None
+    }
+}
+
+pub fn mk_non_generic_fsharp_core_ty(
+    w: ImportWorld,
+    path: Vec<str>,
+    nullness: NullnessInfo,
+) -> Option<TType> {
+    match try_find_fsharp_core_tycon_ref(w, path) {
+        .Some(tcref) => Option.Some(TType.App {
+            tcref
+            tinst: Vec.new<TType>()
+            nullness
+        })
+        .None => Option.None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Well-known reference table
+// ---------------------------------------------------------------------------
+
+/// Well-known type constructors resolved against an `ImportWorld`. Field names use
+/// `_N` for F# metadata generic arity (e.g. `Nullable`1` -> `system_nullable_1`).
+/// When the benchmark world has FSharp.Core + System.Runtime loaded, all 110 fields
+/// below resolve; each remains `Option` so partial worlds degrade gracefully.
+pub struct WellKnownRefs {
+    // System / framework types.
+    pub system_object: Option<EntityRef>
+    pub system_void: Option<EntityRef>
+    pub system_string: Option<EntityRef>
+    pub system_int32: Option<EntityRef>
+    pub system_int64: Option<EntityRef>
+    pub system_int16: Option<EntityRef>
+    pub system_sbyte: Option<EntityRef>
+    pub system_byte: Option<EntityRef>
+    pub system_uint16: Option<EntityRef>
+    pub system_uint32: Option<EntityRef>
+    pub system_uint64: Option<EntityRef>
+    pub system_single: Option<EntityRef>
+    pub system_double: Option<EntityRef>
+    pub system_decimal: Option<EntityRef>
+    pub system_bool: Option<EntityRef>
+    pub system_char: Option<EntityRef>
+    pub system_intptr: Option<EntityRef>
+    pub system_uintptr: Option<EntityRef>
+    pub system_array: Option<EntityRef>
+    pub system_valuetype: Option<EntityRef>
+    pub system_enum: Option<EntityRef>
+    pub system_delegate: Option<EntityRef>
+    pub system_multicastdelegate: Option<EntityRef>
+    pub system_exception: Option<EntityRef>
+    pub system_attribute: Option<EntityRef>
+    pub system_type: Option<EntityRef>
+    pub system_nullable_1: Option<EntityRef>
+    pub system_icomparable: Option<EntityRef>
+    pub system_icomparable_1: Option<EntityRef>
+    pub system_iequatable_1: Option<EntityRef>
+    pub system_idisposable: Option<EntityRef>
+    pub system_icloneable: Option<EntityRef>
+    pub system_iobservable_1: Option<EntityRef>
+    pub system_iobserver_1: Option<EntityRef>
+    pub system_collections_generic_ilist_1: Option<EntityRef>
+    pub system_collections_generic_ienumerable_1: Option<EntityRef>
+    pub system_collections_generic_ienumerator_1: Option<EntityRef>
+    pub system_collections_generic_icollection_1: Option<EntityRef>
+    pub system_collections_generic_ireadonlylist_1: Option<EntityRef>
+    pub system_collections_generic_ireadonlycollection_1: Option<EntityRef>
+    pub system_collections_generic_icomparer_1: Option<EntityRef>
+    pub system_collections_generic_iequalitycomparer_1: Option<EntityRef>
+    pub system_collections_generic_idictionary_2: Option<EntityRef>
+    pub system_collections_ienumerable: Option<EntityRef>
+    pub system_collections_icomparer: Option<EntityRef>
+    pub system_collections_iequalitycomparer: Option<EntityRef>
+    pub system_lazy_1: Option<EntityRef>
+    pub system_threading_tasks_task: Option<EntityRef>
+    pub system_threading_tasks_task_1: Option<EntityRef>
+    pub system_threading_tasks_valuetask: Option<EntityRef>
+    pub system_threading_tasks_valuetask_1: Option<EntityRef>
+    pub system_runtime_compilerservices_runtimehelpers: Option<EntityRef>
+
+    // FSharp.Core types (including aliases and canonical type names).
+    pub fsharp_obj: Option<EntityRef>
+    pub fsharp_unit: Option<EntityRef>
+    pub fsharp_unit_canon: Option<EntityRef>
+    pub fsharp_bool: Option<EntityRef>
+    pub fsharp_char: Option<EntityRef>
+    pub fsharp_string: Option<EntityRef>
+    pub fsharp_int: Option<EntityRef>
+    pub fsharp_int8: Option<EntityRef>
+    pub fsharp_int16: Option<EntityRef>
+    pub fsharp_int32: Option<EntityRef>
+    pub fsharp_int64: Option<EntityRef>
+    pub fsharp_uint8: Option<EntityRef>
+    pub fsharp_uint16: Option<EntityRef>
+    pub fsharp_uint32: Option<EntityRef>
+    pub fsharp_uint64: Option<EntityRef>
+    pub fsharp_byte: Option<EntityRef>
+    pub fsharp_sbyte: Option<EntityRef>
+    pub fsharp_nativeint: Option<EntityRef>
+    pub fsharp_unativeint: Option<EntityRef>
+    pub fsharp_float: Option<EntityRef>
+    pub fsharp_float32: Option<EntityRef>
+    pub fsharp_decimal: Option<EntityRef>
+    pub fsharp_exn: Option<EntityRef>
+    pub fsharp_list_1: Option<EntityRef>
+    pub fsharp_list_canon_1: Option<EntityRef>
+    pub fsharp_option_1: Option<EntityRef>
+    pub fsharp_option_canon_1: Option<EntityRef>
+    pub fsharp_value_option_1: Option<EntityRef>
+    pub fsharp_value_option_canon_1: Option<EntityRef>
+    pub fsharp_seq_1: Option<EntityRef>
+    pub fsharp_array_1: Option<EntityRef>
+    pub fsharp_map_2: Option<EntityRef>
+    pub fsharp_set_1: Option<EntityRef>
+    pub fsharp_ref_1: Option<EntityRef>
+    pub fsharp_ref_canon_1: Option<EntityRef>
+    pub fsharp_byref_1: Option<EntityRef>
+    pub fsharp_byref_2: Option<EntityRef>
+    pub fsharp_inref_1: Option<EntityRef>
+    pub fsharp_outref_1: Option<EntityRef>
+    pub fsharp_nativeptr_1: Option<EntityRef>
+    pub fsharp_voidptr: Option<EntityRef>
+    pub fsharp_ilsigptr_1: Option<EntityRef>
+    pub fsharp_func_2: Option<EntityRef>
+    pub fsharp_lazy_1: Option<EntityRef>
+    pub fsharp_async_1: Option<EntityRef>
+    pub fsharp_i_event_2: Option<EntityRef>
+    pub fsharp_i_delegate_event_1: Option<EntityRef>
+    pub fsharp_expr_1: Option<EntityRef>
+    pub fsharp_expr: Option<EntityRef>
+    pub fsharp_printf_format_5: Option<EntityRef>
+    pub fsharp_printf_format_4: Option<EntityRef>
+    pub fsharp_match_failure_exception: Option<EntityRef>
+    pub fsharp_choice_2: Option<EntityRef>
+    pub fsharp_choice_3: Option<EntityRef>
+    pub fsharp_choice_4: Option<EntityRef>
+    pub fsharp_choice_5: Option<EntityRef>
+    pub fsharp_choice_6: Option<EntityRef>
+    pub fsharp_choice_7: Option<EntityRef>
+}
+
+/// Resolve every well-known reference via the imported world. Expected present with
+/// FSharp.Core + System.Runtime imported: all System.* fields, FSharp.Core aliases
+/// (primitive aliases, array`1, option`1, voption`1, ref`1, byref`1/`2, inref`1,
+/// outref`1, nativeptr`1, voidptr, ilsigptr`1, FSharpFunc`2, PrintfFormat`4/`5,
+/// MatchFailureException, Choice`2..`7), Collections (list`1, List`1, seq`1, Map`2,
+/// Set`1), Control (Lazy`1, Async`1, IEvent`2, IDelegateEvent`1), and Quotations
+/// (Expr`1, Expr). Unresolved paths return `None`.
+pub fn well_known_refs(w: ImportWorld) -> WellKnownRefs {
+    WellKnownRefs {
+        system_object: try_find_sys_tycon_ref(w, wk_sys_path("Object".clone()))
+        system_void: try_find_sys_tycon_ref(w, wk_sys_path("Void".clone()))
+        system_string: try_find_sys_tycon_ref(w, wk_sys_path("String".clone()))
+        system_int32: try_find_sys_tycon_ref(w, wk_sys_path("Int32".clone()))
+        system_int64: try_find_sys_tycon_ref(w, wk_sys_path("Int64".clone()))
+        system_int16: try_find_sys_tycon_ref(w, wk_sys_path("Int16".clone()))
+        system_sbyte: try_find_sys_tycon_ref(w, wk_sys_path("SByte".clone()))
+        system_byte: try_find_sys_tycon_ref(w, wk_sys_path("Byte".clone()))
+        system_uint16: try_find_sys_tycon_ref(w, wk_sys_path("UInt16".clone()))
+        system_uint32: try_find_sys_tycon_ref(w, wk_sys_path("UInt32".clone()))
+        system_uint64: try_find_sys_tycon_ref(w, wk_sys_path("UInt64".clone()))
+        system_single: try_find_sys_tycon_ref(w, wk_sys_path("Single".clone()))
+        system_double: try_find_sys_tycon_ref(w, wk_sys_path("Double".clone()))
+        system_decimal: try_find_sys_tycon_ref(w, wk_sys_path("Decimal".clone()))
+        system_bool: try_find_sys_tycon_ref(w, wk_sys_path("Boolean".clone()))
+        system_char: try_find_sys_tycon_ref(w, wk_sys_path("Char".clone()))
+        system_intptr: try_find_sys_tycon_ref(w, wk_sys_path("IntPtr".clone()))
+        system_uintptr: try_find_sys_tycon_ref(w, wk_sys_path("UIntPtr".clone()))
+        system_array: try_find_sys_tycon_ref(w, wk_sys_path("Array".clone()))
+        system_valuetype: try_find_sys_tycon_ref(w, wk_sys_path("ValueType".clone()))
+        system_enum: try_find_sys_tycon_ref(w, wk_sys_path("Enum".clone()))
+        system_delegate: try_find_sys_tycon_ref(w, wk_sys_path("Delegate".clone()))
+        system_multicastdelegate: try_find_sys_tycon_ref(w, wk_sys_path("MulticastDelegate".clone()))
+        system_exception: try_find_sys_tycon_ref(w, wk_sys_path("Exception".clone()))
+        system_attribute: try_find_sys_tycon_ref(w, wk_sys_path("Attribute".clone()))
+        system_type: try_find_sys_tycon_ref(w, wk_sys_path("Type".clone()))
+        system_nullable_1: try_find_sys_tycon_ref(w, wk_sys_path("Nullable`1".clone()))
+        system_icomparable: try_find_sys_tycon_ref(w, wk_sys_path("IComparable".clone()))
+        system_icomparable_1: try_find_sys_tycon_ref(w, wk_sys_path("IComparable`1".clone()))
+        system_iequatable_1: try_find_sys_tycon_ref(w, wk_sys_path("IEquatable`1".clone()))
+        system_idisposable: try_find_sys_tycon_ref(w, wk_sys_path("IDisposable".clone()))
+        system_icloneable: try_find_sys_tycon_ref(w, wk_sys_path("ICloneable".clone()))
+        system_iobservable_1: try_find_sys_tycon_ref(w, wk_sys_path("IObservable`1".clone()))
+        system_iobserver_1: try_find_sys_tycon_ref(w, wk_sys_path("IObserver`1".clone()))
+        system_collections_generic_ilist_1: try_find_sys_tycon_ref(w, wk_sys_generic_path("IList`1".clone()))
+        system_collections_generic_ienumerable_1: try_find_sys_tycon_ref(w, wk_sys_generic_path("IEnumerable`1".clone()))
+        system_collections_generic_ienumerator_1: try_find_sys_tycon_ref(w, wk_sys_generic_path("IEnumerator`1".clone()))
+        system_collections_generic_icollection_1: try_find_sys_tycon_ref(w, wk_sys_generic_path("ICollection`1".clone()))
+        system_collections_generic_ireadonlylist_1: try_find_sys_tycon_ref(w, wk_sys_generic_path("IReadOnlyList`1".clone()))
+        system_collections_generic_ireadonlycollection_1: try_find_sys_tycon_ref(w, wk_sys_generic_path("IReadOnlyCollection`1".clone()))
+        system_collections_generic_icomparer_1: try_find_sys_tycon_ref(w, wk_sys_generic_path("IComparer`1".clone()))
+        system_collections_generic_iequalitycomparer_1: try_find_sys_tycon_ref(w, wk_sys_generic_path("IEqualityComparer`1".clone()))
+        system_collections_generic_idictionary_2: try_find_sys_tycon_ref(w, wk_sys_generic_path("IDictionary`2".clone()))
+        system_collections_ienumerable: try_find_sys_tycon_ref(w, wk_sys_collections_path("IEnumerable".clone()))
+        system_collections_icomparer: try_find_sys_tycon_ref(w, wk_sys_collections_path("IComparer".clone()))
+        system_collections_iequalitycomparer: try_find_sys_tycon_ref(w, wk_sys_collections_path("IEqualityComparer".clone()))
+        system_lazy_1: try_find_sys_tycon_ref(w, wk_sys_path("Lazy`1".clone()))
+        system_threading_tasks_task: try_find_sys_tycon_ref(w, wk_sys_tasks_path("Task".clone()))
+        system_threading_tasks_task_1: try_find_sys_tycon_ref(w, wk_sys_tasks_path("Task`1".clone()))
+        system_threading_tasks_valuetask: try_find_sys_tycon_ref(w, wk_sys_tasks_path("ValueTask".clone()))
+        system_threading_tasks_valuetask_1: try_find_sys_tycon_ref(w, wk_sys_tasks_path("ValueTask`1".clone()))
+        system_runtime_compilerservices_runtimehelpers: try_find_sys_tycon_ref(
+            w,
+            wk_path4("System".clone(), "Runtime".clone(), "CompilerServices".clone(), "RuntimeHelpers".clone())
+        )
+
+        fsharp_obj: try_find_fsharp_core_tycon_ref(w, wk_core_path("obj".clone()))
+        fsharp_unit: try_find_fsharp_core_tycon_ref(w, wk_core_path("unit".clone()))
+        fsharp_unit_canon: try_find_fsharp_core_tycon_ref(w, wk_core_path("Unit".clone()))
+        fsharp_bool: try_find_fsharp_core_tycon_ref(w, wk_core_path("bool".clone()))
+        fsharp_char: try_find_fsharp_core_tycon_ref(w, wk_core_path("char".clone()))
+        fsharp_string: try_find_fsharp_core_tycon_ref(w, wk_core_path("string".clone()))
+        fsharp_int: try_find_fsharp_core_tycon_ref(w, wk_core_path("int".clone()))
+        fsharp_int8: try_find_fsharp_core_tycon_ref(w, wk_core_path("int8".clone()))
+        fsharp_int16: try_find_fsharp_core_tycon_ref(w, wk_core_path("int16".clone()))
+        fsharp_int32: try_find_fsharp_core_tycon_ref(w, wk_core_path("int32".clone()))
+        fsharp_int64: try_find_fsharp_core_tycon_ref(w, wk_core_path("int64".clone()))
+        fsharp_uint8: try_find_fsharp_core_tycon_ref(w, wk_core_path("uint8".clone()))
+        fsharp_uint16: try_find_fsharp_core_tycon_ref(w, wk_core_path("uint16".clone()))
+        fsharp_uint32: try_find_fsharp_core_tycon_ref(w, wk_core_path("uint32".clone()))
+        fsharp_uint64: try_find_fsharp_core_tycon_ref(w, wk_core_path("uint64".clone()))
+        fsharp_byte: try_find_fsharp_core_tycon_ref(w, wk_core_path("byte".clone()))
+        fsharp_sbyte: try_find_fsharp_core_tycon_ref(w, wk_core_path("sbyte".clone()))
+        fsharp_nativeint: try_find_fsharp_core_tycon_ref(w, wk_core_path("nativeint".clone()))
+        fsharp_unativeint: try_find_fsharp_core_tycon_ref(w, wk_core_path("unativeint".clone()))
+        fsharp_float: try_find_fsharp_core_tycon_ref(w, wk_core_path("float".clone()))
+        fsharp_float32: try_find_fsharp_core_tycon_ref(w, wk_core_path("float32".clone()))
+        fsharp_decimal: try_find_fsharp_core_tycon_ref(w, wk_core_path("decimal".clone()))
+        fsharp_exn: try_find_fsharp_core_tycon_ref(w, wk_core_path("exn".clone()))
+        fsharp_list_1: try_find_fsharp_core_tycon_ref(w, wk_collections_path("list`1".clone()))
+        fsharp_list_canon_1: try_find_fsharp_core_tycon_ref(w, wk_collections_path("List`1".clone()))
+        fsharp_option_1: try_find_fsharp_core_tycon_ref(w, wk_core_path("option`1".clone()))
+        fsharp_option_canon_1: try_find_fsharp_core_tycon_ref(w, wk_core_path("Option`1".clone()))
+        fsharp_value_option_1: try_find_fsharp_core_tycon_ref(w, wk_core_path("voption`1".clone()))
+        fsharp_value_option_canon_1: try_find_fsharp_core_tycon_ref(w, wk_core_path("ValueOption`1".clone()))
+        fsharp_seq_1: try_find_fsharp_core_tycon_ref(w, wk_collections_path("seq`1".clone()))
+        fsharp_array_1: try_find_fsharp_core_tycon_ref(w, wk_core_path("array`1".clone()))
+        fsharp_map_2: try_find_fsharp_core_tycon_ref(w, wk_collections_path("Map`2".clone()))
+        fsharp_set_1: try_find_fsharp_core_tycon_ref(w, wk_collections_path("Set`1".clone()))
+        fsharp_ref_1: try_find_fsharp_core_tycon_ref(w, wk_core_path("ref`1".clone()))
+        fsharp_ref_canon_1: try_find_fsharp_core_tycon_ref(w, wk_core_path("Ref`1".clone()))
+        fsharp_byref_1: try_find_fsharp_core_tycon_ref(w, wk_core_path("byref`1".clone()))
+        fsharp_byref_2: try_find_fsharp_core_tycon_ref(w, wk_core_path("byref`2".clone()))
+        fsharp_inref_1: try_find_fsharp_core_tycon_ref(w, wk_core_path("inref`1".clone()))
+        fsharp_outref_1: try_find_fsharp_core_tycon_ref(w, wk_core_path("outref`1".clone()))
+        fsharp_nativeptr_1: try_find_fsharp_core_tycon_ref(w, wk_core_path("nativeptr`1".clone()))
+        fsharp_voidptr: try_find_fsharp_core_tycon_ref(w, wk_core_path("voidptr".clone()))
+        fsharp_ilsigptr_1: try_find_fsharp_core_tycon_ref(w, wk_core_path("ilsigptr`1".clone()))
+        fsharp_func_2: try_find_fsharp_core_tycon_ref(w, wk_core_path("FSharpFunc`2".clone()))
+        fsharp_lazy_1: try_find_fsharp_core_tycon_ref(w, wk_control_path("Lazy`1".clone()))
+        fsharp_async_1: try_find_fsharp_core_tycon_ref(w, wk_control_path("Async`1".clone()))
+        fsharp_i_event_2: try_find_fsharp_core_tycon_ref(w, wk_control_path("IEvent`2".clone()))
+        fsharp_i_delegate_event_1: try_find_fsharp_core_tycon_ref(w, wk_control_path("IDelegateEvent`1".clone()))
+        fsharp_expr_1: try_find_fsharp_core_tycon_ref(w, wk_quotations_path("Expr`1".clone()))
+        fsharp_expr: try_find_fsharp_core_tycon_ref(w, wk_quotations_path("Expr".clone()))
+        fsharp_printf_format_5: try_find_fsharp_core_tycon_ref(w, wk_core_path("PrintfFormat`5".clone()))
+        fsharp_printf_format_4: try_find_fsharp_core_tycon_ref(w, wk_core_path("PrintfFormat`4".clone()))
+        fsharp_match_failure_exception: try_find_fsharp_core_tycon_ref(w, wk_core_path("MatchFailureException".clone()))
+        fsharp_choice_2: try_find_fsharp_core_tycon_ref(w, wk_core_path("Choice`2".clone()))
+        fsharp_choice_3: try_find_fsharp_core_tycon_ref(w, wk_core_path("Choice`3".clone()))
+        fsharp_choice_4: try_find_fsharp_core_tycon_ref(w, wk_core_path("Choice`4".clone()))
+        fsharp_choice_5: try_find_fsharp_core_tycon_ref(w, wk_core_path("Choice`5".clone()))
+        fsharp_choice_6: try_find_fsharp_core_tycon_ref(w, wk_core_path("Choice`6".clone()))
+        fsharp_choice_7: try_find_fsharp_core_tycon_ref(w, wk_core_path("Choice`7".clone()))
+    }
+}
+
+fn wk_count_ref(x: Option<EntityRef>) -> u64 {
+    match x {
+        .Some(_) => 1u64
+        .None => 0u64
+    }
+}
+
+/// Number of well-known references actually resolved in the imported world.
+pub fn WellKnownRefs.all_present_count(refs: WellKnownRefs) -> u64 {
+    let n = 0u64
+    // System / framework.
+    n += wk_count_ref(refs.system_object.clone())
+    n += wk_count_ref(refs.system_void.clone())
+    n += wk_count_ref(refs.system_string.clone())
+    n += wk_count_ref(refs.system_int32.clone())
+    n += wk_count_ref(refs.system_int64.clone())
+    n += wk_count_ref(refs.system_int16.clone())
+    n += wk_count_ref(refs.system_sbyte.clone())
+    n += wk_count_ref(refs.system_byte.clone())
+    n += wk_count_ref(refs.system_uint16.clone())
+    n += wk_count_ref(refs.system_uint32.clone())
+    n += wk_count_ref(refs.system_uint64.clone())
+    n += wk_count_ref(refs.system_single.clone())
+    n += wk_count_ref(refs.system_double.clone())
+    n += wk_count_ref(refs.system_decimal.clone())
+    n += wk_count_ref(refs.system_bool.clone())
+    n += wk_count_ref(refs.system_char.clone())
+    n += wk_count_ref(refs.system_intptr.clone())
+    n += wk_count_ref(refs.system_uintptr.clone())
+    n += wk_count_ref(refs.system_array.clone())
+    n += wk_count_ref(refs.system_valuetype.clone())
+    n += wk_count_ref(refs.system_enum.clone())
+    n += wk_count_ref(refs.system_delegate.clone())
+    n += wk_count_ref(refs.system_multicastdelegate.clone())
+    n += wk_count_ref(refs.system_exception.clone())
+    n += wk_count_ref(refs.system_attribute.clone())
+    n += wk_count_ref(refs.system_type.clone())
+    n += wk_count_ref(refs.system_nullable_1.clone())
+    n += wk_count_ref(refs.system_icomparable.clone())
+    n += wk_count_ref(refs.system_icomparable_1.clone())
+    n += wk_count_ref(refs.system_iequatable_1.clone())
+    n += wk_count_ref(refs.system_idisposable.clone())
+    n += wk_count_ref(refs.system_icloneable.clone())
+    n += wk_count_ref(refs.system_iobservable_1.clone())
+    n += wk_count_ref(refs.system_iobserver_1.clone())
+    n += wk_count_ref(refs.system_collections_generic_ilist_1.clone())
+    n += wk_count_ref(refs.system_collections_generic_ienumerable_1.clone())
+    n += wk_count_ref(refs.system_collections_generic_ienumerator_1.clone())
+    n += wk_count_ref(refs.system_collections_generic_icollection_1.clone())
+    n += wk_count_ref(refs.system_collections_generic_ireadonlylist_1.clone())
+    n += wk_count_ref(refs.system_collections_generic_ireadonlycollection_1.clone())
+    n += wk_count_ref(refs.system_collections_generic_icomparer_1.clone())
+    n += wk_count_ref(refs.system_collections_generic_iequalitycomparer_1.clone())
+    n += wk_count_ref(refs.system_collections_generic_idictionary_2.clone())
+    n += wk_count_ref(refs.system_collections_ienumerable.clone())
+    n += wk_count_ref(refs.system_collections_icomparer.clone())
+    n += wk_count_ref(refs.system_collections_iequalitycomparer.clone())
+    n += wk_count_ref(refs.system_lazy_1.clone())
+    n += wk_count_ref(refs.system_threading_tasks_task.clone())
+    n += wk_count_ref(refs.system_threading_tasks_task_1.clone())
+    n += wk_count_ref(refs.system_threading_tasks_valuetask.clone())
+    n += wk_count_ref(refs.system_threading_tasks_valuetask_1.clone())
+    n += wk_count_ref(refs.system_runtime_compilerservices_runtimehelpers.clone())
+    // FSharp.Core.
+    n += wk_count_ref(refs.fsharp_obj.clone())
+    n += wk_count_ref(refs.fsharp_unit.clone())
+    n += wk_count_ref(refs.fsharp_unit_canon.clone())
+    n += wk_count_ref(refs.fsharp_bool.clone())
+    n += wk_count_ref(refs.fsharp_char.clone())
+    n += wk_count_ref(refs.fsharp_string.clone())
+    n += wk_count_ref(refs.fsharp_int.clone())
+    n += wk_count_ref(refs.fsharp_int8.clone())
+    n += wk_count_ref(refs.fsharp_int16.clone())
+    n += wk_count_ref(refs.fsharp_int32.clone())
+    n += wk_count_ref(refs.fsharp_int64.clone())
+    n += wk_count_ref(refs.fsharp_uint8.clone())
+    n += wk_count_ref(refs.fsharp_uint16.clone())
+    n += wk_count_ref(refs.fsharp_uint32.clone())
+    n += wk_count_ref(refs.fsharp_uint64.clone())
+    n += wk_count_ref(refs.fsharp_byte.clone())
+    n += wk_count_ref(refs.fsharp_sbyte.clone())
+    n += wk_count_ref(refs.fsharp_nativeint.clone())
+    n += wk_count_ref(refs.fsharp_unativeint.clone())
+    n += wk_count_ref(refs.fsharp_float.clone())
+    n += wk_count_ref(refs.fsharp_float32.clone())
+    n += wk_count_ref(refs.fsharp_decimal.clone())
+    n += wk_count_ref(refs.fsharp_exn.clone())
+    n += wk_count_ref(refs.fsharp_list_1.clone())
+    n += wk_count_ref(refs.fsharp_list_canon_1.clone())
+    n += wk_count_ref(refs.fsharp_option_1.clone())
+    n += wk_count_ref(refs.fsharp_option_canon_1.clone())
+    n += wk_count_ref(refs.fsharp_value_option_1.clone())
+    n += wk_count_ref(refs.fsharp_value_option_canon_1.clone())
+    n += wk_count_ref(refs.fsharp_seq_1.clone())
+    n += wk_count_ref(refs.fsharp_array_1.clone())
+    n += wk_count_ref(refs.fsharp_map_2.clone())
+    n += wk_count_ref(refs.fsharp_set_1.clone())
+    n += wk_count_ref(refs.fsharp_ref_1.clone())
+    n += wk_count_ref(refs.fsharp_ref_canon_1.clone())
+    n += wk_count_ref(refs.fsharp_byref_1.clone())
+    n += wk_count_ref(refs.fsharp_byref_2.clone())
+    n += wk_count_ref(refs.fsharp_inref_1.clone())
+    n += wk_count_ref(refs.fsharp_outref_1.clone())
+    n += wk_count_ref(refs.fsharp_nativeptr_1.clone())
+    n += wk_count_ref(refs.fsharp_voidptr.clone())
+    n += wk_count_ref(refs.fsharp_ilsigptr_1.clone())
+    n += wk_count_ref(refs.fsharp_func_2.clone())
+    n += wk_count_ref(refs.fsharp_lazy_1.clone())
+    n += wk_count_ref(refs.fsharp_async_1.clone())
+    n += wk_count_ref(refs.fsharp_i_event_2.clone())
+    n += wk_count_ref(refs.fsharp_i_delegate_event_1.clone())
+    n += wk_count_ref(refs.fsharp_expr_1.clone())
+    n += wk_count_ref(refs.fsharp_expr.clone())
+    n += wk_count_ref(refs.fsharp_printf_format_5.clone())
+    n += wk_count_ref(refs.fsharp_printf_format_4.clone())
+    n += wk_count_ref(refs.fsharp_match_failure_exception.clone())
+    n += wk_count_ref(refs.fsharp_choice_2.clone())
+    n += wk_count_ref(refs.fsharp_choice_3.clone())
+    n += wk_count_ref(refs.fsharp_choice_4.clone())
+    n += wk_count_ref(refs.fsharp_choice_5.clone())
+    n += wk_count_ref(refs.fsharp_choice_6.clone())
+    n += wk_count_ref(refs.fsharp_choice_7.clone())
+    n
+}
+
+/// Apply an optional well-known type constructor reference to arguments, preserving
+/// `None` when the constructor is unavailable in the imported world.
+pub fn wk_app_ty(
+    tcref_opt: Option<EntityRef>,
+    tinst: Vec<TType>,
+    nullness: NullnessInfo,
+) -> Option<TType> {
+    match tcref_opt {
+        .Some(tcref) => Option.Some(TType.App {
+            tcref: tcref.clone()
+            tinst: tinst.clone()
+            nullness
+        })
+        .None => Option.None
+    }
+}
+
+pub fn well_known_ty_of_option(
+    tcref_opt: Option<EntityRef>,
+    tinst: Vec<TType>,
+    nullness: NullnessInfo,
+) -> Option<TType> {
+    wk_app_ty(tcref_opt, tinst, nullness)
+}

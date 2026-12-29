@@ -1,0 +1,6 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoEqualTypeVariables02rec.fsx(60,41): error FS0041: A unique overload for method 'M' could not be determined based on type information prior to this program point. A type annotation may be needed.Known types of arguments: 'a * 'aCandidates: - static member C12.M: x: 'a * y: 'a -> One - static member C12.M: x: 'a * y: 'b -> Two
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoEqualTypeVariables02rec.fsx(63,42): error FS0041: A unique overload for method 'M' could not be determined based on type information prior to this program point. A type annotation may be needed.Known types of arguments: 'a * 'aCandidates: - static member C123.M: x: 'a * y: 'a -> One - static member C123.M: x: 'a * y: 'b -> Two - static member C123.M: x: 'a * y: int -> Three
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/conformance/inference/E_TwoEqualTypeVariables02rec.fsx(65,53): error FS0001: This expression was expected to have type    'Four'    but here has type    'One'

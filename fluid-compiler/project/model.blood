@@ -1,0 +1,167 @@
+/// Shared project-loading and MSBuild-subset evaluation model.
+namespace project
+
+@derive(Eq, Show)
+pub struct SourceLocation {
+    pub file: str
+    pub line: u32
+    pub col: u32
+}
+
+pub fn SourceLocation.make(file: str, line: u32, col: u32) -> SourceLocation {
+    SourceLocation { file: file.clone(), line, col }
+}
+
+@derive(Eq, Show)
+pub struct ProjectError {
+    pub file: str
+    pub line: u32
+    pub col: u32
+    pub element: str
+    pub message: str
+}
+
+pub fn ProjectError.make(file: str, line: u32, col: u32, element: str, message: str) -> ProjectError {
+    ProjectError { file: file.clone(), line, col, element: element.clone(), message: message.clone() }
+}
+
+/// Render an error in the MSBuild-like `path(line,col): error: ...` form.
+/// Unsupported constructs include the element name so callers and tests can identify them.
+pub fn ProjectError.format(e: ProjectError) -> str {
+    let out = ""
+    if !e.file.is_empty() {
+        out.push(e.file)
+        if e.line > 0u32 {
+            out.push("(")
+            std.text.push_u64(mut out, e.line.to_u64())
+            out.push(",")
+            std.text.push_u64(mut out, e.col.to_u64())
+            out.push(")")
+        }
+        out.push(": ")
+    }
+    out.push("error: ")
+    if !e.element.is_empty() {
+        out.push("unsupported element <")
+        out.push(e.element)
+        out.push(">: ")
+    }
+    out.push(e.message)
+    out
+}
+
+/// Case-insensitive property table with origin locations for diagnostics.
+pub struct PropertyMap {
+    pub values: Map<str, str>
+    pub origins: Map<str, SourceLocation>
+}
+
+pub fn prop_key(name: str) -> str {
+    std.text.ascii_lower_str(name)
+}
+
+pub fn PropertyMap.new() -> PropertyMap {
+    PropertyMap { values: Map.new<str, str>(), origins: Map.new<str, SourceLocation>() }
+}
+
+pub fn PropertyMap.get(p: PropertyMap, name: str) -> Option<str> {
+    p.values.lookup(prop_key(name))
+}
+
+pub fn PropertyMap.get_or(p: PropertyMap, name: str, default_value: str) -> str {
+    p.get(name) ?? default_value
+}
+
+pub fn PropertyMap.has(p: PropertyMap, name: str) -> bool {
+    p.get(name).is_some()
+}
+
+pub fn PropertyMap.origin(p: PropertyMap, name: str) -> Option<SourceLocation> {
+    p.origins.lookup(prop_key(name))
+}
+
+pub fn PropertyMap.set(mut p: PropertyMap, name: str, value: str, origin: SourceLocation) {
+    let key = prop_key(name)
+    p.values.insert(key.clone(), value.clone())
+    p.origins.insert(key, origin.clone())
+}
+
+@derive(Eq, Show)
+pub struct ItemMeta {
+    pub name: str
+    pub value: str
+    pub loc: SourceLocation
+}
+
+@derive(Eq, Show)
+pub struct EvalItem {
+    pub kind: str
+    pub identity: str
+    pub metadata: Vec<ItemMeta>
+    pub loc: SourceLocation
+}
+
+pub fn EvalItem.meta(item: EvalItem, name: str) -> Option<str> {
+    let i = item.metadata.len()
+    while i > 0u64 {
+        let m = item.metadata[i - 1u64]
+        if x_str_eq_ci(m.name, name) { return .Some(m.value.clone()) }
+        i -= 1u64
+    }
+    .None
+}
+
+pub fn EvalItem.set_meta(mut item: EvalItem, name: str, value: str, loc: SourceLocation) {
+    let i = 0u64
+    while i < item.metadata.len() {
+        if x_str_eq_ci(item.metadata[i].name, name) {
+            item.metadata[i].value = value.clone()
+            item.metadata[i].loc = loc.clone()
+            return
+        }
+        i += 1u64
+    }
+    item.metadata.push(ItemMeta { name: name.clone(), value: value.clone(), loc: loc.clone() })
+}
+
+pub struct ProjectEval {
+    pub path: str
+    pub dir: str
+    pub name: str
+    pub properties: PropertyMap
+    pub items: Vec<EvalItem>
+    pub imports: Vec<str>
+    pub errors: Vec<ProjectError>
+}
+
+pub fn ProjectEval.property(r: ProjectEval, name: str) -> str {
+    r.properties.get(name) ?? ""
+}
+
+pub fn ProjectEval.has_error(r: ProjectEval, element: str) -> bool {
+    for e in r.errors {
+        if x_str_eq_ci(e.element, element) { return true }
+    }
+    false
+}
+
+pub fn ProjectEval.items_of_kind(r: ProjectEval, kind: str) -> Vec<EvalItem> {
+    let out = Vec.new<EvalItem>()
+    for item in r.items {
+        if x_str_eq_ci(item.kind, kind) { out.push(item.clone()) }
+    }
+    out
+}
+
+pub fn ProjectEval.ok(r: ProjectEval) -> bool {
+    r.errors.len() == 0u64
+}
+
+pub fn ProjectEval.format_errors(r: ProjectEval) -> str {
+    let out = ""
+    for e in r.errors {
+        if !out.is_empty() { out.push("\n") }
+        out.push(ProjectError.format(e))
+    }
+    out
+}

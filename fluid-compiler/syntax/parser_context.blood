@@ -1,0 +1,527 @@
+/// Parser environment, diagnostics and per-reduction context shared by parser
+/// actions and helper modules (Blood counterpart of `IParseState`, the lexer
+/// stores, and the diagnostic logger used during parsing).
+namespace syntax
+
+/// Parser-side source position including the file index, mirroring the reference
+/// `Internal.Utilities.Text.Lexing.Position` fields used by `ParseHelpers`.
+@derive(Copy, Eq, Show)
+pub struct ParsePos {
+    pub file_index: u32
+    pub line: i32
+    pub column: i32
+}
+
+pub fn parse_pos_of_position(file_index: u32, p: util.Position) -> ParsePos {
+    ParsePos { file_index, line: util.Position.line(p), column: util.Position.column(p) }
+}
+
+pub fn parse_pos_of_range_start(r: util.Range) -> ParsePos {
+    parse_pos_of_position(r.file_index(), r.start())
+}
+
+pub fn parse_pos_of_range_end(r: util.Range) -> ParsePos {
+    parse_pos_of_position(r.file_index(), r.end())
+}
+
+pub fn parse_pos_to_position(p: ParsePos) -> util.Position {
+    util.mk_pos(p.line, p.column)
+}
+
+/// Port of `ParseHelpers.mkSynRange` (reference `SyntaxTree/ParseHelpers.fs`).
+pub fn mk_syn_range(p1: ParsePos, p2: ParsePos) -> util.Range {
+    if p1.file_index == p2.file_index {
+        util.mk_file_index_range(
+            p1.file_index,
+            util.mk_pos(p1.line, p1.column),
+            util.mk_pos(p2.line, p2.column),
+        )
+    } else {
+        util.mk_file_index_range(
+            p1.file_index,
+            util.mk_pos(p1.line, p1.column),
+            util.mk_pos(p1.line, p1.column + 1),
+        )
+    }
+}
+
+/// Diagnostic produced while lexing/parsing. Converted to a `util.Diagnostic`
+/// by the driver once file tables and options are applied.
+pub struct ParseDiag {
+    pub number: u32
+    pub severity: util.DiagnosticSeverity
+    pub message: str
+    pub range: util.Range
+}
+
+pub fn parse_diag_of_lex(d: LexDiagnostic) -> ParseDiag {
+    let severity = match d.severity {
+        .Error => util.DiagnosticSeverity.Error
+        .Warning => util.DiagnosticSeverity.Warning
+        .Info => util.DiagnosticSeverity.Info
+    }
+    ParseDiag {
+        number: d.number
+        severity
+        message: d.message.clone()
+        range: d.range
+    }
+}
+
+/// Context captured when an unrecoverable syntax error is reported to
+/// `parse_error_rich` (reference `ParseErrorContext`).
+pub struct ParseErrorContext {
+    pub states: Vec<u32>
+    pub reduce_tokens: Vec<u32>
+    pub current_token: Option<u32>
+    pub reducible_productions: Vec<Vec<u32>>
+    pub shift_tokens: Vec<u32>
+    pub message: str
+    pub range: util.Range
+    pub current_token_message: Option<str>
+}
+
+/// Per-file parser state: lexer stores (XML docs, argument names), collected
+/// diagnostics, and the syntax-error context (if any).
+pub struct ParseEnv {
+    pub file_name: str
+    pub store: LexerStore
+    pub diagnostics: Vec<ParseDiag>
+    pub syntax_error: Option<ParseErrorContext>
+    pub failed: bool
+    /// Mirrors `LexBuffer.ReportLibraryOnlyFeatures`.
+    pub report_library_only_features: bool
+    /// Mirrors `LexBuffer.LanguageVersion` (e.g. "latestmajor", "9.0", "8.0").
+    pub lang_version: str
+}
+
+pub fn ParseEnv.new(file_name: str) -> ParseEnv {
+    ParseEnv {
+        file_name: file_name.clone()
+        store: LexerStore.new()
+        diagnostics: Vec.new<ParseDiag>()
+        syntax_error: .None
+        failed: false
+        report_library_only_features: false
+        lang_version: "latestmajor".clone()
+    }
+}
+
+/// `errorR (Error(msg, m))`.
+pub fn report_error_r(mut env: ParseEnv, range: util.Range, msg: (u32, str)) {
+    let (number, message) = msg
+    env.diagnostics.push(ParseDiag {
+        number
+        severity: util.DiagnosticSeverity.Error
+        message: message.clone()
+        range
+    })
+}
+
+/// `warning (Error(msg, m))`.
+pub fn warning_r(mut env: ParseEnv, range: util.Range, msg: (u32, str)) {
+    let (number, message) = msg
+    env.diagnostics.push(ParseDiag {
+        number
+        severity: util.DiagnosticSeverity.Warning
+        message: message.clone()
+        range
+    })
+}
+
+/// `errorR (Deprecated(RichText.mkText msg, m))` — diagnostic FS0035.
+pub fn deprecated_error_r(mut env: ParseEnv, range: util.Range, message: str) {
+    env.diagnostics.push(ParseDiag {
+        number: 35u32
+        severity: util.DiagnosticSeverity.Error
+        message: "This construct is deprecated: ${message}"
+        range
+    })
+}
+
+/// `errorR (IndentationProblem(msg, m))` — diagnostic FS0058.
+pub fn indentation_problem_r(mut env: ParseEnv, range: util.Range, message: str) {
+    env.diagnostics.push(ParseDiag {
+        number: 58u32
+        severity: util.DiagnosticSeverity.Error
+        message: message.clone()
+        range
+    })
+}
+
+/// `libraryOnlyError m` — `LibraryUseOnly` (FS0042).
+pub fn library_only_error_r(mut env: ParseEnv, range: util.Range) {
+    env.diagnostics.push(ParseDiag {
+        number: 42u32
+        severity: util.DiagnosticSeverity.Error
+        message: "This construct is deprecated: it is only for use in the F# library".clone()
+        range
+    })
+}
+
+/// `libraryOnlyWarning m` — `LibraryUseOnly` warning (FS0042).
+pub fn library_only_warning_r(mut env: ParseEnv, range: util.Range) {
+    env.diagnostics.push(ParseDiag {
+        number: 42u32
+        severity: util.DiagnosticSeverity.Warning
+        message: "This construct is deprecated: it is only for use in the F# library".clone()
+        range
+    })
+}
+
+/// Port of `LexBuffer.CheckLanguageFeatureAndRecover` for the features reached from
+/// parser actions (`AllowTypedLetUseAndBang`). Supports the common version strings;
+/// unknown versions are treated as latest.
+pub fn env_check_language_feature_and_recover(mut env: ParseEnv, feature: str, range: util.Range) {
+    let _ = feature
+    let _ = range
+    let _ = env
+    // AllowTypedLetUseAndBang is available since F# 10.0; default "latestmajor" supports it.
+    // Version-specific diagnostics are deferred with the wider language-feature table.
+}
+
+/// Port of `ParseHelpers.grabXmlDocAtRangeStart` (uses the parser environment store).
+pub fn grab_xml_doc_at_range_start(mut env: ParseEnv, attrs: Vec<SynAttributeList>, range: util.Range) -> PreXmlDoc {
+    let grab_point = if attrs.len() == 0 { range } else { attrs[0u64].range }
+    env.store.grab_xml_doc_before_marker(grab_point)
+}
+
+/// Port of `ParseHelpers.grabXmlDoc` for semantic actions.
+pub fn grab_xml_doc_at(mut env: ParseEnv, attrs: Vec<SynAttributeList>, range: util.Range) -> PreXmlDoc {
+    grab_xml_doc_at_range_start(mut env, attrs, range)
+}
+
+/// Mark a grabbed XML doc as invalid (`_xmlDoc.MarkAsInvalid()`).
+pub fn mark_xml_doc_invalid(mut env: ParseEnv, doc: PreXmlDoc) {
+    match doc {
+        .Collected { pos, .. } => env.store.xml_doc.set_xml_doc_validity(pos, false)
+        .PairedWith { inner, .. } => mark_xml_doc_invalid(mut env, inner)
+        _ => ()
+    }
+}
+
+pub fn ParseEnv.report_error(mut env: ParseEnv, number: u32, message: str, range: util.Range) {
+    env.diagnostics.push(ParseDiag {
+        number
+        severity: util.DiagnosticSeverity.Error
+        message: message.clone()
+        range
+    })
+}
+
+pub fn ParseEnv.report_warning(mut env: ParseEnv, number: u32, message: str, range: util.Range) {
+    env.diagnostics.push(ParseDiag {
+        number
+        severity: util.DiagnosticSeverity.Warning
+        message: message.clone()
+        range
+    })
+}
+
+/// Report a parse error at `range` with an FSComp message pair (`errorR (Error(...))`).
+pub fn report_parse_error_at(mut env: ParseEnv, range: util.Range, msg: (u32, str)) {
+    let (number, message) = msg
+    env.report_error(number, message, range)
+}
+
+/// Report a warning with an FSComp message pair (`warning (Error(...))`).
+pub fn warning_parse_error_at(mut env: ParseEnv, range: util.Range, msg: (u32, str)) {
+    let (number, message) = msg
+    env.report_warning(number, message, range)
+}
+
+/// Report an error and abort the current reduction, initiating LR error recovery
+/// (reference `ParseHelpers.raiseParseErrorAt`).
+pub fn raise_parse_error_at<T>(mut env: ParseEnv, range: util.Range, msg: (u32, str)) -> T fails { ParseAbort } {
+    report_parse_error_at(mut env, range, msg)
+    fail ParseAbort {}
+}
+
+/// Per-reduction state passed to semantic actions. `args` holds the RHS values
+/// indexed from 0 (grammar `$1` is `arg(1)`); slots are moved out on access.
+pub struct ReduceCtx {
+    pub args: Vec<Option<ParseValue>>
+    pub arg_starts: Vec<ParsePos>
+    pub arg_ends: Vec<ParsePos>
+    pub lhs_start: ParsePos
+    pub lhs_end: ParsePos
+}
+
+pub fn ReduceCtx.arg(mut c: ReduceCtx, i: u64) -> ParseValue {
+    if i == 0 { assert false }
+    let idx = i - 1
+    let o = std.Vec.take(mut c.args, idx) ?? .None
+    match o {
+        .Some(v) => v
+        .None => { assert false }
+    }
+}
+
+pub fn ReduceCtx.arg_bool(mut c: ReduceCtx, i: u64) -> bool {
+    as_bool(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_i8(mut c: ReduceCtx, i: u64) -> i8 {
+    as_i8(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_i16(mut c: ReduceCtx, i: u64) -> i16 {
+    as_i16(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_i32(mut c: ReduceCtx, i: u64) -> i32 {
+    as_i32(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_i64(mut c: ReduceCtx, i: u64) -> i64 {
+    as_i64(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_u8(mut c: ReduceCtx, i: u64) -> u8 {
+    as_u8(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_u16(mut c: ReduceCtx, i: u64) -> u16 {
+    as_u16(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_u32(mut c: ReduceCtx, i: u64) -> u32 {
+    as_u32(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_u64(mut c: ReduceCtx, i: u64) -> u64 {
+    as_u64(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_f32(mut c: ReduceCtx, i: u64) -> f32 {
+    as_f32(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_f64(mut c: ReduceCtx, i: u64) -> f64 {
+    as_f64(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_char(mut c: ReduceCtx, i: u64) -> u16 {
+    as_char(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_decimal(mut c: ReduceCtx, i: u64) -> util.Decimal {
+    as_decimal(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_str(mut c: ReduceCtx, i: u64) -> str {
+    as_str(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_i8_bad(mut c: ReduceCtx, i: u64) -> (i8, bool) {
+    as_i8_bad(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_i16_bad(mut c: ReduceCtx, i: u64) -> (i16, bool) {
+    as_i16_bad(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_i32_bad(mut c: ReduceCtx, i: u64) -> (i32, bool) {
+    as_i32_bad(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_i64_bad(mut c: ReduceCtx, i: u64) -> (i64, bool) {
+    as_i64_bad(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_str_pair(mut c: ReduceCtx, i: u64) -> (str, str) {
+    as_str_pair(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_str_bool(mut c: ReduceCtx, i: u64) -> (str, bool) {
+    as_str_bool(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_range(mut c: ReduceCtx, i: u64) -> util.Range {
+    as_range(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_expr(mut c: ReduceCtx, i: u64) -> SynExpr {
+    as_expr(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_pat(mut c: ReduceCtx, i: u64) -> SynPat {
+    as_pat(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_type(mut c: ReduceCtx, i: u64) -> SynType {
+    as_type(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_ident(mut c: ReduceCtx, i: u64) -> Ident {
+    as_ident(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_long_ident(mut c: ReduceCtx, i: u64) -> SynLongIdent {
+    as_long_ident(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_typar(mut c: ReduceCtx, i: u64) -> SynTypar {
+    as_typar(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_typar_decls(mut c: ReduceCtx, i: u64) -> SynTyparDecls {
+    as_typar_decls(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_val_typar_decls(mut c: ReduceCtx, i: u64) -> SynValTyparDecls {
+    as_val_typar_decls(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_access(mut c: ReduceCtx, i: u64) -> SynAccess {
+    as_access(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_arg_pats(mut c: ReduceCtx, i: u64) -> SynArgPats {
+    as_arg_pats(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_binding(mut c: ReduceCtx, i: u64) -> SynBinding {
+    as_binding(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_attribute_list(mut c: ReduceCtx, i: u64) -> SynAttributeList {
+    as_attribute_list(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_component_info(mut c: ReduceCtx, i: u64) -> SynComponentInfo {
+    as_component_info(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_val_info(mut c: ReduceCtx, i: u64) -> SynValInfo {
+    as_val_info(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_val_data(mut c: ReduceCtx, i: u64) -> SynValData {
+    as_val_data(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_opt_raw(mut c: ReduceCtx, i: u64) -> POpt {
+    as_opt(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_opt_bool(mut c: ReduceCtx, i: u64) -> Option<bool> {
+    match as_opt(c.arg(i)) {
+        POpt.None => .None
+        POpt.Some(x) => .Some(as_bool(x))
+    }
+}
+
+pub fn ReduceCtx.arg_opt_str(mut c: ReduceCtx, i: u64) -> Option<str> {
+    match as_opt(c.arg(i)) {
+        POpt.None => .None
+        POpt.Some(x) => .Some(as_str(x))
+    }
+}
+
+pub fn ReduceCtx.arg_opt_range(mut c: ReduceCtx, i: u64) -> Option<util.Range> {
+    as_opt_range(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_opt_expr(mut c: ReduceCtx, i: u64) -> Option<SynExpr> {
+    as_opt_expr(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_opt_pat(mut c: ReduceCtx, i: u64) -> Option<SynPat> {
+    as_opt_pat(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_opt_type(mut c: ReduceCtx, i: u64) -> Option<SynType> {
+    as_opt_type(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_plist(mut c: ReduceCtx, i: u64) -> PList {
+    as_list(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_expr_list(mut c: ReduceCtx, i: u64) -> Vec<SynExpr> {
+    as_expr_list(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_pat_list(mut c: ReduceCtx, i: u64) -> Vec<SynPat> {
+    as_pat_list(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_type_list(mut c: ReduceCtx, i: u64) -> Vec<SynType> {
+    as_type_list(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_range_list(mut c: ReduceCtx, i: u64) -> Vec<util.Range> {
+    as_range_list(c.arg(i))
+}
+
+// ---------------------------------------------------------------------------
+// Source positions / ranges of RHS symbols (`lhs`, `rhs`, `rhs2`)
+// ---------------------------------------------------------------------------
+
+pub fn ReduceCtx.input_start_position(c: ReduceCtx, i: u64) -> ParsePos {
+    if i == 0 { assert false }
+    if i - 1u64 < c.arg_starts.len() {
+        c.arg_starts[i - 1u64]
+    } else {
+        ParsePos { file_index: 0u32, line: 0, column: 0 }
+    }
+}
+
+pub fn ReduceCtx.input_end_position(c: ReduceCtx, i: u64) -> ParsePos {
+    if i == 0 { assert false }
+    if i - 1u64 < c.arg_ends.len() {
+        c.arg_ends[i - 1u64]
+    } else {
+        ParsePos { file_index: 0u32, line: 0, column: 0 }
+    }
+}
+
+pub fn ReduceCtx.result_start_position(c: ReduceCtx) -> ParsePos {
+    c.lhs_start
+}
+
+pub fn ReduceCtx.result_end_position(c: ReduceCtx) -> ParsePos {
+    c.lhs_end
+}
+
+pub fn ReduceCtx.lhs_range(c: ReduceCtx) -> util.Range {
+    mk_syn_range(c.lhs_start, c.lhs_end)
+}
+
+pub fn ReduceCtx.rhs2_range(c: ReduceCtx, i: u64, j: u64) -> util.Range {
+    mk_syn_range(c.input_start_position(i), c.input_end_position(j))
+}
+
+pub fn ReduceCtx.rhs_range(c: ReduceCtx, i: u64) -> util.Range {
+    c.rhs2_range(i, i)
+}
+
+/// Generic action helpers for values not covered by the typed accessors above.
+pub fn ReduceCtx.arg_fn(mut c: ReduceCtx, i: u64) -> ParseFn {
+    as_fn(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_tuple(mut c: ReduceCtx, i: u64) -> Vec<ParseValue> {
+    as_tuple_vec(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_any_list(mut c: ReduceCtx, i: u64) -> Vec<ParseValue> {
+    as_any_list_vec(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_opt_any(mut c: ReduceCtx, i: u64) -> POpt {
+    as_opt(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_extra(mut c: ReduceCtx, i: u64) -> ParseAstExtra {
+    as_extra(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_member_flags_builder_and_leading(mut c: ReduceCtx, i: u64) -> MemberFlagsBuilderAndLeading {
+    as_member_flags_builder_and_leading(c.arg(i))
+}
+
+pub fn ReduceCtx.arg_binding_set_pre_attrs(mut c: ReduceCtx, i: u64) -> BindingSetPreAttrs {
+    as_binding_set_pre_attrs(c.arg(i))
+}

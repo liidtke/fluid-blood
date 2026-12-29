@@ -1,0 +1,805 @@
+/// Tests for the GraphChecking trie and dependency-resolution port.
+namespace syntax.graph
+
+priv fn gt_path1(a: str) -> Vec<str> {
+    let out = Vec.with_capacity<str>(1u64)
+    out.push(a.clone())
+    out
+}
+
+priv fn gt_path2(a: str, b: str) -> Vec<str> {
+    let out = Vec.with_capacity<str>(2u64)
+    out.push(a.clone())
+    out.push(b.clone())
+    out
+}
+
+priv fn gt_path3(a: str, b: str, c: str) -> Vec<str> {
+    let out = Vec.with_capacity<str>(3u64)
+    out.push(a.clone())
+    out.push(b.clone())
+    out.push(c.clone())
+    out
+}
+
+priv fn gt_files1(a: u32) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(1u64)
+    out.push(a)
+    out
+}
+
+priv fn gt_files2(a: u32, b: u32) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(2u64)
+    out.push(a)
+    out.push(b)
+    out
+}
+
+priv fn gt_files3(a: u32, b: u32, c: u32) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(3u64)
+    out.push(a)
+    out.push(b)
+    out.push(c)
+    out
+}
+
+priv fn gt_files4(a: u32, b: u32, c: u32, d: u32) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(4u64)
+    out.push(a)
+    out.push(b)
+    out.push(c)
+    out.push(d)
+    out
+}
+
+priv fn gt_files5(a: u32, b: u32, c: u32, d: u32, e: u32) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(5u64)
+    out.push(a)
+    out.push(b)
+    out.push(c)
+    out.push(d)
+    out.push(e)
+    out
+}
+
+priv fn gt_children1(k: str, v: TrieNode) -> Vec<(str, TrieNode)> {
+    let out = Vec.with_capacity<(str, TrieNode)>(1u64)
+    out.push((k.clone(), v.clone()))
+    out
+}
+
+priv fn gt_children2(k1: str, v1: TrieNode, k2: str, v2: TrieNode) -> Vec<(str, TrieNode)> {
+    let out = Vec.with_capacity<(str, TrieNode)>(2u64)
+    out.push((k1.clone(), v1.clone()))
+    out.push((k2.clone(), v2.clone()))
+    out
+}
+
+priv fn gt_assert_files(actual: Vec<u32>, expected: Vec<u32>) {
+    assert actual.len() == expected.len()
+    for i in 0u64..actual.len() {
+        assert actual[i] == expected[i]
+    }
+}
+
+priv fn gt_assert_exposes(result: QueryTrieNodeResult, expected: Vec<u32>) {
+    match result {
+        QueryTrieNodeResult.NodeExposesData { files } => gt_assert_files(files, expected)
+        _ => assert false
+    }
+}
+
+priv fn gt_assert_no_expose(result: QueryTrieNodeResult) {
+    match result {
+        QueryTrieNodeResult.NodeDoesNotExposeData => ()
+        _ => assert false
+    }
+}
+
+priv fn gt_assert_missing(result: QueryTrieNodeResult) {
+    match result {
+        QueryTrieNodeResult.NodeDoesNotExist => ()
+        _ => assert false
+    }
+}
+
+priv fn gt_mod(name: str, file: u32) -> TrieNode {
+    TrieNode.module_node(name, file, Vec.new<(str, TrieNode)>())
+}
+
+priv fn gt_ns(name: str, expose: Vec<u32>, without: Vec<u32>, children: Vec<(str, TrieNode)>) -> TrieNode {
+    TrieNode.namespace_node(name, expose, without, children)
+}
+
+priv fn gt_resolution_trie() -> TrieNode {
+    let sub = gt_ns(
+        "Sub",
+        Vec.new<u32>(),
+        gt_files1(0u32),
+        gt_children1("Inner", gt_mod("Inner", 0u32)),
+    )
+    let demo = gt_ns(
+        "Demo",
+        gt_files1(0u32),
+        Vec.new<u32>(),
+        gt_children2("M", gt_mod("M", 0u32), "Sub", sub),
+    )
+    let lib = gt_ns(
+        "Lib",
+        Vec.new<u32>(),
+        gt_files1(2u32),
+        gt_children1("Mod", gt_mod("Mod", 2u32)),
+    )
+    let no_type = gt_ns("NoType", Vec.new<u32>(), gt_files1(4u32), Vec.new<(str, TrieNode)>())
+    let children = Vec.with_capacity<(str, TrieNode)>(5u64)
+    children.push(("Bare".clone(), gt_mod("Bare", 7u32)))
+    children.push(("Demo".clone(), demo))
+    children.push(("Lib".clone(), lib))
+    children.push(("NoType".clone(), no_type))
+    TrieNode.root_with_children(Vec.new<u32>(), children)
+}
+
+priv fn gt_query_trie() -> TrieNode {
+    let deep = gt_mod("Deep", 3u32)
+    let a_n = gt_ns("N", Vec.new<u32>(), gt_files1(3u32), gt_children1("Deep", deep))
+    let a = gt_ns(
+        "A",
+        gt_files1(1u32),
+        gt_files1(2u32),
+        gt_children2("M", gt_mod("M", 1u32), "N", a_n),
+    )
+    let children = gt_children2("A", a, "B", gt_mod("B", 4u32))
+    TrieNode.root_with_children(gt_files1(9u32), children)
+}
+
+// ---------------------------------------------------------------------------
+// AST helpers for does_file_expose_content_to_the_root
+// ---------------------------------------------------------------------------
+
+priv fn gt_r() -> util.Range {
+    util.Range.make(1u32, 1, 0, 1, 1)
+}
+
+priv fn gt_ident(text: str) -> syntax.Ident {
+    syntax.Ident { id_text: text.clone(), id_range: gt_r() }
+}
+
+priv fn gt_idents1(a: str) -> Vec<syntax.Ident> {
+    let out = Vec.with_capacity<syntax.Ident>(1u64)
+    out.push(gt_ident(a))
+    out
+}
+
+priv fn gt_idents2(a: str, b: str) -> Vec<syntax.Ident> {
+    let out = Vec.with_capacity<syntax.Ident>(2u64)
+    out.push(gt_ident(a))
+    out.push(gt_ident(b))
+    out
+}
+
+priv fn gt_syn_lid(ids: Vec<syntax.Ident>) -> syntax.SynLongIdent {
+    let trivia = Vec.with_capacity<Option<syntax.IdentTrivia>>(ids.len())
+    for _i in 0u64..ids.len() {
+        trivia.push(Option.None)
+    }
+    syntax.SynLongIdent.SynLongIdent {
+        id: ids.clone()
+        dot_ranges: Vec.new<util.Range>()
+        trivia: trivia
+    }
+}
+
+priv fn gt_attr_list(name: str) -> Vec<syntax.SynAttributeList> {
+    let attr = syntax.SynAttribute {
+        type_name: gt_syn_lid(gt_idents1(name))
+        arg_expr: syntax.SynExpr.Const { constant: syntax.SynConst.Unit, range: gt_r() }
+        target: Option.None
+        applies_to_getter_and_setter: false
+        range: gt_r()
+    }
+    let attributes = Vec.with_capacity<syntax.SynAttribute>(1u64)
+    attributes.push(attr)
+    let out = Vec.with_capacity<syntax.SynAttributeList>(1u64)
+    out.push(syntax.SynAttributeList { attributes: attributes, range: gt_r() })
+    out
+}
+
+priv fn gt_empty_attrs() -> Vec<syntax.SynAttributeList> {
+    Vec.new<syntax.SynAttributeList>()
+}
+
+priv fn gt_impl_input(
+    long_id: Vec<syntax.Ident>,
+    kind: syntax.SynModuleOrNamespaceKind,
+    attribs: Vec<syntax.SynAttributeList>,
+) -> syntax.ParsedInput {
+    let module_or_namespace = syntax.SynModuleOrNamespace.SynModuleOrNamespace {
+        long_id: long_id.clone()
+        is_recursive: false
+        kind: kind
+        decls: syntax.AstRef.new(Vec.new<syntax.SynModuleDecl>())
+        xml_doc: syntax.PreXmlDoc.empty()
+        attribs: attribs.clone()
+        accessibility: Option.None
+        range: gt_r()
+        trivia: syntax.SynModuleOrNamespaceTrivia { leading_keyword: .None }
+    }
+    let contents = Vec.with_capacity<syntax.SynModuleOrNamespace>(1u64)
+    contents.push(module_or_namespace)
+    let file = syntax.ParsedImplFileInput.ParsedImplFileInput {
+        file_name: "Test.fs"
+        is_script: false
+        qualified_name_of_file: syntax.QualifiedNameOfFile.QualifiedNameOfFile(gt_ident("Test"))
+        hash_directives: Vec.new<syntax.ParsedHashDirective>()
+        contents: contents
+        flags: (true, false)
+        trivia: syntax.ParsedInputTrivia.empty()
+        identifiers: Set.new<str>()
+    }
+    syntax.ParsedInput.ImplFile(file)
+}
+
+priv fn gt_sig_input(
+    long_id: Vec<syntax.Ident>,
+    kind: syntax.SynModuleOrNamespaceKind,
+    attribs: Vec<syntax.SynAttributeList>,
+) -> syntax.ParsedInput {
+    let module_or_namespace = syntax.SynModuleOrNamespaceSig.SynModuleOrNamespaceSig {
+        long_id: long_id.clone()
+        is_recursive: false
+        kind: kind
+        decls: syntax.AstRef.new(Vec.new<syntax.SynModuleSigDecl>())
+        xml_doc: syntax.PreXmlDoc.empty()
+        attribs: attribs.clone()
+        accessibility: Option.None
+        range: gt_r()
+        trivia: syntax.SynModuleOrNamespaceSigTrivia { leading_keyword: .None }
+    }
+    let contents = Vec.with_capacity<syntax.SynModuleOrNamespaceSig>(1u64)
+    contents.push(module_or_namespace)
+    let file = syntax.ParsedSigFileInput.ParsedSigFileInput {
+        file_name: "Test.fsi"
+        qualified_name_of_file: syntax.QualifiedNameOfFile.QualifiedNameOfFile(gt_ident("Test"))
+        hash_directives: Vec.new<syntax.ParsedHashDirective>()
+        contents: contents
+        trivia: syntax.ParsedInputTrivia.empty()
+        identifiers: Set.new<str>()
+    }
+    syntax.ParsedInput.SigFile(file)
+}
+
+test "merge trie root module namespace and children rules" {
+    // Root files union, sorted and deduplicated.
+    let merged_root = merge_trie_nodes(
+        TrieNode.root(gt_files2(3u32, 1u32)),
+        TrieNode.root(gt_files2(2u32, 1u32)),
+    )
+    gt_assert_files(merged_root.files(), gt_files3(1u32, 2u32, 3u32))
+
+    // Same module in multiple files is promoted to a namespace preserving both files.
+    let merged_module = merge_trie_nodes(gt_mod("M", 0u32), gt_mod("M", 1u32))
+    match merged_module.current {
+        TrieNodeInfo.Namespace { name, files_expose_types, files_without_types } => {
+            assert name == "M"
+            gt_assert_files(files_expose_types, gt_files2(0u32, 1u32))
+            assert files_without_types.len() == 0u64
+        }
+        _ => assert false
+    }
+
+    // Namespace accumulator + module current: keep namespace, add module's file to exposing set.
+    let acc_ns = gt_ns(
+        "A",
+        gt_files1(1u32),
+        gt_files1(3u32),
+        gt_children1("X", gt_mod("X", 1u32)),
+    )
+    let cur_mod = gt_mod("A", 0u32)
+    let acc_root = TrieNode.root_with_children(Vec.new<u32>(), gt_children1("A", acc_ns))
+    let cur_root = TrieNode.root_with_children(
+        Vec.new<u32>(),
+        gt_children2("A", cur_mod, "B", gt_mod("B", 2u32)),
+    )
+    let merged = merge_trie_nodes(acc_root, cur_root)
+    assert merged.children.len() == 2u64
+    assert merged.children[0u64].0 == "A"
+    assert merged.children[1u64].0 == "B"
+    match merged.children[0u64].1.current {
+        TrieNodeInfo.Namespace { name, files_expose_types, files_without_types } => {
+            assert name == "A"
+            gt_assert_files(files_expose_types, gt_files2(0u32, 1u32))
+            gt_assert_files(files_without_types, gt_files1(3u32))
+        }
+        _ => assert false
+    }
+    assert merged.children[0u64].1.has_child("X")
+
+    // Module accumulator + namespace current: use current namespace and add module file.
+    let acc_mod = gt_mod("N", 0u32)
+    let cur_ns = gt_ns(
+        "N",
+        gt_files1(2u32),
+        gt_files1(3u32),
+        gt_children1("Y", gt_mod("Y", 2u32)),
+    )
+    let merged2 = merge_trie_nodes(
+        TrieNode.root_with_children(Vec.new<u32>(), gt_children1("N", acc_mod)),
+        TrieNode.root_with_children(Vec.new<u32>(), gt_children1("N", cur_ns)),
+    )
+    match merged2.children[0u64].1.current {
+        TrieNodeInfo.Namespace { name, files_expose_types, files_without_types } => {
+            assert name == "N"
+            gt_assert_files(files_expose_types, gt_files2(0u32, 2u32))
+            gt_assert_files(files_without_types, gt_files1(3u32))
+        }
+        _ => assert false
+    }
+    assert merged2.children[0u64].1.has_child("Y")
+
+    // Namespace + namespace unions both file sets and keeps the accumulator name.
+    let ns_acc = gt_ns("Same", gt_files1(0u32), gt_files1(1u32), Vec.new<(str, TrieNode)>())
+    let ns_cur = gt_ns("Other", gt_files1(2u32), gt_files1(3u32), Vec.new<(str, TrieNode)>())
+    let merged_ns = merge_trie_nodes(ns_acc, ns_cur)
+    match merged_ns.current {
+        TrieNodeInfo.Namespace { name, files_expose_types, files_without_types } => {
+            assert name == "Same"
+            gt_assert_files(files_expose_types, gt_files2(0u32, 2u32))
+            gt_assert_files(files_without_types, gt_files2(1u32, 3u32))
+        }
+        _ => assert false
+    }
+}
+
+test "query trie partial full dual" {
+    let trie = gt_query_trie()
+
+    gt_assert_exposes(query_trie(trie.clone(), Vec.new<str>()), gt_files1(9u32))
+    gt_assert_exposes(query_trie(trie.clone(), gt_path1("A")), gt_files1(1u32))
+    gt_assert_no_expose(query_trie(trie.clone(), gt_path2("A", "N")))
+    gt_assert_exposes(query_trie(trie.clone(), gt_path3("A", "N", "Deep")), gt_files1(3u32))
+    gt_assert_exposes(query_trie(trie.clone(), gt_path2("A", "M")), gt_files1(1u32))
+    gt_assert_exposes(query_trie(trie.clone(), gt_path1("B")), gt_files1(4u32))
+    gt_assert_missing(query_trie(trie.clone(), gt_path2("A", "Missing")))
+    gt_assert_missing(query_trie(trie.clone(), gt_path1("Z")))
+
+    gt_assert_exposes(
+        query_trie_dual(trie.clone(), gt_path1("A"), gt_path1("M")),
+        gt_files1(1u32),
+    )
+    gt_assert_no_expose(query_trie_dual(trie.clone(), gt_path1("A"), gt_path1("N")))
+    gt_assert_exposes(
+        query_trie_dual(trie.clone(), gt_path1("A"), gt_path2("N", "Deep")),
+        gt_files1(3u32),
+    )
+    gt_assert_missing(query_trie_dual(trie.clone(), gt_path1("A"), gt_path1("Z")))
+    gt_assert_missing(query_trie_dual(trie.clone(), gt_path1("Z"), gt_path1("M")))
+
+    match query_trie_partial(trie.clone(), gt_path2("A", "N")) {
+        .Some(node) => match node.current {
+            TrieNodeInfo.Namespace { name, files_without_types, .. } => {
+                assert name == "N"
+                gt_assert_files(files_without_types, gt_files1(3u32))
+            }
+            _ => assert false
+        }
+        .None => assert false
+    }
+    assert query_trie_partial(trie.clone(), gt_path1("Z")).is_none()
+    match query_trie_partial(trie, Vec.new<str>()) {
+        .Some(node) => gt_assert_files(node.files(), gt_files1(9u32))
+        .None => assert false
+    }
+}
+
+test "query state helpers sort and deduplicate" {
+    let s0 = FileContentQueryState.create(gt_files3(3u32, 1u32, 1u32))
+    gt_assert_files(s0.found_dependencies, gt_files2(1u32, 3u32))
+    assert s0.own_namespace.is_none()
+
+    let s1 = FileContentQueryState.add_own_namespace(
+        s0,
+        gt_path2("A", "B"),
+        Option.Some(gt_files1(2u32)),
+    )
+    gt_assert_files(s1.found_dependencies, gt_files3(1u32, 2u32, 3u32))
+    assert s1.own_namespace.is_some()
+    let opens1 = s1.open_namespaces()
+    assert opens1.len() == 1u64
+    assert opens1[0u64][0u64] == "A" && opens1[0u64][1u64] == "B"
+
+    let s2 = FileContentQueryState.add_open_namespace(s1, gt_path1("Z"), Option.None)
+    gt_assert_files(s2.found_dependencies, gt_files3(1u32, 2u32, 3u32))
+    let opens2 = s2.open_namespaces()
+    assert opens2.len() == 2u64
+    assert opens2[0u64][0u64] == "A"
+    assert opens2[1u64][0u64] == "Z"
+
+    let s3 = FileContentQueryState.add_open_namespace(s2, gt_path1("A"), Option.Some(gt_files2(2u32, 4u32)))
+    gt_assert_files(s3.found_dependencies, gt_files4(1u32, 2u32, 3u32, 4u32))
+    let opens3 = s3.open_namespaces()
+    assert opens3.len() == 3u64
+    assert opens3[0u64][0u64] == "A" && opens3[0u64].len() == 1u64
+    assert opens3[1u64][0u64] == "A" && opens3[1u64][1u64] == "B"
+    assert opens3[2u64][0u64] == "Z"
+
+    let s4 = FileContentQueryState.add_dependencies(s3, gt_files2(4u32, 5u32))
+    gt_assert_files(s4.found_dependencies, gt_files5(1u32, 2u32, 3u32, 4u32, 5u32))
+}
+
+test "process namespace open and identifier primitives" {
+    let trie = gt_resolution_trie()
+    let empty = FileContentQueryState.create(Vec.new<u32>())
+
+    let ns_demo = process_namespace_declaration(trie.clone(), gt_path1("Demo"), empty.clone())
+    assert ns_demo.own_namespace.is_some()
+    gt_assert_files(ns_demo.found_dependencies, gt_files1(0u32))
+
+    let ns_no_type = process_namespace_declaration(trie.clone(), gt_path1("NoType"), empty.clone())
+    assert ns_no_type.own_namespace.is_some()
+    assert ns_no_type.found_dependencies.len() == 0u64
+
+    let ns_missing = process_namespace_declaration(trie.clone(), gt_path1("Missing"), empty.clone())
+    assert ns_missing.own_namespace.is_none()
+    assert ns_missing.found_dependencies.len() == 0u64
+
+    let open_lib = process_open_path(trie.clone(), gt_path1("Lib"), empty.clone())
+    assert open_lib.opened_namespaces.len() == 1u64
+    assert open_lib.found_dependencies.len() == 0u64
+
+    let open_demo = process_open_path(trie.clone(), gt_path1("Demo"), empty.clone())
+    gt_assert_files(open_demo.found_dependencies, gt_files1(0u32))
+    assert open_demo.opened_namespaces.len() == 1u64
+
+    let open_missing = process_open_path(trie.clone(), gt_path1("Missing"), empty.clone())
+    assert open_missing.opened_namespaces.len() == 0u64
+    assert open_missing.found_dependencies.len() == 0u64
+
+    let ident_missing = process_identifier(QueryTrieNodeResult.NodeDoesNotExist, empty.clone())
+    assert ident_missing.found_dependencies.len() == 0u64
+    let ident_none = process_identifier(QueryTrieNodeResult.NodeDoesNotExposeData, empty.clone())
+    assert ident_none.found_dependencies.len() == 0u64
+    let ident_hit = process_identifier(
+        QueryTrieNodeResult.NodeExposesData { files: gt_files2(2u32, 0u32) },
+        empty,
+    )
+    gt_assert_files(ident_hit.found_dependencies, gt_files2(0u32, 2u32))
+}
+
+test "process state entries namespace open prefixed nested and module name" {
+    let trie = gt_resolution_trie()
+    let empty = FileContentQueryState.create(Vec.new<u32>())
+
+    // TopLevelNamespace sets own namespace and processes prefixed identifiers against it.
+    let own_ns_content = Vec.with_capacity<FileContentEntry>(1u64)
+    own_ns_content.push(FileContentEntry.PrefixedIdentifier { path: gt_path1("Mod") })
+    let top = FileContentEntry.TopLevelNamespace { path: gt_path1("Lib"), content: own_ns_content }
+    let s_top = process_state_entry(trie.clone(), empty.clone(), top)
+    assert s_top.own_namespace.is_some()
+    gt_assert_files(s_top.found_dependencies, gt_files1(2u32))
+
+    // Multi-segment prefixed identifier resolves both full path and opened namespace forms.
+    let s_prefix_full = process_state_entry(
+        trie.clone(),
+        empty.clone(),
+        FileContentEntry.PrefixedIdentifier { path: gt_path2("Demo", "M") },
+    )
+    gt_assert_files(s_prefix_full.found_dependencies, gt_files1(0u32))
+
+    let s_open_lib = process_state_entry(
+        trie.clone(),
+        empty.clone(),
+        FileContentEntry.OpenStatement { path: gt_path1("Lib") },
+    )
+    let s_prefix_open = process_state_entry(
+        trie.clone(),
+        s_open_lib.clone(),
+        FileContentEntry.PrefixedIdentifier { path: gt_path2("Mod", "Deep") },
+    )
+    gt_assert_files(s_prefix_open.found_dependencies, gt_files1(2u32))
+
+    // Open statements combine with existing opens (and own namespace).
+    let s_combined = process_state_entry(
+        trie.clone(),
+        s_open_lib,
+        FileContentEntry.OpenStatement { path: gt_path1("Mod") },
+    )
+    gt_assert_files(s_combined.found_dependencies, gt_files1(2u32))
+    // The full open did not exist; combining Lib + Mod added Lib.Mod to opened paths too.
+    let combined_opens = s_combined.open_namespaces()
+    assert combined_opens.len() == 2u64
+    assert combined_opens[0u64][0u64] == "Lib" && combined_opens[0u64].len() == 1u64
+    assert combined_opens[1u64][0u64] == "Lib" && combined_opens[1u64][1u64] == "Mod"
+
+    // Nested module open resolves dependencies inside and scopes its opens away from the outer state.
+    let nested_content = Vec.with_capacity<FileContentEntry>(2u64)
+    nested_content.push(FileContentEntry.OpenStatement { path: gt_path1("Lib") })
+    nested_content.push(FileContentEntry.PrefixedIdentifier { path: gt_path1("Mod") })
+    let s_nested = process_state_entry(
+        trie.clone(),
+        empty.clone(),
+        FileContentEntry.NestedModule { name: "N", nested_content: nested_content },
+    )
+    gt_assert_files(s_nested.found_dependencies, gt_files1(2u32))
+    assert s_nested.opened_namespaces.len() == 0u64
+    let nested_opens = s_nested.namespaces_opened_in_nested_modules
+    assert nested_opens.len() == 1u64
+    assert nested_opens[0u64][0u64] == "Lib"
+
+    // Outer prefixed identifier does not see the nested open.
+    let s_after_nested = process_state_entry(
+        trie.clone(),
+        s_nested,
+        FileContentEntry.PrefixedIdentifier { path: gt_path1("Mod") },
+    )
+    gt_assert_files(s_after_nested.found_dependencies, gt_files1(2u32))
+
+    // Nested module without usage records its open for ghost dependency collection.
+    let ghost_nested_content = Vec.with_capacity<FileContentEntry>(1u64)
+    ghost_nested_content.push(FileContentEntry.OpenStatement { path: gt_path1("NoType") })
+    let s_ghost_nested = process_state_entry(
+        trie.clone(),
+        empty.clone(),
+        FileContentEntry.NestedModule { name: "N", nested_content: ghost_nested_content },
+    )
+    assert s_ghost_nested.found_dependencies.len() == 0u64
+    assert s_ghost_nested.opened_namespaces.len() == 0u64
+    let ghost_deps = collect_ghost_dependencies(5u32, trie.clone(), s_ghost_nested)
+    gt_assert_files(ghost_deps, gt_files1(4u32))
+
+    // ModuleName checks root and own-namespace combinations.
+    let s_own_lib = process_namespace_declaration(trie.clone(), gt_path1("Lib"), empty.clone())
+    let s_module_name = process_state_entry(
+        trie.clone(),
+        s_own_lib,
+        FileContentEntry.ModuleName { name: "Mod" },
+    )
+    gt_assert_files(s_module_name.found_dependencies, gt_files1(2u32))
+
+    let s_module_root = process_state_entry(
+        trie.clone(),
+        empty.clone(),
+        FileContentEntry.ModuleName { name: "Bare" },
+    )
+    gt_assert_files(s_module_root.found_dependencies, gt_files1(7u32))
+
+    let s_module_missing = process_state_entry(
+        trie.clone(),
+        empty.clone(),
+        FileContentEntry.ModuleName { name: "Missing" },
+    )
+    assert s_module_missing.found_dependencies.len() == 0u64
+
+    // process_file_content folds entries in order.
+    let entries = Vec.with_capacity<FileContentEntry>(2u64)
+    entries.push(FileContentEntry.PrefixedIdentifier { path: gt_path1("Demo") })
+    entries.push(FileContentEntry.OpenStatement { path: gt_path1("Lib") })
+    let file = FileContent { file_name: "F.fs", idx: 1u32, content: entries }
+    let s_file = process_file_content(trie, empty, file)
+    gt_assert_files(s_file.found_dependencies, gt_files1(0u32))
+    assert s_file.opened_namespaces.len() == 1u64
+}
+
+test "process_syn_module_or_namespace builds paths and auto-open exposure" {
+    let decls = Vec.new<FileContentEntry>()
+    let plain = process_syn_module_or_namespace(
+        5u32,
+        gt_path2("A", "B"),
+        Vec.new<syntax.SynAttributeList>(),
+        syntax.SynModuleOrNamespaceKind.NamedModule,
+        false,
+        decls.clone(),
+    )
+    gt_assert_no_expose(query_trie(plain.clone(), gt_path1("A")))
+    gt_assert_exposes(query_trie(plain, gt_path2("A", "B")), gt_files1(5u32))
+
+    let auto_open = process_syn_module_or_namespace(
+        5u32,
+        gt_path2("A", "B"),
+        gt_attr_list("AutoOpen"),
+        syntax.SynModuleOrNamespaceKind.NamedModule,
+        false,
+        decls,
+    )
+    gt_assert_exposes(query_trie(auto_open, gt_path1("A")), gt_files1(5u32))
+}
+
+test "file content trie exposes namespaces and modules" {
+    let entries0 = Vec.with_capacity<FileContentEntry>(2u64)
+    entries0.push(FileContentEntry.TypeDeclaration { name: "Thing" })
+    entries0.push(FileContentEntry.NestedModule {
+        name: "M"
+        nested_content: Vec.new<FileContentEntry>()
+    })
+    let top0 = Vec.with_capacity<FileContentEntry>(1u64)
+    top0.push(FileContentEntry.TopLevelNamespace { path: gt_path1("Demo"), content: entries0 })
+    let file0 = FileContent { file_name: "A.fs", idx: 0u32, content: top0 }
+
+    let top1 = Vec.with_capacity<FileContentEntry>(1u64)
+    top1.push(FileContentEntry.TopLevelNamespace {
+        path: gt_path1("Plain")
+        content: Vec.new<FileContentEntry>()
+    })
+    let file1 = FileContent { file_name: "B.fs", idx: 1u32, content: top1 }
+
+    let files = Vec.with_capacity<FileContent>(2u64)
+    files.push(file1)
+    files.push(file0)
+    let trie = mk_trie_for_file_content(files)
+
+    gt_assert_exposes(query_trie(trie.clone(), gt_path1("Demo")), gt_files1(0u32))
+    gt_assert_exposes(query_trie(trie.clone(), gt_path2("Demo", "M")), gt_files1(0u32))
+    gt_assert_no_expose(query_trie(trie.clone(), gt_path1("Plain")))
+    match query_trie_partial(trie, gt_path1("Plain")) {
+        .Some(node) => match node.current {
+            TrieNodeInfo.Namespace { files_expose_types, files_without_types, .. } => {
+                assert files_expose_types.len() == 0u64
+                gt_assert_files(files_without_types, gt_files1(1u32))
+            }
+            _ => assert false
+        }
+        .None => assert false
+    }
+}
+
+test "dependency resolution end-to-end and deterministic ordering" {
+    // File 0 exposes namespace Demo with a type and module M.
+    let file0_entries = Vec.with_capacity<FileContentEntry>(2u64)
+    file0_entries.push(FileContentEntry.TypeDeclaration { name: "Thing" })
+    file0_entries.push(FileContentEntry.NestedModule {
+        name: "M"
+        nested_content: Vec.new<FileContentEntry>()
+    })
+    let file0_content = Vec.with_capacity<FileContentEntry>(1u64)
+    file0_content.push(FileContentEntry.TopLevelNamespace {
+        path: gt_path1("Demo")
+        content: file0_entries
+    })
+    let file0 = FileContent { file_name: "F0.fs", idx: 0u32, content: file0_content }
+
+    // File 1 uses Demo.M via its own namespace and a prefixed identifier.
+    let file1_entries = Vec.with_capacity<FileContentEntry>(1u64)
+    file1_entries.push(FileContentEntry.PrefixedIdentifier { path: gt_path1("M") })
+    let file1_content = Vec.with_capacity<FileContentEntry>(1u64)
+    file1_content.push(FileContentEntry.TopLevelNamespace {
+        path: gt_path1("Demo")
+        content: file1_entries
+    })
+    let file1 = FileContent { file_name: "F1.fs", idx: 1u32, content: file1_content }
+
+    // File 2 is independent.
+    let file2_content = Vec.with_capacity<FileContentEntry>(1u64)
+    file2_content.push(FileContentEntry.TopLevelNamespace {
+        path: gt_path1("Other")
+        content: Vec.new<FileContentEntry>()
+    })
+    let file2 = FileContent { file_name: "F2.fs", idx: 2u32, content: file2_content }
+
+    let files = Vec.with_capacity<FileContent>(3u64)
+    files.push(file0)
+    files.push(file1.clone())
+    files.push(file2.clone())
+    let trie = mk_trie_for_file_content(files)
+
+    gt_assert_files(get_dependent_files(trie.clone(), file1), gt_files1(0u32))
+    assert get_dependent_files(trie.clone(), file2).len() == 0u64
+
+    // Dependencies accumulate in sorted order regardless of reference order.
+    let a_entries = Vec.with_capacity<FileContentEntry>(2u64)
+    a_entries.push(FileContentEntry.TypeDeclaration { name: "TA" })
+    a_entries.push(FileContentEntry.NestedModule {
+        name: "MA"
+        nested_content: Vec.new<FileContentEntry>()
+    })
+    let a_content = Vec.with_capacity<FileContentEntry>(1u64)
+    a_content.push(FileContentEntry.TopLevelNamespace { path: gt_path1("A"), content: a_entries })
+    let file_a = FileContent { file_name: "A.fs", idx: 0u32, content: a_content }
+
+    let b_entries = Vec.with_capacity<FileContentEntry>(2u64)
+    b_entries.push(FileContentEntry.TypeDeclaration { name: "TB" })
+    b_entries.push(FileContentEntry.NestedModule {
+        name: "MB"
+        nested_content: Vec.new<FileContentEntry>()
+    })
+    let b_content = Vec.with_capacity<FileContentEntry>(1u64)
+    b_content.push(FileContentEntry.TopLevelNamespace { path: gt_path1("BB"), content: b_entries })
+    let file_b = FileContent { file_name: "B.fs", idx: 2u32, content: b_content }
+
+    let user_content = Vec.with_capacity<FileContentEntry>(2u64)
+    user_content.push(FileContentEntry.PrefixedIdentifier { path: gt_path2("BB", "MB") })
+    user_content.push(FileContentEntry.PrefixedIdentifier { path: gt_path2("A", "MA") })
+    let file_user = FileContent { file_name: "U.fs", idx: 3u32, content: user_content }
+
+    let dep_files = Vec.with_capacity<FileContent>(3u64)
+    dep_files.push(file_b)
+    dep_files.push(file_user.clone())
+    dep_files.push(file_a)
+    let dep_trie = mk_trie_for_file_content(dep_files)
+    gt_assert_files(get_dependent_files(dep_trie, file_user), gt_files2(0u32, 2u32))
+
+    // Nested module open scoping: Secret has no types, so opening it in a nested module
+    // produces no direct dependency and the outer prefixed M does not see the nested open.
+    let secret_entries = Vec.with_capacity<FileContentEntry>(1u64)
+    secret_entries.push(FileContentEntry.NestedModule {
+        name: "M"
+        nested_content: Vec.new<FileContentEntry>()
+    })
+    let secret_content = Vec.with_capacity<FileContentEntry>(1u64)
+    secret_content.push(FileContentEntry.TopLevelNamespace {
+        path: gt_path1("Secret")
+        content: secret_entries
+    })
+    let file_secret = FileContent { file_name: "S.fs", idx: 0u32, content: secret_content }
+
+    let nested_content = Vec.with_capacity<FileContentEntry>(1u64)
+    nested_content.push(FileContentEntry.OpenStatement { path: gt_path1("Secret") })
+    let nested_entries = Vec.with_capacity<FileContentEntry>(2u64)
+    nested_entries.push(FileContentEntry.NestedModule { name: "N", nested_content: nested_content })
+    nested_entries.push(FileContentEntry.PrefixedIdentifier { path: gt_path1("M") })
+    let file_nested = FileContent { file_name: "N.fs", idx: 1u32, content: nested_entries }
+
+    let nested_files = Vec.with_capacity<FileContent>(2u64)
+    nested_files.push(file_secret)
+    nested_files.push(file_nested.clone())
+    let nested_trie = mk_trie_for_file_content(nested_files)
+    assert get_dependent_files(nested_trie.clone(), file_nested).len() == 0u64
+    gt_assert_files(get_dependent_files_with_ghosts(nested_trie, file_nested), gt_files1(0u32))
+}
+
+test "auto-open attribute and root exposure AST helpers" {
+    let attrs = gt_attr_list("AutoOpen")
+    assert is_any_attribute_auto_open(attrs)
+    assert is_any_attribute_auto_open(gt_attr_list("AutoOpenAttribute"))
+    assert !is_any_attribute_auto_open(gt_attr_list("Other"))
+    assert !is_any_attribute_auto_open(gt_empty_attrs())
+
+    let named_module = syntax.SynModuleOrNamespaceKind.NamedModule
+    let declared_ns = syntax.SynModuleOrNamespaceKind.DeclaredNamespace
+    let global_ns = syntax.SynModuleOrNamespaceKind.GlobalNamespace
+
+    // A named module with a single identifier and AutoOpen exposes root content.
+    assert does_file_expose_content_to_the_root(gt_impl_input(
+        gt_idents1("M"),
+        named_module,
+        gt_attr_list("AutoOpen"),
+    ))
+    // A two-part module name does not expose the root even with AutoOpen.
+    assert !does_file_expose_content_to_the_root(gt_impl_input(
+        gt_idents2("A", "M"),
+        named_module,
+        gt_attr_list("AutoOpen"),
+    ))
+    // Plain module or namespace does not expose root.
+    assert !does_file_expose_content_to_the_root(gt_impl_input(
+        gt_idents1("M"),
+        named_module,
+        gt_empty_attrs(),
+    ))
+    assert !does_file_expose_content_to_the_root(gt_impl_input(
+        gt_idents1("N"),
+        declared_ns,
+        gt_empty_attrs(),
+    ))
+    // Global namespace always exposes root content.
+    assert does_file_expose_content_to_the_root(gt_impl_input(
+        gt_idents2("A", "B"),
+        global_ns,
+        gt_empty_attrs(),
+    ))
+    // Signature files mirror the implementation rules.
+    assert does_file_expose_content_to_the_root(gt_sig_input(
+        gt_idents1("M"),
+        named_module,
+        gt_attr_list("AutoOpen"),
+    ))
+    assert !does_file_expose_content_to_the_root(gt_sig_input(
+        gt_idents1("N"),
+        declared_ns,
+        gt_empty_attrs(),
+    ))
+    assert does_file_expose_content_to_the_root(gt_sig_input(
+        gt_idents2("A", "N"),
+        global_ns,
+        gt_empty_attrs(),
+    ))
+}
+

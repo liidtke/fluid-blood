@@ -1,0 +1,8 @@
+Package {
+    name: "tokdump"
+    entry: "tokdump.main"
+    deps: [
+        Dep { name: "syntax" }
+        Dep { name: "util" }
+    ]
+}

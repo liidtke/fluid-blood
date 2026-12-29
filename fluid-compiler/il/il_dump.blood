@@ -1,0 +1,2236 @@
+/// Generated JSON dumper for IL model (see /tmp/opencode/gen_il_dump.py).
+namespace il
+
+fn il_append_json_string(mut out: str, s: str) {
+    out.push("\"")
+    for c: u32 in s.chars() {
+        if c == 34u32 { out.push("\\\"") }
+        else if c == 92u32 { out.push("\\\\") }
+        else if c == 10u32 { out.push("\\n") }
+        else if c == 13u32 { out.push("\\r") }
+        else if c == 9u32 { out.push("\\t") }
+        else if c == 8u32 { out.push("\\b") }
+        else if c == 12u32 { out.push("\\f") }
+        else if c < 32u32 {
+            let hi = (c >> 4u32) & 15u32
+            let lo = c & 15u32
+            out.push("\\u00")
+            std.text.push_scalar(mut out, 48u32 + hi + if hi >= 10u32 { 39u32 } else { 0u32 })
+            std.text.push_scalar(mut out, 48u32 + lo + if lo >= 10u32 { 39u32 } else { 0u32 })
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out.push("\"")
+}
+
+fn il_append_bool(mut out: str, b: bool) {
+    if b { out.push("true") } else { out.push("false") }
+}
+
+fn il_append_u64(mut out: str, v: u64) {
+    if v > 9223372036854775807u64 {
+        il_append_json_string(mut out, "${v}")
+    } else {
+        std.text.push_u64(mut out, v)
+    }
+}
+
+priv fn dump_ILVersionInfo(move x: ILVersionInfo) -> str {
+    let out = "".clone()
+    let ILVersionInfo { major, minor, build, revision } = move x
+    out.push("{")
+    out.push("\"major\":")
+    std.text.push_u64(mut out, (major).to_u64())
+    out.push(",")
+    out.push("\"minor\":")
+    std.text.push_u64(mut out, (minor).to_u64())
+    out.push(",")
+    out.push("\"build\":")
+    std.text.push_u64(mut out, (build).to_u64())
+    out.push(",")
+    out.push("\"revision\":")
+    std.text.push_u64(mut out, (revision).to_u64())
+    out.push("}")
+    out
+}
+
+priv fn dump_ILAssemblyRef(move x: ILAssemblyRef) -> str {
+    let out = "".clone()
+    let ILAssemblyRef { name, hash, public_key, retargetable, version, locale } = move x
+    out.push("{")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"hash\":")
+    match move hash {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push("[")
+            let vi = 0u64
+            for ve in move v {
+                if vi > 0u64 { out.push(",") }
+                std.text.push_u64(mut out, (ve).to_u64())
+                vi += 1u64
+            }
+            out.push("]")
+        }
+    }
+    out.push(",")
+    out.push("\"public_key\":")
+    match move public_key {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_PublicKey(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"retargetable\":")
+    il_append_bool(mut out, retargetable)
+    out.push(",")
+    out.push("\"version\":")
+    match move version {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILVersionInfo(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"locale\":")
+    match move locale {
+        .None => out.push("null"),
+        .Some(v) => {
+            il_append_json_string(mut out, v)
+        }
+    }
+    out.push("}")
+    out
+}
+
+priv fn dump_ILModuleRef(move x: ILModuleRef) -> str {
+    let out = "".clone()
+    let ILModuleRef { name, has_metadata, hash } = move x
+    out.push("{")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"has_metadata\":")
+    il_append_bool(mut out, has_metadata)
+    out.push(",")
+    out.push("\"hash\":")
+    match move hash {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push("[")
+            let vi = 0u64
+            for ve in move v {
+                if vi > 0u64 { out.push(",") }
+                std.text.push_u64(mut out, (ve).to_u64())
+                vi += 1u64
+            }
+            out.push("]")
+        }
+    }
+    out.push("}")
+    out
+}
+
+priv fn dump_ILCallingConv(move x: ILCallingConv) -> str {
+    let out = "".clone()
+    let ILCallingConv { this_conv, arg_conv } = move x
+    out.push("{")
+    out.push("\"this_conv\":")
+    out.push(dump_ILThisConvention(move this_conv))
+    out.push(",")
+    out.push("\"arg_conv\":")
+    out.push(dump_ILArgConvention(move arg_conv))
+    out.push("}")
+    out
+}
+
+priv fn dump_ILArrayBound(move x: ILArrayBound) -> str {
+    let out = "".clone()
+    let ILArrayBound { lower, size } = move x
+    out.push("{")
+    out.push("\"lower\":")
+    match move lower {
+        .None => out.push("null"),
+        .Some(v) => {
+            std.text.push_i64(mut out, (v).to_i64())
+        }
+    }
+    out.push(",")
+    out.push("\"size\":")
+    match move size {
+        .None => out.push("null"),
+        .Some(v) => {
+            std.text.push_i64(mut out, (v).to_i64())
+        }
+    }
+    out.push("}")
+    out
+}
+
+priv fn dump_ILArrayShape(move x: ILArrayShape) -> str {
+    let out = "".clone()
+    let ILArrayShape { bounds } = move x
+    out.push("{")
+    out.push("\"bounds\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move bounds {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILArrayBound(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push("}")
+    out
+}
+
+priv fn dump_ILTypeRef(move x: ILTypeRef) -> str {
+    let out = "".clone()
+    let ILTypeRef { scope, enclosing, name } = move x
+    out.push("{")
+    out.push("\"scope\":")
+    out.push(dump_ILScopeRef(move scope))
+    out.push(",")
+    out.push("\"enclosing\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move enclosing {
+        if vi > 0u64 { out.push(",") }
+        il_append_json_string(mut out, ve)
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push("}")
+    out
+}
+
+priv fn dump_ILTypeSpec(move x: ILTypeSpec) -> str {
+    let out = "".clone()
+    let ILTypeSpec { type_ref, generic_args } = move x
+    out.push("{")
+    out.push("\"type_ref\":")
+    out.push(dump_ILTypeRef(move type_ref))
+    out.push(",")
+    out.push("\"generic_args\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move generic_args {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILType(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push("}")
+    out
+}
+
+priv fn dump_ILCallingSignature(move x: ILCallingSignature) -> str {
+    let out = "".clone()
+    let ILCallingSignature { calling_conv, arg_types, return_type } = move x
+    out.push("{")
+    out.push("\"calling_conv\":")
+    out.push(dump_ILCallingConv(move calling_conv))
+    out.push(",")
+    out.push("\"arg_types\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move arg_types {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILType(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"return_type\":")
+    out.push(dump_ILType(move return_type))
+    out.push("}")
+    out
+}
+
+priv fn dump_InterfaceImpl(move x: InterfaceImpl) -> str {
+    let out = "".clone()
+    let InterfaceImpl { idx, ty, custom_attrs } = move x
+    out.push("{")
+    out.push("\"idx\":")
+    std.text.push_i64(mut out, (idx).to_i64())
+    out.push(",")
+    out.push("\"ty\":")
+    out.push(dump_ILType(move ty))
+    out.push(",")
+    out.push("\"custom_attrs\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move custom_attrs {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILAttribute(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push("}")
+    out
+}
+
+priv fn dump_ILMethodRef(move x: ILMethodRef) -> str {
+    let out = "".clone()
+    let ILMethodRef { declaring_type_ref, calling_conv, name, generic_arity, arg_types, return_type } = move x
+    out.push("{")
+    out.push("\"declaring_type_ref\":")
+    out.push(dump_ILTypeRef(move declaring_type_ref))
+    out.push(",")
+    out.push("\"calling_conv\":")
+    out.push(dump_ILCallingConv(move calling_conv))
+    out.push(",")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"generic_arity\":")
+    std.text.push_i64(mut out, (generic_arity).to_i64())
+    out.push(",")
+    out.push("\"arg_types\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move arg_types {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILType(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"return_type\":")
+    out.push(dump_ILType(move return_type))
+    out.push("}")
+    out
+}
+
+priv fn dump_ILFieldRef(move x: ILFieldRef) -> str {
+    let out = "".clone()
+    let ILFieldRef { declaring_type_ref, name, ty } = move x
+    out.push("{")
+    out.push("\"declaring_type_ref\":")
+    out.push(dump_ILTypeRef(move declaring_type_ref))
+    out.push(",")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"ty\":")
+    out.push(dump_ILType(move ty))
+    out.push("}")
+    out
+}
+
+priv fn dump_ILMethodSpec(move x: ILMethodSpec) -> str {
+    let out = "".clone()
+    let ILMethodSpec { declaring_type, method_ref, generic_args } = move x
+    out.push("{")
+    out.push("\"declaring_type\":")
+    out.push(dump_ILType(move declaring_type))
+    out.push(",")
+    out.push("\"method_ref\":")
+    out.push(dump_ILMethodRef(move method_ref))
+    out.push(",")
+    out.push("\"generic_args\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move generic_args {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILType(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push("}")
+    out
+}
+
+priv fn dump_ILFieldSpec(move x: ILFieldSpec) -> str {
+    let out = "".clone()
+    let ILFieldSpec { field_ref, declaring_type } = move x
+    out.push("{")
+    out.push("\"field_ref\":")
+    out.push(dump_ILFieldRef(move field_ref))
+    out.push(",")
+    out.push("\"declaring_type\":")
+    out.push(dump_ILType(move declaring_type))
+    out.push("}")
+    out
+}
+
+priv fn dump_ILAttributeNamedArg(move x: ILAttributeNamedArg) -> str {
+    let out = "".clone()
+    let ILAttributeNamedArg { name, ty, is_property, value } = move x
+    out.push("{")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"ty\":")
+    out.push(dump_ILType(move ty))
+    out.push(",")
+    out.push("\"is_property\":")
+    il_append_bool(mut out, is_property)
+    out.push(",")
+    out.push("\"value\":")
+    out.push(dump_ILAttribElem(move value))
+    out.push("}")
+    out
+}
+
+priv fn dump_ILParameter(move x: ILParameter) -> str {
+    let out = "".clone()
+    let ILParameter { name, ty, default, marshal, is_in, is_out, is_optional, custom_attrs, metadata_index } = move x
+    out.push("{")
+    out.push("\"name\":")
+    match move name {
+        .None => out.push("null"),
+        .Some(v) => {
+            il_append_json_string(mut out, v)
+        }
+    }
+    out.push(",")
+    out.push("\"ty\":")
+    out.push(dump_ILType(move ty))
+    out.push(",")
+    out.push("\"default\":")
+    match move default {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILFieldInit(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"marshal\":")
+    match move marshal {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILNativeType(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"is_in\":")
+    il_append_bool(mut out, is_in)
+    out.push(",")
+    out.push("\"is_out\":")
+    il_append_bool(mut out, is_out)
+    out.push(",")
+    out.push("\"is_optional\":")
+    il_append_bool(mut out, is_optional)
+    out.push(",")
+    out.push("\"custom_attrs\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move custom_attrs {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILAttribute(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"metadata_index\":")
+    std.text.push_i64(mut out, (metadata_index).to_i64())
+    out.push("}")
+    out
+}
+
+priv fn dump_ILReturn(move x: ILReturn) -> str {
+    let out = "".clone()
+    let ILReturn { marshal, ty, custom_attrs, metadata_index } = move x
+    out.push("{")
+    out.push("\"marshal\":")
+    match move marshal {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILNativeType(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"ty\":")
+    out.push(dump_ILType(move ty))
+    out.push(",")
+    out.push("\"custom_attrs\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move custom_attrs {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILAttribute(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"metadata_index\":")
+    std.text.push_i64(mut out, (metadata_index).to_i64())
+    out.push("}")
+    out
+}
+
+priv fn dump_ILSecurityDecl(move x: ILSecurityDecl) -> str {
+    let out = "".clone()
+    let ILSecurityDecl { action, data } = move x
+    out.push("{")
+    out.push("\"action\":")
+    out.push(dump_ILSecurityAction(move action))
+    out.push(",")
+    out.push("\"data\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move data {
+        if vi > 0u64 { out.push(",") }
+        std.text.push_u64(mut out, (ve).to_u64())
+        vi += 1u64
+    }
+    out.push("]")
+    out.push("}")
+    out
+}
+
+priv fn dump_PInvokeMethod(move x: PInvokeMethod) -> str {
+    let out = "".clone()
+    let PInvokeMethod { where_, name, calling_conv, char_encoding, no_mangle, last_error, throw_on_unmappable_char, char_best_fit } = move x
+    out.push("{")
+    out.push("\"where_\":")
+    out.push(dump_ILModuleRef(move where_))
+    out.push(",")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"calling_conv\":")
+    out.push(dump_PInvokeCallingConvention(move calling_conv))
+    out.push(",")
+    out.push("\"char_encoding\":")
+    out.push(dump_PInvokeCharEncoding(move char_encoding))
+    out.push(",")
+    out.push("\"no_mangle\":")
+    il_append_bool(mut out, no_mangle)
+    out.push(",")
+    out.push("\"last_error\":")
+    il_append_bool(mut out, last_error)
+    out.push(",")
+    out.push("\"throw_on_unmappable_char\":")
+    out.push(dump_PInvokeThrowOnUnmappableChar(move throw_on_unmappable_char))
+    out.push(",")
+    out.push("\"char_best_fit\":")
+    out.push(dump_PInvokeCharBestFit(move char_best_fit))
+    out.push("}")
+    out
+}
+
+priv fn dump_ILOverridesSpec(move x: ILOverridesSpec) -> str {
+    let out = "".clone()
+    let ILOverridesSpec { method_ref, declaring_type } = move x
+    out.push("{")
+    out.push("\"method_ref\":")
+    out.push(dump_ILMethodRef(move method_ref))
+    out.push(",")
+    out.push("\"declaring_type\":")
+    out.push(dump_ILType(move declaring_type))
+    out.push("}")
+    out
+}
+
+priv fn dump_ILGenericParameterDef(move x: ILGenericParameterDef) -> str {
+    let out = "".clone()
+    let ILGenericParameterDef { name, constraints, variance, has_reference_type_constraint, has_not_nullable_value_type_constraint, has_default_constructor_constraint, has_allows_ref_struct, custom_attrs, metadata_index } = move x
+    out.push("{")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"constraints\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move constraints {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILType(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"variance\":")
+    out.push(dump_ILGenericVariance(move variance))
+    out.push(",")
+    out.push("\"has_reference_type_constraint\":")
+    il_append_bool(mut out, has_reference_type_constraint)
+    out.push(",")
+    out.push("\"has_not_nullable_value_type_constraint\":")
+    il_append_bool(mut out, has_not_nullable_value_type_constraint)
+    out.push(",")
+    out.push("\"has_default_constructor_constraint\":")
+    il_append_bool(mut out, has_default_constructor_constraint)
+    out.push(",")
+    out.push("\"has_allows_ref_struct\":")
+    il_append_bool(mut out, has_allows_ref_struct)
+    out.push(",")
+    out.push("\"custom_attrs\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move custom_attrs {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILAttribute(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"metadata_index\":")
+    std.text.push_i64(mut out, (metadata_index).to_i64())
+    out.push("}")
+    out
+}
+
+priv fn dump_ILMethodDef(move x: ILMethodDef) -> str {
+    let out = "".clone()
+    let ILMethodDef { name, attributes, impl_attributes, calling_conv, parameters, return_, body, is_entry_point, generic_params, security_decls, custom_attrs, metadata_index } = move x
+    out.push("{")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"attributes\":")
+    std.text.push_u64(mut out, (attributes).to_u64())
+    out.push(",")
+    out.push("\"impl_attributes\":")
+    std.text.push_u64(mut out, (impl_attributes).to_u64())
+    out.push(",")
+    out.push("\"calling_conv\":")
+    out.push(dump_ILCallingConv(move calling_conv))
+    out.push(",")
+    out.push("\"parameters\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move parameters {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILParameter(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"return_\":")
+    out.push(dump_ILReturn(move return_))
+    out.push(",")
+    out.push("\"body\":")
+    out.push(dump_MethodBody(move body))
+    out.push(",")
+    out.push("\"is_entry_point\":")
+    il_append_bool(mut out, is_entry_point)
+    out.push(",")
+    out.push("\"generic_params\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move generic_params {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILGenericParameterDef(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"security_decls\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move security_decls {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILSecurityDecl(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"custom_attrs\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move custom_attrs {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILAttribute(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"metadata_index\":")
+    std.text.push_i64(mut out, (metadata_index).to_i64())
+    out.push("}")
+    out
+}
+
+priv fn dump_ILFieldDef(move x: ILFieldDef) -> str {
+    let out = "".clone()
+    let ILFieldDef { name, field_type, attributes, data, literal_value, offset, marshal, custom_attrs, metadata_index } = move x
+    out.push("{")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"field_type\":")
+    out.push(dump_ILType(move field_type))
+    out.push(",")
+    out.push("\"attributes\":")
+    std.text.push_u64(mut out, (attributes).to_u64())
+    out.push(",")
+    out.push("\"data\":")
+    match move data {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push("[")
+            let vi = 0u64
+            for ve in move v {
+                if vi > 0u64 { out.push(",") }
+                std.text.push_u64(mut out, (ve).to_u64())
+                vi += 1u64
+            }
+            out.push("]")
+        }
+    }
+    out.push(",")
+    out.push("\"literal_value\":")
+    match move literal_value {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILFieldInit(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"offset\":")
+    match move offset {
+        .None => out.push("null"),
+        .Some(v) => {
+            std.text.push_i64(mut out, (v).to_i64())
+        }
+    }
+    out.push(",")
+    out.push("\"marshal\":")
+    match move marshal {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILNativeType(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"custom_attrs\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move custom_attrs {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILAttribute(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"metadata_index\":")
+    std.text.push_i64(mut out, (metadata_index).to_i64())
+    out.push("}")
+    out
+}
+
+priv fn dump_ILEventDef(move x: ILEventDef) -> str {
+    let out = "".clone()
+    let ILEventDef { event_type, name, attributes, add_method, remove_method, fire_method, other_methods, custom_attrs, metadata_index } = move x
+    out.push("{")
+    out.push("\"event_type\":")
+    match move event_type {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILType(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"attributes\":")
+    std.text.push_u64(mut out, (attributes).to_u64())
+    out.push(",")
+    out.push("\"add_method\":")
+    out.push(dump_ILMethodRef(move add_method))
+    out.push(",")
+    out.push("\"remove_method\":")
+    out.push(dump_ILMethodRef(move remove_method))
+    out.push(",")
+    out.push("\"fire_method\":")
+    match move fire_method {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILMethodRef(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"other_methods\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move other_methods {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILMethodRef(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"custom_attrs\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move custom_attrs {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILAttribute(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"metadata_index\":")
+    std.text.push_i64(mut out, (metadata_index).to_i64())
+    out.push("}")
+    out
+}
+
+priv fn dump_ILPropertyDef(move x: ILPropertyDef) -> str {
+    let out = "".clone()
+    let ILPropertyDef { name, attributes, set_method, get_method, calling_conv, property_type, init, args, custom_attrs, metadata_index } = move x
+    out.push("{")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"attributes\":")
+    std.text.push_u64(mut out, (attributes).to_u64())
+    out.push(",")
+    out.push("\"set_method\":")
+    match move set_method {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILMethodRef(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"get_method\":")
+    match move get_method {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILMethodRef(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"calling_conv\":")
+    out.push(dump_ILThisConvention(move calling_conv))
+    out.push(",")
+    out.push("\"property_type\":")
+    out.push(dump_ILType(move property_type))
+    out.push(",")
+    out.push("\"init\":")
+    match move init {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILFieldInit(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"args\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move args {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILType(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"custom_attrs\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move custom_attrs {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILAttribute(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"metadata_index\":")
+    std.text.push_i64(mut out, (metadata_index).to_i64())
+    out.push("}")
+    out
+}
+
+priv fn dump_ILMethodImplDef(move x: ILMethodImplDef) -> str {
+    let out = "".clone()
+    let ILMethodImplDef { overrides, override_by } = move x
+    out.push("{")
+    out.push("\"overrides\":")
+    out.push(dump_ILOverridesSpec(move overrides))
+    out.push(",")
+    out.push("\"override_by\":")
+    out.push(dump_ILMethodSpec(move override_by))
+    out.push("}")
+    out
+}
+
+priv fn dump_ILTypeDefLayoutInfo(move x: ILTypeDefLayoutInfo) -> str {
+    let out = "".clone()
+    let ILTypeDefLayoutInfo { size, pack } = move x
+    out.push("{")
+    out.push("\"size\":")
+    match move size {
+        .None => out.push("null"),
+        .Some(v) => {
+            std.text.push_i64(mut out, (v).to_i64())
+        }
+    }
+    out.push(",")
+    out.push("\"pack\":")
+    match move pack {
+        .None => out.push("null"),
+        .Some(v) => {
+            std.text.push_u64(mut out, (v).to_u64())
+        }
+    }
+    out.push("}")
+    out
+}
+
+priv fn dump_ILTypeDef(move x: ILTypeDef) -> str {
+    let out = "".clone()
+    let ILTypeDef { name, attributes, layout, implements, generic_params, extends, methods, nested_types, fields, method_impls, events, properties, additional_flags, security_decls, custom_attrs, metadata_index } = move x
+    out.push("{")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"attributes\":")
+    std.text.push_u64(mut out, (attributes).to_u64())
+    out.push(",")
+    out.push("\"layout\":")
+    out.push(dump_ILTypeDefLayout(move layout))
+    out.push(",")
+    out.push("\"implements\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move implements {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_InterfaceImpl(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"generic_params\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move generic_params {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILGenericParameterDef(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"extends\":")
+    match move extends {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILType(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"methods\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move methods {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILMethodDef(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"nested_types\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move nested_types {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILTypeDef(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"fields\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move fields {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILFieldDef(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"method_impls\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move method_impls {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILMethodImplDef(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"events\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move events {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILEventDef(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"properties\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move properties {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILPropertyDef(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"additional_flags\":")
+    std.text.push_u64(mut out, (additional_flags).to_u64())
+    out.push(",")
+    out.push("\"security_decls\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move security_decls {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILSecurityDecl(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"custom_attrs\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move custom_attrs {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILAttribute(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"metadata_index\":")
+    std.text.push_i64(mut out, (metadata_index).to_i64())
+    out.push("}")
+    out
+}
+
+priv fn dump_ILNestedExportedType(move x: ILNestedExportedType) -> str {
+    let out = "".clone()
+    let ILNestedExportedType { name, access, nested, custom_attrs, metadata_index } = move x
+    out.push("{")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"access\":")
+    out.push(dump_ILMemberAccess(move access))
+    out.push(",")
+    out.push("\"nested\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move nested {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILNestedExportedType(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"custom_attrs\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move custom_attrs {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILAttribute(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"metadata_index\":")
+    std.text.push_i64(mut out, (metadata_index).to_i64())
+    out.push("}")
+    out
+}
+
+priv fn dump_ILExportedTypeOrForwarder(move x: ILExportedTypeOrForwarder) -> str {
+    let out = "".clone()
+    let ILExportedTypeOrForwarder { scope_ref, name, attributes, nested, custom_attrs, metadata_index } = move x
+    out.push("{")
+    out.push("\"scope_ref\":")
+    out.push(dump_ILScopeRef(move scope_ref))
+    out.push(",")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"attributes\":")
+    std.text.push_u64(mut out, (attributes).to_u64())
+    out.push(",")
+    out.push("\"nested\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move nested {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILNestedExportedType(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"custom_attrs\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move custom_attrs {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILAttribute(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"metadata_index\":")
+    std.text.push_i64(mut out, (metadata_index).to_i64())
+    out.push("}")
+    out
+}
+
+priv fn dump_ILResource(move x: ILResource) -> str {
+    let out = "".clone()
+    let ILResource { name, location, access, custom_attrs, metadata_index } = move x
+    out.push("{")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"location\":")
+    out.push(dump_ILResourceLocation(move location))
+    out.push(",")
+    out.push("\"access\":")
+    out.push(dump_ILResourceAccess(move access))
+    out.push(",")
+    out.push("\"custom_attrs\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move custom_attrs {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILAttribute(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"metadata_index\":")
+    std.text.push_i64(mut out, (metadata_index).to_i64())
+    out.push("}")
+    out
+}
+
+priv fn dump_ILAssemblyManifest(move x: ILAssemblyManifest) -> str {
+    let out = "".clone()
+    let ILAssemblyManifest { name, aux_module_hash_algorithm, security_decls, public_key, version, locale, custom_attrs, assembly_longevity, disable_jit_optimizations, jit_tracking, ignore_symbol_store_sequence_points, retargetable, exported_types, entrypoint_elsewhere, metadata_index } = move x
+    out.push("{")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"aux_module_hash_algorithm\":")
+    std.text.push_i64(mut out, (aux_module_hash_algorithm).to_i64())
+    out.push(",")
+    out.push("\"security_decls\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move security_decls {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILSecurityDecl(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"public_key\":")
+    match move public_key {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push("[")
+            let vi = 0u64
+            for ve in move v {
+                if vi > 0u64 { out.push(",") }
+                std.text.push_u64(mut out, (ve).to_u64())
+                vi += 1u64
+            }
+            out.push("]")
+        }
+    }
+    out.push(",")
+    out.push("\"version\":")
+    match move version {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILVersionInfo(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"locale\":")
+    match move locale {
+        .None => out.push("null"),
+        .Some(v) => {
+            il_append_json_string(mut out, v)
+        }
+    }
+    out.push(",")
+    out.push("\"custom_attrs\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move custom_attrs {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILAttribute(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"assembly_longevity\":")
+    out.push(dump_ILAssemblyLongevity(move assembly_longevity))
+    out.push(",")
+    out.push("\"disable_jit_optimizations\":")
+    il_append_bool(mut out, disable_jit_optimizations)
+    out.push(",")
+    out.push("\"jit_tracking\":")
+    il_append_bool(mut out, jit_tracking)
+    out.push(",")
+    out.push("\"ignore_symbol_store_sequence_points\":")
+    il_append_bool(mut out, ignore_symbol_store_sequence_points)
+    out.push(",")
+    out.push("\"retargetable\":")
+    il_append_bool(mut out, retargetable)
+    out.push(",")
+    out.push("\"exported_types\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move exported_types {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILExportedTypeOrForwarder(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"entrypoint_elsewhere\":")
+    match move entrypoint_elsewhere {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILModuleRef(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"metadata_index\":")
+    std.text.push_i64(mut out, (metadata_index).to_i64())
+    out.push("}")
+    out
+}
+
+priv fn dump_ILModuleDef(move x: ILModuleDef) -> str {
+    let out = "".clone()
+    let ILModuleDef { manifest, name, type_defs, subsystem_version, use_high_entropy_va, subsystem_flags, is_dll, is_il_only, platform, stack_reserve_size, is32_bit, is32_bit_preferred, is64_bit, virtual_alignment, physical_alignment, image_base, metadata_version, resources, native_resources, custom_attrs, metadata_index } = move x
+    out.push("{")
+    out.push("\"manifest\":")
+    match move manifest {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILAssemblyManifest(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"name\":")
+    il_append_json_string(mut out, name)
+    out.push(",")
+    out.push("\"type_defs\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move type_defs {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILTypeDef(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"subsystem_version\":")
+    let (t0, t1) = move subsystem_version
+    out.push("[")
+    std.text.push_i64(mut out, (t0).to_i64())
+    out.push(",")
+    std.text.push_i64(mut out, (t1).to_i64())
+    out.push("]")
+    out.push(",")
+    out.push("\"use_high_entropy_va\":")
+    il_append_bool(mut out, use_high_entropy_va)
+    out.push(",")
+    out.push("\"subsystem_flags\":")
+    std.text.push_i64(mut out, (subsystem_flags).to_i64())
+    out.push(",")
+    out.push("\"is_dll\":")
+    il_append_bool(mut out, is_dll)
+    out.push(",")
+    out.push("\"is_il_only\":")
+    il_append_bool(mut out, is_il_only)
+    out.push(",")
+    out.push("\"platform\":")
+    match move platform {
+        .None => out.push("null"),
+        .Some(v) => {
+            out.push(dump_ILPlatform(move v))
+        }
+    }
+    out.push(",")
+    out.push("\"stack_reserve_size\":")
+    match move stack_reserve_size {
+        .None => out.push("null"),
+        .Some(v) => {
+            std.text.push_i64(mut out, (v).to_i64())
+        }
+    }
+    out.push(",")
+    out.push("\"is32_bit\":")
+    il_append_bool(mut out, is32_bit)
+    out.push(",")
+    out.push("\"is32_bit_preferred\":")
+    il_append_bool(mut out, is32_bit_preferred)
+    out.push(",")
+    out.push("\"is64_bit\":")
+    il_append_bool(mut out, is64_bit)
+    out.push(",")
+    out.push("\"virtual_alignment\":")
+    std.text.push_i64(mut out, (virtual_alignment).to_i64())
+    out.push(",")
+    out.push("\"physical_alignment\":")
+    std.text.push_i64(mut out, (physical_alignment).to_i64())
+    out.push(",")
+    out.push("\"image_base\":")
+    std.text.push_i64(mut out, (image_base).to_i64())
+    out.push(",")
+    out.push("\"metadata_version\":")
+    il_append_json_string(mut out, metadata_version)
+    out.push(",")
+    out.push("\"resources\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move resources {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILResource(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"native_resources\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move native_resources {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILNativeResource(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"custom_attrs\":")
+    out.push("[")
+    let vi = 0u64
+    for ve in move custom_attrs {
+        if vi > 0u64 { out.push(",") }
+        out.push(dump_ILAttribute(move ve))
+        vi += 1u64
+    }
+    out.push("]")
+    out.push(",")
+    out.push("\"metadata_index\":")
+    std.text.push_i64(mut out, (metadata_index).to_i64())
+    out.push("}")
+    out
+}
+
+priv fn dump_PublicKey(move x: PublicKey) -> str {
+    let out = "".clone()
+    match move x {
+        PublicKey.Key{ bytes } => {
+            out.push("{\"case\":\"Key\",\"fields\":{")
+            out.push("\"bytes\":")
+            out.push("[")
+            let vi = 0u64
+            for ve in move bytes {
+                if vi > 0u64 { out.push(",") }
+                std.text.push_u64(mut out, (ve).to_u64())
+                vi += 1u64
+            }
+            out.push("]")
+            out.push("}}")
+        }
+        PublicKey.Token{ bytes } => {
+            out.push("{\"case\":\"Token\",\"fields\":{")
+            out.push("\"bytes\":")
+            out.push("[")
+            let vi = 0u64
+            for ve in move bytes {
+                if vi > 0u64 { out.push(",") }
+                std.text.push_u64(mut out, (ve).to_u64())
+                vi += 1u64
+            }
+            out.push("]")
+            out.push("}}")
+        }
+    }
+    out
+}
+
+priv fn dump_ILScopeRef(move x: ILScopeRef) -> str {
+    let out = "".clone()
+    match move x {
+        ILScopeRef.Local => out.push("{\"case\":\"Local\",\"fields\":{}}")
+        ILScopeRef.Module{ module_ref } => {
+            out.push("{\"case\":\"Module\",\"fields\":{")
+            out.push("\"module_ref\":")
+            out.push(dump_ILModuleRef(move module_ref))
+            out.push("}}")
+        }
+        ILScopeRef.Assembly{ assembly_ref } => {
+            out.push("{\"case\":\"Assembly\",\"fields\":{")
+            out.push("\"assembly_ref\":")
+            out.push(dump_ILAssemblyRef(move assembly_ref))
+            out.push("}}")
+        }
+        ILScopeRef.PrimaryAssembly => out.push("{\"case\":\"PrimaryAssembly\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_ILArgConvention(move x: ILArgConvention) -> str {
+    let out = "".clone()
+    match move x {
+        ILArgConvention.Default => out.push("{\"case\":\"Default\",\"fields\":{}}")
+        ILArgConvention.CDecl => out.push("{\"case\":\"CDecl\",\"fields\":{}}")
+        ILArgConvention.StdCall => out.push("{\"case\":\"StdCall\",\"fields\":{}}")
+        ILArgConvention.ThisCall => out.push("{\"case\":\"ThisCall\",\"fields\":{}}")
+        ILArgConvention.FastCall => out.push("{\"case\":\"FastCall\",\"fields\":{}}")
+        ILArgConvention.VarArg => out.push("{\"case\":\"VarArg\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_ILThisConvention(move x: ILThisConvention) -> str {
+    let out = "".clone()
+    match move x {
+        ILThisConvention.Instance => out.push("{\"case\":\"Instance\",\"fields\":{}}")
+        ILThisConvention.InstanceExplicit => out.push("{\"case\":\"InstanceExplicit\",\"fields\":{}}")
+        ILThisConvention.Static => out.push("{\"case\":\"Static\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_ILGenericVariance(move x: ILGenericVariance) -> str {
+    let out = "".clone()
+    match move x {
+        ILGenericVariance.NonVariant => out.push("{\"case\":\"NonVariant\",\"fields\":{}}")
+        ILGenericVariance.CoVariant => out.push("{\"case\":\"CoVariant\",\"fields\":{}}")
+        ILGenericVariance.ContraVariant => out.push("{\"case\":\"ContraVariant\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_ILType(move x: ILType) -> str {
+    let out = "".clone()
+    match move x {
+        ILType.Void => out.push("{\"case\":\"Void\",\"fields\":{}}")
+        ILType.Array{ shape, elem } => {
+            out.push("{\"case\":\"Array\",\"fields\":{")
+            out.push("\"shape\":")
+            out.push(dump_ILArrayShape(move shape))
+            out.push(",")
+            out.push("\"elem\":")
+            out.push(dump_ILType(move elem))
+            out.push("}}")
+        }
+        ILType.Value{ spec } => {
+            out.push("{\"case\":\"Value\",\"fields\":{")
+            out.push("\"spec\":")
+            out.push(dump_ILTypeSpec(move spec))
+            out.push("}}")
+        }
+        ILType.Boxed{ spec } => {
+            out.push("{\"case\":\"Boxed\",\"fields\":{")
+            out.push("\"spec\":")
+            out.push(dump_ILTypeSpec(move spec))
+            out.push("}}")
+        }
+        ILType.Ptr{ ty } => {
+            out.push("{\"case\":\"Ptr\",\"fields\":{")
+            out.push("\"ty\":")
+            out.push(dump_ILType(move ty))
+            out.push("}}")
+        }
+        ILType.Byref{ ty } => {
+            out.push("{\"case\":\"Byref\",\"fields\":{")
+            out.push("\"ty\":")
+            out.push(dump_ILType(move ty))
+            out.push("}}")
+        }
+        ILType.FunctionPointer{ sig } => {
+            out.push("{\"case\":\"FunctionPointer\",\"fields\":{")
+            out.push("\"sig\":")
+            out.push(dump_ILCallingSignature(move sig))
+            out.push("}}")
+        }
+        ILType.TypeVar{ index } => {
+            out.push("{\"case\":\"TypeVar\",\"fields\":{")
+            out.push("\"index\":")
+            std.text.push_u64(mut out, (index).to_u64())
+            out.push("}}")
+        }
+        ILType.Modified{ required, modifier, ty } => {
+            out.push("{\"case\":\"Modified\",\"fields\":{")
+            out.push("\"required\":")
+            il_append_bool(mut out, required)
+            out.push(",")
+            out.push("\"modifier\":")
+            out.push(dump_ILTypeRef(move modifier))
+            out.push(",")
+            out.push("\"ty\":")
+            out.push(dump_ILType(move ty))
+            out.push("}}")
+        }
+    }
+    out
+}
+
+priv fn dump_ILFieldInit(move x: ILFieldInit) -> str {
+    let out = "".clone()
+    match move x {
+        ILFieldInit.String{ value } => {
+            out.push("{\"case\":\"String\",\"fields\":{")
+            out.push("\"value\":")
+            il_append_json_string(mut out, value)
+            out.push("}}")
+        }
+        ILFieldInit.Bool{ value } => {
+            out.push("{\"case\":\"Bool\",\"fields\":{")
+            out.push("\"value\":")
+            il_append_bool(mut out, value)
+            out.push("}}")
+        }
+        ILFieldInit.Char{ value } => {
+            out.push("{\"case\":\"Char\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_u64(mut out, (value).to_u64())
+            out.push("}}")
+        }
+        ILFieldInit.Int8{ value } => {
+            out.push("{\"case\":\"Int8\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_i64(mut out, (value).to_i64())
+            out.push("}}")
+        }
+        ILFieldInit.Int16{ value } => {
+            out.push("{\"case\":\"Int16\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_i64(mut out, (value).to_i64())
+            out.push("}}")
+        }
+        ILFieldInit.Int32{ value } => {
+            out.push("{\"case\":\"Int32\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_i64(mut out, (value).to_i64())
+            out.push("}}")
+        }
+        ILFieldInit.Int64{ value } => {
+            out.push("{\"case\":\"Int64\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_i64(mut out, value)
+            out.push("}}")
+        }
+        ILFieldInit.UInt8{ value } => {
+            out.push("{\"case\":\"UInt8\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_u64(mut out, (value).to_u64())
+            out.push("}}")
+        }
+        ILFieldInit.UInt16{ value } => {
+            out.push("{\"case\":\"UInt16\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_u64(mut out, (value).to_u64())
+            out.push("}}")
+        }
+        ILFieldInit.UInt32{ value } => {
+            out.push("{\"case\":\"UInt32\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_u64(mut out, (value).to_u64())
+            out.push("}}")
+        }
+        ILFieldInit.UInt64{ value } => {
+            out.push("{\"case\":\"UInt64\",\"fields\":{")
+            out.push("\"value\":")
+            il_append_u64(mut out, value)
+            out.push("}}")
+        }
+        ILFieldInit.Single{ bits } => {
+            out.push("{\"case\":\"Single\",\"fields\":{")
+            out.push("\"bits\":")
+            std.text.push_u64(mut out, (bits).to_u64())
+            out.push("}}")
+        }
+        ILFieldInit.Double{ bits } => {
+            out.push("{\"case\":\"Double\",\"fields\":{")
+            out.push("\"bits\":")
+            il_append_u64(mut out, bits)
+            out.push("}}")
+        }
+        ILFieldInit.Null => out.push("{\"case\":\"Null\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_ILMemberAccess(move x: ILMemberAccess) -> str {
+    let out = "".clone()
+    match move x {
+        ILMemberAccess.Assembly => out.push("{\"case\":\"Assembly\",\"fields\":{}}")
+        ILMemberAccess.CompilerControlled => out.push("{\"case\":\"CompilerControlled\",\"fields\":{}}")
+        ILMemberAccess.FamilyAndAssembly => out.push("{\"case\":\"FamilyAndAssembly\",\"fields\":{}}")
+        ILMemberAccess.FamilyOrAssembly => out.push("{\"case\":\"FamilyOrAssembly\",\"fields\":{}}")
+        ILMemberAccess.Family => out.push("{\"case\":\"Family\",\"fields\":{}}")
+        ILMemberAccess.Private => out.push("{\"case\":\"Private\",\"fields\":{}}")
+        ILMemberAccess.Public => out.push("{\"case\":\"Public\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_ILAttribElem(move x: ILAttribElem) -> str {
+    let out = "".clone()
+    match move x {
+        ILAttribElem.String{ value } => {
+            out.push("{\"case\":\"String\",\"fields\":{")
+            out.push("\"value\":")
+            match move value {
+                .None => out.push("null"),
+                .Some(v) => {
+                    il_append_json_string(mut out, v)
+                }
+            }
+            out.push("}}")
+        }
+        ILAttribElem.Bool{ value } => {
+            out.push("{\"case\":\"Bool\",\"fields\":{")
+            out.push("\"value\":")
+            il_append_bool(mut out, value)
+            out.push("}}")
+        }
+        ILAttribElem.Char{ value } => {
+            out.push("{\"case\":\"Char\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_u64(mut out, (value).to_u64())
+            out.push("}}")
+        }
+        ILAttribElem.SByte{ value } => {
+            out.push("{\"case\":\"SByte\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_i64(mut out, (value).to_i64())
+            out.push("}}")
+        }
+        ILAttribElem.Int16{ value } => {
+            out.push("{\"case\":\"Int16\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_i64(mut out, (value).to_i64())
+            out.push("}}")
+        }
+        ILAttribElem.Int32{ value } => {
+            out.push("{\"case\":\"Int32\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_i64(mut out, (value).to_i64())
+            out.push("}}")
+        }
+        ILAttribElem.Int64{ value } => {
+            out.push("{\"case\":\"Int64\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_i64(mut out, value)
+            out.push("}}")
+        }
+        ILAttribElem.Byte{ value } => {
+            out.push("{\"case\":\"Byte\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_u64(mut out, (value).to_u64())
+            out.push("}}")
+        }
+        ILAttribElem.UInt16{ value } => {
+            out.push("{\"case\":\"UInt16\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_u64(mut out, (value).to_u64())
+            out.push("}}")
+        }
+        ILAttribElem.UInt32{ value } => {
+            out.push("{\"case\":\"UInt32\",\"fields\":{")
+            out.push("\"value\":")
+            std.text.push_u64(mut out, (value).to_u64())
+            out.push("}}")
+        }
+        ILAttribElem.UInt64{ value } => {
+            out.push("{\"case\":\"UInt64\",\"fields\":{")
+            out.push("\"value\":")
+            il_append_u64(mut out, value)
+            out.push("}}")
+        }
+        ILAttribElem.Single{ bits } => {
+            out.push("{\"case\":\"Single\",\"fields\":{")
+            out.push("\"bits\":")
+            std.text.push_u64(mut out, (bits).to_u64())
+            out.push("}}")
+        }
+        ILAttribElem.Double{ bits } => {
+            out.push("{\"case\":\"Double\",\"fields\":{")
+            out.push("\"bits\":")
+            il_append_u64(mut out, bits)
+            out.push("}}")
+        }
+        ILAttribElem.Null => out.push("{\"case\":\"Null\",\"fields\":{}}")
+        ILAttribElem.Type{ ty } => {
+            out.push("{\"case\":\"Type\",\"fields\":{")
+            out.push("\"ty\":")
+            match move ty {
+                .None => out.push("null"),
+                .Some(v) => {
+                    out.push(dump_ILType(move v))
+                }
+            }
+            out.push("}}")
+        }
+        ILAttribElem.TypeRef{ ty_ref } => {
+            out.push("{\"case\":\"TypeRef\",\"fields\":{")
+            out.push("\"ty_ref\":")
+            match move ty_ref {
+                .None => out.push("null"),
+                .Some(v) => {
+                    out.push(dump_ILTypeRef(move v))
+                }
+            }
+            out.push("}}")
+        }
+        ILAttribElem.Array{ elem_ty, elems } => {
+            out.push("{\"case\":\"Array\",\"fields\":{")
+            out.push("\"elem_ty\":")
+            out.push(dump_ILType(move elem_ty))
+            out.push(",")
+            out.push("\"elems\":")
+            out.push("[")
+            let vi = 0u64
+            for ve in move elems {
+                if vi > 0u64 { out.push(",") }
+                out.push(dump_ILAttribElem(move ve))
+                vi += 1u64
+            }
+            out.push("]")
+            out.push("}}")
+        }
+        ILAttribElem.Enum{ enum_ty, value } => {
+            out.push("{\"case\":\"Enum\",\"fields\":{")
+            out.push("\"enum_ty\":")
+            out.push(dump_ILType(move enum_ty))
+            out.push(",")
+            out.push("\"value\":")
+            out.push(dump_ILAttribElem(move value))
+            out.push("}}")
+        }
+    }
+    out
+}
+
+priv fn dump_ILAttribute(move x: ILAttribute) -> str {
+    let out = "".clone()
+    match move x {
+        ILAttribute.Encoded{ method, data, elements } => {
+            out.push("{\"case\":\"Encoded\",\"fields\":{")
+            out.push("\"method\":")
+            out.push(dump_ILMethodSpec(move method))
+            out.push(",")
+            out.push("\"data\":")
+            out.push("[")
+            let vi = 0u64
+            for ve in move data {
+                if vi > 0u64 { out.push(",") }
+                std.text.push_u64(mut out, (ve).to_u64())
+                vi += 1u64
+            }
+            out.push("]")
+            out.push(",")
+            out.push("\"elements\":")
+            out.push("[")
+            let vi = 0u64
+            for ve in move elements {
+                if vi > 0u64 { out.push(",") }
+                out.push(dump_ILAttribElem(move ve))
+                vi += 1u64
+            }
+            out.push("]")
+            out.push("}}")
+        }
+        ILAttribute.Decoded{ method, fixed_args, named_args } => {
+            out.push("{\"case\":\"Decoded\",\"fields\":{")
+            out.push("\"method\":")
+            out.push(dump_ILMethodSpec(move method))
+            out.push(",")
+            out.push("\"fixed_args\":")
+            out.push("[")
+            let vi = 0u64
+            for ve in move fixed_args {
+                if vi > 0u64 { out.push(",") }
+                out.push(dump_ILAttribElem(move ve))
+                vi += 1u64
+            }
+            out.push("]")
+            out.push(",")
+            out.push("\"named_args\":")
+            out.push("[")
+            let vi = 0u64
+            for ve in move named_args {
+                if vi > 0u64 { out.push(",") }
+                out.push(dump_ILAttributeNamedArg(move ve))
+                vi += 1u64
+            }
+            out.push("]")
+            out.push("}}")
+        }
+    }
+    out
+}
+
+priv fn dump_ILSecurityAction(move x: ILSecurityAction) -> str {
+    let out = "".clone()
+    match move x {
+        ILSecurityAction.Request => out.push("{\"case\":\"Request\",\"fields\":{}}")
+        ILSecurityAction.Demand => out.push("{\"case\":\"Demand\",\"fields\":{}}")
+        ILSecurityAction.Assert => out.push("{\"case\":\"Assert\",\"fields\":{}}")
+        ILSecurityAction.Deny => out.push("{\"case\":\"Deny\",\"fields\":{}}")
+        ILSecurityAction.PermitOnly => out.push("{\"case\":\"PermitOnly\",\"fields\":{}}")
+        ILSecurityAction.LinkCheck => out.push("{\"case\":\"LinkCheck\",\"fields\":{}}")
+        ILSecurityAction.InheritCheck => out.push("{\"case\":\"InheritCheck\",\"fields\":{}}")
+        ILSecurityAction.ReqMin => out.push("{\"case\":\"ReqMin\",\"fields\":{}}")
+        ILSecurityAction.ReqOpt => out.push("{\"case\":\"ReqOpt\",\"fields\":{}}")
+        ILSecurityAction.ReqRefuse => out.push("{\"case\":\"ReqRefuse\",\"fields\":{}}")
+        ILSecurityAction.PreJitGrant => out.push("{\"case\":\"PreJitGrant\",\"fields\":{}}")
+        ILSecurityAction.PreJitDeny => out.push("{\"case\":\"PreJitDeny\",\"fields\":{}}")
+        ILSecurityAction.NonCasDemand => out.push("{\"case\":\"NonCasDemand\",\"fields\":{}}")
+        ILSecurityAction.NonCasLinkDemand => out.push("{\"case\":\"NonCasLinkDemand\",\"fields\":{}}")
+        ILSecurityAction.NonCasInheritance => out.push("{\"case\":\"NonCasInheritance\",\"fields\":{}}")
+        ILSecurityAction.LinkDemandChoice => out.push("{\"case\":\"LinkDemandChoice\",\"fields\":{}}")
+        ILSecurityAction.InheritanceDemandChoice => out.push("{\"case\":\"InheritanceDemandChoice\",\"fields\":{}}")
+        ILSecurityAction.DemandChoice => out.push("{\"case\":\"DemandChoice\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_PInvokeCallingConvention(move x: PInvokeCallingConvention) -> str {
+    let out = "".clone()
+    match move x {
+        PInvokeCallingConvention.None => out.push("{\"case\":\"None\",\"fields\":{}}")
+        PInvokeCallingConvention.Cdecl => out.push("{\"case\":\"Cdecl\",\"fields\":{}}")
+        PInvokeCallingConvention.Stdcall => out.push("{\"case\":\"Stdcall\",\"fields\":{}}")
+        PInvokeCallingConvention.Thiscall => out.push("{\"case\":\"Thiscall\",\"fields\":{}}")
+        PInvokeCallingConvention.Fastcall => out.push("{\"case\":\"Fastcall\",\"fields\":{}}")
+        PInvokeCallingConvention.WinApi => out.push("{\"case\":\"WinApi\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_PInvokeCharEncoding(move x: PInvokeCharEncoding) -> str {
+    let out = "".clone()
+    match move x {
+        PInvokeCharEncoding.None => out.push("{\"case\":\"None\",\"fields\":{}}")
+        PInvokeCharEncoding.Ansi => out.push("{\"case\":\"Ansi\",\"fields\":{}}")
+        PInvokeCharEncoding.Unicode => out.push("{\"case\":\"Unicode\",\"fields\":{}}")
+        PInvokeCharEncoding.Auto => out.push("{\"case\":\"Auto\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_PInvokeCharBestFit(move x: PInvokeCharBestFit) -> str {
+    let out = "".clone()
+    match move x {
+        PInvokeCharBestFit.UseAssembly => out.push("{\"case\":\"UseAssembly\",\"fields\":{}}")
+        PInvokeCharBestFit.Enabled => out.push("{\"case\":\"Enabled\",\"fields\":{}}")
+        PInvokeCharBestFit.Disabled => out.push("{\"case\":\"Disabled\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_PInvokeThrowOnUnmappableChar(move x: PInvokeThrowOnUnmappableChar) -> str {
+    let out = "".clone()
+    match move x {
+        PInvokeThrowOnUnmappableChar.UseAssembly => out.push("{\"case\":\"UseAssembly\",\"fields\":{}}")
+        PInvokeThrowOnUnmappableChar.Enabled => out.push("{\"case\":\"Enabled\",\"fields\":{}}")
+        PInvokeThrowOnUnmappableChar.Disabled => out.push("{\"case\":\"Disabled\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_MethodBody(move x: MethodBody) -> str {
+    let out = "".clone()
+    match move x {
+        MethodBody.IL => out.push("{\"case\":\"IL\",\"fields\":{}}")
+        MethodBody.PInvoke{ value } => {
+            out.push("{\"case\":\"PInvoke\",\"fields\":{")
+            out.push("\"value\":")
+            out.push(dump_PInvokeMethod(move value))
+            out.push("}}")
+        }
+        MethodBody.Abstract => out.push("{\"case\":\"Abstract\",\"fields\":{}}")
+        MethodBody.Native => out.push("{\"case\":\"Native\",\"fields\":{}}")
+        MethodBody.NotAvailable => out.push("{\"case\":\"NotAvailable\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_ILTypeDefLayout(move x: ILTypeDefLayout) -> str {
+    let out = "".clone()
+    match move x {
+        ILTypeDefLayout.Auto => out.push("{\"case\":\"Auto\",\"fields\":{}}")
+        ILTypeDefLayout.Sequential{ info } => {
+            out.push("{\"case\":\"Sequential\",\"fields\":{")
+            out.push("\"info\":")
+            out.push(dump_ILTypeDefLayoutInfo(move info))
+            out.push("}}")
+        }
+        ILTypeDefLayout.Explicit{ info } => {
+            out.push("{\"case\":\"Explicit\",\"fields\":{")
+            out.push("\"info\":")
+            out.push(dump_ILTypeDefLayoutInfo(move info))
+            out.push("}}")
+        }
+        ILTypeDefLayout.Extended => out.push("{\"case\":\"Extended\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_ILTypeInit(move x: ILTypeInit) -> str {
+    let out = "".clone()
+    match move x {
+        ILTypeInit.BeforeField => out.push("{\"case\":\"BeforeField\",\"fields\":{}}")
+        ILTypeInit.OnAny => out.push("{\"case\":\"OnAny\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_ILDefaultPInvokeEncoding(move x: ILDefaultPInvokeEncoding) -> str {
+    let out = "".clone()
+    match move x {
+        ILDefaultPInvokeEncoding.Ansi => out.push("{\"case\":\"Ansi\",\"fields\":{}}")
+        ILDefaultPInvokeEncoding.Auto => out.push("{\"case\":\"Auto\",\"fields\":{}}")
+        ILDefaultPInvokeEncoding.Unicode => out.push("{\"case\":\"Unicode\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_ILTypeDefAccess(move x: ILTypeDefAccess) -> str {
+    let out = "".clone()
+    match move x {
+        ILTypeDefAccess.Public => out.push("{\"case\":\"Public\",\"fields\":{}}")
+        ILTypeDefAccess.Private => out.push("{\"case\":\"Private\",\"fields\":{}}")
+        ILTypeDefAccess.Nested{ access } => {
+            out.push("{\"case\":\"Nested\",\"fields\":{")
+            out.push("\"access\":")
+            out.push(dump_ILMemberAccess(move access))
+            out.push("}}")
+        }
+    }
+    out
+}
+
+priv fn dump_ILResourceAccess(move x: ILResourceAccess) -> str {
+    let out = "".clone()
+    match move x {
+        ILResourceAccess.Public => out.push("{\"case\":\"Public\",\"fields\":{}}")
+        ILResourceAccess.Private => out.push("{\"case\":\"Private\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_ILResourceLocation(move x: ILResourceLocation) -> str {
+    let out = "".clone()
+    match move x {
+        ILResourceLocation.Local{ bytes } => {
+            out.push("{\"case\":\"Local\",\"fields\":{")
+            out.push("\"bytes\":")
+            out.push("[")
+            let vi = 0u64
+            for ve in move bytes {
+                if vi > 0u64 { out.push(",") }
+                std.text.push_u64(mut out, (ve).to_u64())
+                vi += 1u64
+            }
+            out.push("]")
+            out.push("}}")
+        }
+        ILResourceLocation.File{ module_ref, offset } => {
+            out.push("{\"case\":\"File\",\"fields\":{")
+            out.push("\"module_ref\":")
+            out.push(dump_ILModuleRef(move module_ref))
+            out.push(",")
+            out.push("\"offset\":")
+            std.text.push_i64(mut out, (offset).to_i64())
+            out.push("}}")
+        }
+        ILResourceLocation.Assembly{ assembly_ref } => {
+            out.push("{\"case\":\"Assembly\",\"fields\":{")
+            out.push("\"assembly_ref\":")
+            out.push(dump_ILAssemblyRef(move assembly_ref))
+            out.push("}}")
+        }
+    }
+    out
+}
+
+priv fn dump_ILAssemblyLongevity(move x: ILAssemblyLongevity) -> str {
+    let out = "".clone()
+    match move x {
+        ILAssemblyLongevity.Unspecified => out.push("{\"case\":\"Unspecified\",\"fields\":{}}")
+        ILAssemblyLongevity.Library => out.push("{\"case\":\"Library\",\"fields\":{}}")
+        ILAssemblyLongevity.PlatformAppDomain => out.push("{\"case\":\"PlatformAppDomain\",\"fields\":{}}")
+        ILAssemblyLongevity.PlatformProcess => out.push("{\"case\":\"PlatformProcess\",\"fields\":{}}")
+        ILAssemblyLongevity.PlatformSystem => out.push("{\"case\":\"PlatformSystem\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_ILNativeResource(move x: ILNativeResource) -> str {
+    let out = "".clone()
+    match move x {
+        ILNativeResource.In{ file_name, linked_resource_base, linked_resource_start, linked_resource_length } => {
+            out.push("{\"case\":\"In\",\"fields\":{")
+            out.push("\"file_name\":")
+            il_append_json_string(mut out, file_name)
+            out.push(",")
+            out.push("\"linked_resource_base\":")
+            std.text.push_i64(mut out, (linked_resource_base).to_i64())
+            out.push(",")
+            out.push("\"linked_resource_start\":")
+            std.text.push_i64(mut out, (linked_resource_start).to_i64())
+            out.push(",")
+            out.push("\"linked_resource_length\":")
+            std.text.push_i64(mut out, (linked_resource_length).to_i64())
+            out.push("}}")
+        }
+        ILNativeResource.Out{ bytes } => {
+            out.push("{\"case\":\"Out\",\"fields\":{")
+            out.push("\"bytes\":")
+            out.push("[")
+            let vi = 0u64
+            for ve in move bytes {
+                if vi > 0u64 { out.push(",") }
+                std.text.push_u64(mut out, (ve).to_u64())
+                vi += 1u64
+            }
+            out.push("]")
+            out.push("}}")
+        }
+    }
+    out
+}
+
+priv fn dump_ILPlatform(move x: ILPlatform) -> str {
+    let out = "".clone()
+    match move x {
+        ILPlatform.X86 => out.push("{\"case\":\"X86\",\"fields\":{}}")
+        ILPlatform.AMD64 => out.push("{\"case\":\"AMD64\",\"fields\":{}}")
+        ILPlatform.IA64 => out.push("{\"case\":\"IA64\",\"fields\":{}}")
+        ILPlatform.ARM => out.push("{\"case\":\"ARM\",\"fields\":{}}")
+        ILPlatform.ARM64 => out.push("{\"case\":\"ARM64\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_ILNativeVariant(move x: ILNativeVariant) -> str {
+    let out = "".clone()
+    match move x {
+        ILNativeVariant.Empty => out.push("{\"case\":\"Empty\",\"fields\":{}}")
+        ILNativeVariant.Null => out.push("{\"case\":\"Null\",\"fields\":{}}")
+        ILNativeVariant.Variant => out.push("{\"case\":\"Variant\",\"fields\":{}}")
+        ILNativeVariant.Currency => out.push("{\"case\":\"Currency\",\"fields\":{}}")
+        ILNativeVariant.Decimal => out.push("{\"case\":\"Decimal\",\"fields\":{}}")
+        ILNativeVariant.Date => out.push("{\"case\":\"Date\",\"fields\":{}}")
+        ILNativeVariant.BSTR => out.push("{\"case\":\"BSTR\",\"fields\":{}}")
+        ILNativeVariant.LPSTR => out.push("{\"case\":\"LPSTR\",\"fields\":{}}")
+        ILNativeVariant.LPWSTR => out.push("{\"case\":\"LPWSTR\",\"fields\":{}}")
+        ILNativeVariant.IUnknown => out.push("{\"case\":\"IUnknown\",\"fields\":{}}")
+        ILNativeVariant.IDispatch => out.push("{\"case\":\"IDispatch\",\"fields\":{}}")
+        ILNativeVariant.SafeArray => out.push("{\"case\":\"SafeArray\",\"fields\":{}}")
+        ILNativeVariant.Error => out.push("{\"case\":\"Error\",\"fields\":{}}")
+        ILNativeVariant.HRESULT => out.push("{\"case\":\"HRESULT\",\"fields\":{}}")
+        ILNativeVariant.CArray => out.push("{\"case\":\"CArray\",\"fields\":{}}")
+        ILNativeVariant.UserDefined => out.push("{\"case\":\"UserDefined\",\"fields\":{}}")
+        ILNativeVariant.Record => out.push("{\"case\":\"Record\",\"fields\":{}}")
+        ILNativeVariant.FileTime => out.push("{\"case\":\"FileTime\",\"fields\":{}}")
+        ILNativeVariant.Blob => out.push("{\"case\":\"Blob\",\"fields\":{}}")
+        ILNativeVariant.Stream => out.push("{\"case\":\"Stream\",\"fields\":{}}")
+        ILNativeVariant.Storage => out.push("{\"case\":\"Storage\",\"fields\":{}}")
+        ILNativeVariant.StreamedObject => out.push("{\"case\":\"StreamedObject\",\"fields\":{}}")
+        ILNativeVariant.StoredObject => out.push("{\"case\":\"StoredObject\",\"fields\":{}}")
+        ILNativeVariant.BlobObject => out.push("{\"case\":\"BlobObject\",\"fields\":{}}")
+        ILNativeVariant.CF => out.push("{\"case\":\"CF\",\"fields\":{}}")
+        ILNativeVariant.CLSID => out.push("{\"case\":\"CLSID\",\"fields\":{}}")
+        ILNativeVariant.Void => out.push("{\"case\":\"Void\",\"fields\":{}}")
+        ILNativeVariant.Bool => out.push("{\"case\":\"Bool\",\"fields\":{}}")
+        ILNativeVariant.Int8 => out.push("{\"case\":\"Int8\",\"fields\":{}}")
+        ILNativeVariant.Int16 => out.push("{\"case\":\"Int16\",\"fields\":{}}")
+        ILNativeVariant.Int32 => out.push("{\"case\":\"Int32\",\"fields\":{}}")
+        ILNativeVariant.Int64 => out.push("{\"case\":\"Int64\",\"fields\":{}}")
+        ILNativeVariant.Single => out.push("{\"case\":\"Single\",\"fields\":{}}")
+        ILNativeVariant.Double => out.push("{\"case\":\"Double\",\"fields\":{}}")
+        ILNativeVariant.UInt8 => out.push("{\"case\":\"UInt8\",\"fields\":{}}")
+        ILNativeVariant.UInt16 => out.push("{\"case\":\"UInt16\",\"fields\":{}}")
+        ILNativeVariant.UInt32 => out.push("{\"case\":\"UInt32\",\"fields\":{}}")
+        ILNativeVariant.UInt64 => out.push("{\"case\":\"UInt64\",\"fields\":{}}")
+        ILNativeVariant.PTR => out.push("{\"case\":\"PTR\",\"fields\":{}}")
+        ILNativeVariant.Array{ elem } => {
+            out.push("{\"case\":\"Array\",\"fields\":{")
+            out.push("\"elem\":")
+            out.push(dump_ILNativeVariant(move elem))
+            out.push("}}")
+        }
+        ILNativeVariant.Vector{ elem } => {
+            out.push("{\"case\":\"Vector\",\"fields\":{")
+            out.push("\"elem\":")
+            out.push(dump_ILNativeVariant(move elem))
+            out.push("}}")
+        }
+        ILNativeVariant.Byref{ elem } => {
+            out.push("{\"case\":\"Byref\",\"fields\":{")
+            out.push("\"elem\":")
+            out.push(dump_ILNativeVariant(move elem))
+            out.push("}}")
+        }
+        ILNativeVariant.Int => out.push("{\"case\":\"Int\",\"fields\":{}}")
+        ILNativeVariant.UInt => out.push("{\"case\":\"UInt\",\"fields\":{}}")
+    }
+    out
+}
+
+priv fn dump_ILNativeType(move x: ILNativeType) -> str {
+    let out = "".clone()
+    match move x {
+        ILNativeType.Empty => out.push("{\"case\":\"Empty\",\"fields\":{}}")
+        ILNativeType.Custom{ guid, native_type_name, cust_marshaller_name, cookie_string } => {
+            out.push("{\"case\":\"Custom\",\"fields\":{")
+            out.push("\"guid\":")
+            out.push("[")
+            let vi = 0u64
+            for ve in move guid {
+                if vi > 0u64 { out.push(",") }
+                std.text.push_u64(mut out, (ve).to_u64())
+                vi += 1u64
+            }
+            out.push("]")
+            out.push(",")
+            out.push("\"native_type_name\":")
+            il_append_json_string(mut out, native_type_name)
+            out.push(",")
+            out.push("\"cust_marshaller_name\":")
+            il_append_json_string(mut out, cust_marshaller_name)
+            out.push(",")
+            out.push("\"cookie_string\":")
+            out.push("[")
+            let vi = 0u64
+            for ve in move cookie_string {
+                if vi > 0u64 { out.push(",") }
+                std.text.push_u64(mut out, (ve).to_u64())
+                vi += 1u64
+            }
+            out.push("]")
+            out.push("}}")
+        }
+        ILNativeType.FixedSysString{ size } => {
+            out.push("{\"case\":\"FixedSysString\",\"fields\":{")
+            out.push("\"size\":")
+            std.text.push_i64(mut out, (size).to_i64())
+            out.push("}}")
+        }
+        ILNativeType.FixedArray{ size } => {
+            out.push("{\"case\":\"FixedArray\",\"fields\":{")
+            out.push("\"size\":")
+            std.text.push_i64(mut out, (size).to_i64())
+            out.push("}}")
+        }
+        ILNativeType.Currency => out.push("{\"case\":\"Currency\",\"fields\":{}}")
+        ILNativeType.LPSTR => out.push("{\"case\":\"LPSTR\",\"fields\":{}}")
+        ILNativeType.LPWSTR => out.push("{\"case\":\"LPWSTR\",\"fields\":{}}")
+        ILNativeType.LPTSTR => out.push("{\"case\":\"LPTSTR\",\"fields\":{}}")
+        ILNativeType.LPUTF8STR => out.push("{\"case\":\"LPUTF8STR\",\"fields\":{}}")
+        ILNativeType.ByValStr => out.push("{\"case\":\"ByValStr\",\"fields\":{}}")
+        ILNativeType.TBSTR => out.push("{\"case\":\"TBSTR\",\"fields\":{}}")
+        ILNativeType.LPSTRUCT => out.push("{\"case\":\"LPSTRUCT\",\"fields\":{}}")
+        ILNativeType.Struct => out.push("{\"case\":\"Struct\",\"fields\":{}}")
+        ILNativeType.Void => out.push("{\"case\":\"Void\",\"fields\":{}}")
+        ILNativeType.Bool => out.push("{\"case\":\"Bool\",\"fields\":{}}")
+        ILNativeType.Int8 => out.push("{\"case\":\"Int8\",\"fields\":{}}")
+        ILNativeType.Int16 => out.push("{\"case\":\"Int16\",\"fields\":{}}")
+        ILNativeType.Int32 => out.push("{\"case\":\"Int32\",\"fields\":{}}")
+        ILNativeType.Int64 => out.push("{\"case\":\"Int64\",\"fields\":{}}")
+        ILNativeType.Single => out.push("{\"case\":\"Single\",\"fields\":{}}")
+        ILNativeType.Double => out.push("{\"case\":\"Double\",\"fields\":{}}")
+        ILNativeType.Byte => out.push("{\"case\":\"Byte\",\"fields\":{}}")
+        ILNativeType.UInt16 => out.push("{\"case\":\"UInt16\",\"fields\":{}}")
+        ILNativeType.UInt32 => out.push("{\"case\":\"UInt32\",\"fields\":{}}")
+        ILNativeType.UInt64 => out.push("{\"case\":\"UInt64\",\"fields\":{}}")
+        ILNativeType.Array{ elem, size_param_index } => {
+            out.push("{\"case\":\"Array\",\"fields\":{")
+            out.push("\"elem\":")
+            match move elem {
+                .None => out.push("null"),
+                .Some(v) => {
+                    out.push(dump_ILNativeType(move v))
+                }
+            }
+            out.push(",")
+            out.push("\"size_param_index\":")
+            match move size_param_index {
+                .None => out.push("null"),
+                .Some(v) => {
+                    let (t0, t1) = move v
+                    out.push("[")
+                    std.text.push_i64(mut out, (t0).to_i64())
+                    out.push(",")
+                    match move t1 {
+                        .None => out.push("null"),
+                        .Some(v) => {
+                            std.text.push_i64(mut out, (v).to_i64())
+                        }
+                    }
+                    out.push("]")
+                }
+            }
+            out.push("}}")
+        }
+        ILNativeType.Int => out.push("{\"case\":\"Int\",\"fields\":{}}")
+        ILNativeType.UInt => out.push("{\"case\":\"UInt\",\"fields\":{}}")
+        ILNativeType.Method => out.push("{\"case\":\"Method\",\"fields\":{}}")
+        ILNativeType.AsAny => out.push("{\"case\":\"AsAny\",\"fields\":{}}")
+        ILNativeType.BSTR => out.push("{\"case\":\"BSTR\",\"fields\":{}}")
+        ILNativeType.IUnknown => out.push("{\"case\":\"IUnknown\",\"fields\":{}}")
+        ILNativeType.IDispatch => out.push("{\"case\":\"IDispatch\",\"fields\":{}}")
+        ILNativeType.Interface => out.push("{\"case\":\"Interface\",\"fields\":{}}")
+        ILNativeType.Error => out.push("{\"case\":\"Error\",\"fields\":{}}")
+        ILNativeType.SafeArray{ variant, user_defined_subtype } => {
+            out.push("{\"case\":\"SafeArray\",\"fields\":{")
+            out.push("\"variant\":")
+            out.push(dump_ILNativeVariant(move variant))
+            out.push(",")
+            out.push("\"user_defined_subtype\":")
+            match move user_defined_subtype {
+                .None => out.push("null"),
+                .Some(v) => {
+                    il_append_json_string(mut out, v)
+                }
+            }
+            out.push("}}")
+        }
+        ILNativeType.ANSIBSTR => out.push("{\"case\":\"ANSIBSTR\",\"fields\":{}}")
+        ILNativeType.VariantBool => out.push("{\"case\":\"VariantBool\",\"fields\":{}}")
+    }
+    out
+}
+
+pub fn dump_il_module(move m: ILModuleDef, move assembly_refs: Vec<ILAssemblyRef>) -> str {
+    let out = "{\"module\":".clone()
+    out.push(dump_ILModuleDef(move m))
+    out.push(",\"assembly_refs\":")
+    out.push(dump_h_refs(move assembly_refs))
+    out.push("}")
+    out
+}
+
+priv fn dump_h_refs(move x: Vec<ILAssemblyRef>) -> str {
+    let out = "[".clone()
+    let i = 0u64
+    for e in move x {
+        if i > 0u64 { out.push(",") }
+        out.push(dump_ILAssemblyRef(move e))
+        i += 1u64
+    }
+    out.push("]")
+    out
+}
+

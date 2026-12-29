@@ -1,0 +1,50 @@
+namespace driver
+
+test "parse_build_args accepts target, Release configuration and prepare flag" {
+    match parse_build_args(["App.slnx".clone()]) {
+        .Ok(a) => {
+            assert a.target == "App.slnx"
+            assert a.configuration == "Release"
+            assert !a.prepare_only
+        }
+        .Err(_) => assert false
+    }
+    match parse_build_args(["App.slnx".clone(), "-c".clone(), "Release".clone(), "--test:prepare".clone(), "--no-restore".clone()]) {
+        .Ok(a) => assert a.prepare_only
+        .Err(_) => assert false
+    }
+    match parse_build_args(["App.slnx".clone(), "-c:Release".clone(), "--test:prepare".clone()]) {
+        .Ok(a) => {
+            assert a.target == "App.slnx"
+            assert a.prepare_only
+        }
+        .Err(_) => assert false
+    }
+    match parse_build_args(["--configuration=Release".clone(), "App.fsproj".clone()]) {
+        .Ok(a) => assert a.target == "App.fsproj"
+        .Err(_) => assert false
+    }
+}
+
+test "parse_build_args rejects missing targets, options and Debug" {
+    match parse_build_args([]) {
+        .Ok(_) => assert false
+        .Err(msg) => assert msg.contains("missing")
+    }
+    match parse_build_args(["App.sln".clone(), "-c".clone(), "Debug".clone()]) {
+        .Ok(_) => assert false
+        .Err(msg) => assert msg.contains("Debug") && msg.contains("M10")
+    }
+    match parse_build_args(["App.sln".clone(), "--bogus".clone()]) {
+        .Ok(_) => assert false
+        .Err(msg) => assert msg.contains("unknown option")
+    }
+    match parse_build_args(["App.sln".clone(), "Other.sln".clone()]) {
+        .Ok(_) => assert false
+        .Err(msg) => assert msg.contains("unexpected argument")
+    }
+    match parse_build_args(["App.sln".clone(), "-c".clone()]) {
+        .Ok(_) => assert false
+        .Err(msg) => assert msg.contains("requires a value")
+    }
+}

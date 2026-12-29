@@ -1,0 +1,136 @@
+/// Tests for the typed-tree arena/id model and frozen imports (M0.5 spike).
+namespace typed
+
+fn sample_range() -> Range {
+    Range.make(FileId { raw: 0 }, 1, 0, 1, 8)
+}
+
+test "arena assigns deterministic ids and stamps per file" {
+    let a = FileArena.new()
+    let tid = a.next_typar_id()
+    let tp = Typar {
+        id: tid
+        ident: Ident.make("'a", sample_range())
+        flags: TyparFlags.default_flexible()
+        stamp: a.fresh_stamp()
+        solution: .None
+        constraints: Vec.new<TyparConstraint>()
+    }
+    let added = a.add_typar(move tp)
+    assert added.raw == 0
+    assert a.typar_count() == 1
+    let fetched = a.typar(added) ?? fail_stub()
+    assert fetched.ident.text == "'a"
+    assert fetched.stamp.raw == 0
+    assert a.next_stamp == 1
+    assert a.entity_count() == 0
+}
+
+priv fn fail_stub() -> Typar {
+    Typar {
+        id: TyparId { raw: 0 }
+        ident: Ident.make("?", sample_range())
+        flags: TyparFlags.default_flexible()
+        stamp: Stamp { raw: 0 }
+        solution: .None
+        constraints: Vec.new<TyparConstraint>()
+    }
+}
+
+test "entities and values round-trip through the arena" {
+    let a = FileArena.new()
+    let eid = a.next_entity_id()
+    let ent = Entity {
+        id: eid
+        name: Ident.make("Widget", sample_range())
+        full_name: "Test.Widget"
+        kind: .Record
+        accessibility: .Internal
+        flags: EntityFlags.none()
+        typars: Vec.new<TyparId>()
+        members: Vec.new<ValId>()
+        union_cases: Vec.new<UnionCase>()
+        nested: Vec.new<EntityId>()
+        range: sample_range()
+    }
+    let eref = a.add_entity(move ent)
+    assert eref.is_local()
+
+    let vid = a.next_val_id()
+    let val_ = Val {
+        id: vid
+        name: Ident.make("value", sample_range())
+        kind: .Member
+        ty: .App(eref, Vec.new<TType>())
+        flags: ValFlags.normal()
+        accessibility: .Public
+        range: sample_range()
+    }
+    let vadded = a.add_val(move val_)
+    assert vadded.raw == 0
+    let got = a.val_(vadded) ?? {
+        Val {
+            id: vid
+            name: Ident.make("?", sample_range())
+            kind: .Local
+            ty: .Error
+            flags: ValFlags.normal()
+            accessibility: .Private
+            range: sample_range()
+        }
+    }
+    assert got.name.text == "value"
+    assert a.entity_count() == 1
+    assert a.val_count() == 1
+}
+
+test "frozen file imports resolve by scope and keep names immutable" {
+    let a = FileArena.new()
+    let eid = a.next_entity_id()
+    let ent = Entity {
+        id: eid
+        name: Ident.make("Imported", sample_range())
+        full_name: "Lib.Imported"
+        kind: .Union
+        accessibility: .Public
+        flags: EntityFlags.none()
+        typars: Vec.new<TyparId>()
+        members: Vec.new<ValId>()
+        union_cases: Vec.new<UnionCase>()
+        nested: Vec.new<EntityId>()
+        range: sample_range()
+    }
+    let local_ref = a.add_entity(move ent)
+
+    let imports = ImportTable.new()
+    let scope = imports.freeze(a)
+    assert scope.raw == 1
+    assert imports.file_count() == 1
+
+    // A downstream file refers to the frozen entity by (scope, id), never by pointer.
+    let downstream_ref = EntityRef { scope, id: local_ref.id }
+    assert !downstream_ref.is_local()
+    assert imports.entity_name(downstream_ref) == .Some("Imported")
+    let fetched = imports.entity(downstream_ref)
+    assert match fetched {
+        .Some(e) => e.full_name == "Lib.Imported" && e.kind is .Union
+        .None => false
+    }
+
+    // Resolving with no local arena still works for imported scopes.
+    let empty = FileArena.new()
+    assert resolve_entity_name(empty, imports, downstream_ref) == .Some("Imported")
+    assert resolve_entity_name(empty, imports, EntityRef.local(EntityId { raw: 99 })) == .None
+}
+
+test "recursive type trees compare structurally and clone independently" {
+    let leaf = TType.Var(TyparId { raw: 0 })
+    let elems = Vec.with_capacity<TType>(2)
+    elems.push(leaf.clone())
+    elems.push(leaf.clone())
+    let t1 = TType.Fun(leaf.clone(), TType.Tuple(true, elems))
+    let t2 = t1.clone()
+    assert t1 == t2
+    let t3 = TType.Fun(TType.Var(TyparId { raw: 1 }), leaf)
+    assert t1 != t3
+}

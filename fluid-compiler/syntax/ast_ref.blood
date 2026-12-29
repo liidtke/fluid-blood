@@ -1,0 +1,48 @@
+/// Opaque owning reference used for selected AST fields.
+///
+/// The reference compiler's AST is a dense mutually recursive graph. Blood's
+/// structural ownership walker bounds recursive nominal walks by step/type
+/// depth; placing these links behind a generic opaque handle keeps AST types
+/// affine and fast to check. Values are stored in `std.hot` boxes and cloned
+/// through `get` / moved out through `take`.
+namespace syntax
+
+pub struct AstRef<T> {
+    raw: u64
+}
+
+fn ast_ref_clone_value<T: std.Clone>(x: T) -> T {
+    x.clone()
+}
+
+pub fn AstRef.new<T: std.Storable>(move v: T) -> AstRef<T> {
+    match std.hot.try_box_new<T>(move v) {
+        .Ok(h) => AstRef { raw: h }
+        .Err(_) => {
+            assert false
+            AstRef { raw: 0u64 }
+        }
+    }
+}
+
+/// Consume the reference and return the owned boxed value.
+pub fn AstRef.take<T: std.Storable>(r: AstRef<T>) -> T {
+    match std.hot.try_box_into_inner<T>(r.raw) {
+        .Some(v) => v
+        .None => {
+            assert false
+            assert false
+        }
+    }
+}
+
+/// Clone the referenced value; the reference remains valid.
+pub fn AstRef.get<T: std.Storable + std.Clone>(r: AstRef<T>) -> T {
+    match std.hot.try_with_box<T, T>(r.raw, |v: T| -> T { ast_ref_clone_value(v) }) {
+        .Some(v) => v
+        .None => {
+            assert false
+            assert false
+        }
+    }
+}

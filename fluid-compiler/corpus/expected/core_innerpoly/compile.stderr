@@ -1,0 +1,14 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/innerpoly/test.fsx(156,7): warning FS0025: Incomplete pattern matches on this expression. For example, the value '[_;_]' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/innerpoly/test.fsx(143,7): warning FS0025: Incomplete pattern matches on this expression. For example, the value '[_;_]' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/innerpoly/test.fsx(130,7): warning FS0025: Incomplete pattern matches on this expression. For example, the value '[_;_]' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/innerpoly/test.fsx(117,7): warning FS0025: Incomplete pattern matches on this expression. For example, the value '[_;_]' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/innerpoly/test.fsx(11,14): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/innerpoly/test.fsx(11,17): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/innerpoly/test.fsx(483,9): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.

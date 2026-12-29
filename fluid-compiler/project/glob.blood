@@ -1,0 +1,222 @@
+/// MSBuild item globbing: `*`, `?` and recursive `**` matching with deterministic ordering.
+namespace project
+
+pub fn glob_has_wildcard(s: str) -> bool {
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 0x2Au8 || b == 0x3Fu8 { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn glob_match_seg(pat: str, pi: u64, name: str, ni: u64) -> bool {
+    let p = pi
+    let n = ni
+    while p < pat.len() {
+        let c = pat.byte(p)
+        if c == 0x2Au8 {
+            let np = p + 1u64
+            while np < pat.len() && pat.byte(np) == 0x2Au8 { np += 1u64 }
+            if np >= pat.len() { return true }
+            let j = n
+            while j <= name.len() {
+                if glob_match_seg(pat, np, name, j) { return true }
+                j += 1u64
+            }
+            return false
+        }
+        if n >= name.len() { return false }
+        if c != 0x3Fu8 && c != name.byte(n) { return false }
+        p += 1u64
+        n += 1u64
+    }
+    n >= name.len()
+}
+
+pub fn glob_match_segment(pattern: str, name: str) -> bool {
+    glob_match_seg(pattern, 0u64, name, 0u64)
+}
+
+fn glob_split_segments(s: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let n = s.len()
+    let i = 0u64
+    while i < n {
+        while i < n && s.byte(i) == 0x2Fu8 { i += 1u64 }
+        if i >= n { break }
+        let start = i
+        while i < n && s.byte(i) != 0x2Fu8 { i += 1u64 }
+        out.push(s[start..i].clone())
+    }
+    out
+}
+
+fn glob_match_segments(pats: Vec<str>, pi: u64, segs: Vec<str>, si: u64) -> bool {
+    if pi >= pats.len() { return si >= segs.len() }
+    if pats[pi] == "**" {
+        let j = si
+        while j <= segs.len() {
+            if glob_match_segments(pats.clone(), pi + 1u64, segs.clone(), j) { return true }
+            j += 1u64
+        }
+        return false
+    }
+    if si >= segs.len() { return false }
+    if !glob_match_segment(pats[pi].clone(), segs[si].clone()) { return false }
+    glob_match_segments(pats, pi + 1u64, segs, si + 1u64)
+}
+
+pub fn glob_match_path(pattern: str, path: str) -> bool {
+    let pats = glob_split_segments(x_slashes(pattern.trim()))
+    let segs = glob_split_segments(x_slashes(path.trim()))
+    glob_match_segments(pats, 0u64, segs, 0u64)
+}
+
+fn glob_default_excluded(identity: str) -> bool {
+    let id = x_slashes(identity)
+    let segs = glob_split_segments(id)
+    for s in segs {
+        if s == "bin" || s == "obj" { return true }
+    }
+    let low = std.text.ascii_lower_str(id)
+    low.ends_with(".user") || low.ends_with(".fsproj") || low.ends_with(".csproj")
+        || low.ends_with(".vbproj") || low.ends_with(".sln") || low.ends_with(".slnx")
+        || low.ends_with(".ds_store") || low.ends_with(".vssscc")
+}
+
+fn glob_walk(mut files: Vec<str>, root: str, rel: str) needs { std.sys.Fs } {
+    let dir = if rel.is_empty() { root.clone() } else { x_join_path(root.clone(), rel.clone()) }
+    let entries = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => return
+    }
+    for e in entries {
+        let child_rel = if rel.is_empty() { e.name.clone() } else { "${rel}/${e.name}" }
+        match e.kind {
+            .Dir => glob_walk(mut files, root.clone(), child_rel),
+            .File => files.push(child_rel),
+            _ => ()
+        }
+    }
+}
+
+fn glob_join_segments(segs: Vec<str>, from: u64, to: u64) -> str {
+    let out = ""
+    let i = from
+    while i < to {
+        if !out.is_empty() { out.push("/") }
+        out.push(segs[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+fn glob_expand_pattern(project_dir: str, pattern: str) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    let p = x_slashes(pattern.trim())
+    if p.is_empty() { return out }
+    if !glob_has_wildcard(p) {
+        out.push(p)
+        return out
+    }
+    let segs = glob_split_segments(p)
+    let first_wild = segs.len()
+    let k = 0u64
+    while k < segs.len() {
+        if glob_has_wildcard(segs[k].clone()) {
+            first_wild = k
+            break
+        }
+        k += 1u64
+    }
+    if first_wild >= segs.len() {
+        out.push(p)
+        return out
+    }
+    let prefix = glob_join_segments(segs.clone(), 0u64, first_wild)
+    let suffix_pat = glob_join_segments(segs.clone(), first_wild, segs.len())
+    let abs = p.starts_with("/")
+    let root = if abs {
+        if prefix.is_empty() { "/".clone() } else { x_join_path("/", prefix.clone()) }
+    } else if prefix.is_empty() {
+        x_full_path(project_dir, ".")
+    } else {
+        x_full_path(project_dir, prefix.clone())
+    }
+    let pats = glob_split_segments(suffix_pat)
+    let files = Vec.new<str>()
+    glob_walk(mut files, root, "".clone())
+    for rel in files {
+        let rel_segs = glob_split_segments(rel.clone())
+        if glob_match_segments(pats.clone(), 0u64, rel_segs, 0u64) {
+            let identity = if abs {
+                if prefix.is_empty() { "/$rel" } else { "/$prefix/$rel" }
+            } else if prefix.is_empty() {
+                rel.clone()
+            } else if prefix == "." {
+                rel.clone()
+            } else {
+                "${prefix}/$rel"
+            }
+            if !glob_default_excluded(identity.clone()) {
+                out.push(identity)
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// Split an MSBuild Include/Exclude expression on ';' and expand each glob token.
+/// Non-glob tokens are kept in declaration order, as MSBuild items are.
+pub fn expand_item_spec(project_dir: str, expr: str) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    let parts = expr.split(";")
+    for raw in parts {
+        let token = raw.trim()
+        if token.is_empty() { continue }
+        let p = x_slashes(token)
+        if glob_has_wildcard(p) {
+            let matches = glob_expand_pattern(project_dir, p)
+            for m in move matches { out.push(m) }
+        } else {
+            out.push(x_slashes(p))
+        }
+    }
+    out
+}
+
+pub fn item_matches_any(identity: str, patterns: Vec<str>) -> bool {
+    let id = x_slashes(identity)
+    for raw in patterns {
+        let p = x_slashes(raw.trim())
+        if p.is_empty() { continue }
+        if glob_has_wildcard(p) {
+            if glob_match_path(p, id.clone()) { return true }
+        } else if p == id {
+            return true
+        }
+    }
+    false
+}
+
+pub fn exclude_patterns(project_dir: str, expr: str) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    let parts = expr.split(";")
+    for raw in parts {
+        let token = raw.trim()
+        if token.is_empty() { continue }
+        let p = x_slashes(token)
+        if glob_has_wildcard(p) {
+            // Exclude expressions are matched as patterns relative to the project directory,
+            // not expanded against the filesystem.
+            out.push(p)
+        } else {
+            out.push(p)
+        }
+    }
+    out
+}

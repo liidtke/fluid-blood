@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <Company>Contoso</Company>
+    <VersionPrefix>3.2.1</VersionPrefix>
+    <RepoRoot>$(MSBuildThisFileDirectory)</RepoRoot>
+    <PropsMarker Condition="'$(Configuration)' == 'Release'">release-on</PropsMarker>
+  </PropertyGroup>
+</Project>

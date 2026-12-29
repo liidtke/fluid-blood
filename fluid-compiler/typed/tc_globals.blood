@@ -1,0 +1,29 @@
+/// Minimal TcGlobals slice required by M4 signature/optimization pickling.
+/// The full intrinsic-value/type tables are filled in with the checker in M5.
+namespace typed
+
+pub struct TcGlobals {
+    pub compiling_fsharp_core: bool
+    pub lang_feature_nullness: bool
+    pub primary_assembly_ref: Option<il.ILAssemblyRef>
+    pub viewed_scope: il.ILScopeRef,
+    pub fsharp_core_assembly_name: str
+}
+
+pub fn TcGlobals.default() -> TcGlobals {
+    TcGlobals {
+        compiling_fsharp_core: false
+        lang_feature_nullness: true
+        primary_assembly_ref: .None
+        viewed_scope: il.ILScopeRef.PrimaryAssembly
+        fsharp_core_assembly_name: "FSharp.Core"
+    }
+}
+
+pub fn TcGlobals.known_without_null(g: TcGlobals) -> typed.tt.NullnessInfo {
+    if g.lang_feature_nullness { .WithoutNull } else { .Ambivalent }
+}
+
+pub fn TcGlobals.known_ambivalent(g: TcGlobals) -> typed.tt.NullnessInfo {
+    .Ambivalent
+}

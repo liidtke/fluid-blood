@@ -1,0 +1,832 @@
+/// Tests for unsolved inference typar collection.
+namespace check.m5
+
+fn fnu_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn fnu_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn fnu_test_vec3<T>(move a: T, move b: T, move c: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(3u64)
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v
+}
+
+fn fnu_test_same_u32s(actual: Vec<u32>, expected: Vec<u32>) -> bool {
+    if actual.len() != expected.len() { return false }
+    let i = 0u64
+    while i < actual.len() {
+        if actual[i] != expected[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn fnu_test_flex_flags() -> u32 { 0x4u32 | 0x60u32 | 0x400u32 }
+fn fnu_test_anon_flags() -> u32 { 0x4u32 | 0x80u32 }
+fn fnu_test_rigid_flags() -> u32 { 0x4u32 | 0x400u32 }
+
+fn fnu_test_add_typar(mut w: typed.tt.ImportWorld, name: str, flags: u32) -> u32 {
+    let id = w.model.typars.len().to_u32()
+    let tp = typed.tt.default_typar()
+    tp.id = typed.tt.PIdent { text: name.clone(), range: typed.tt.PRange.dummy() }
+    tp.flags = flags
+    tp.stamp = w.model.new_stamp()
+    w.model.set_typar(id, tp)
+    id
+}
+
+fn fnu_test_add_val(
+    mut w: typed.tt.ImportWorld,
+    ty: typed.tt.TType,
+    range: typed.tt.PRange,
+) -> u32 {
+    let id = w.model.vals.len().to_u32()
+    let vd = typed.tt.default_val()
+    vd.ty = ty.clone()
+    vd.range = range.clone()
+    vd.stamp = w.model.new_stamp()
+    w.model.set_val(id, vd)
+    id
+}
+
+fn fnu_test_var(tp: u32) -> typed.tt.TType {
+    typed.tt.TType.Var { typar: tp, nullness: .WithoutNull }
+}
+
+fn fnu_test_app(tp: u32) -> typed.tt.TType {
+    typed.tt.TType.App {
+        tcref: typed.tt.EntityRef.Local { id: 0u32 }
+        tinst: fnu_test_vec1(fnu_test_var(tp))
+        nullness: .WithoutNull
+    }
+}
+
+fn fnu_test_const(tp: u32) -> typed.tt.Expr {
+    typed.tt.Expr.Const { value: typed.tt.Const.Unit, ty: fnu_test_var(tp) }
+}
+
+fn fnu_test_val_expr(id: u32) -> typed.tt.Expr {
+    typed.tt.Expr.Val {
+        val_ref: typed.tt.ValRef.Local { id }
+        flags: .NormalValUse
+    }
+}
+
+fn fnu_test_binding(var: u32, expr: typed.tt.Expr) -> typed.tt.Binding {
+    typed.tt.Binding { var, expr: expr.clone(), debug_point: .NoneAtSticky }
+}
+
+fn fnu_test_member_flags() -> typed.tt.SynMemberFlags {
+    typed.tt.SynMemberFlags {
+        is_instance: true
+        is_dispatch_slot: false
+        is_override_or_explicit_impl: false
+        is_final: false
+        member_kind: .Member
+    }
+}
+
+fn fnu_test_trait_info(
+    support_tys: Vec<typed.tt.TType>,
+    obj_and_arg_tys: Vec<typed.tt.TType>,
+    return_ty: Option<typed.tt.TType>,
+    solution: Option<typed.tt.TraitConstraintSln>,
+) -> typed.tt.TraitConstraintInfo {
+    typed.tt.TraitConstraintInfo {
+        support_tys: support_tys.clone()
+        member_name: "M".clone()
+        member_flags: fnu_test_member_flags()
+        obj_and_arg_tys: obj_and_arg_tys.clone()
+        return_ty: return_ty.clone()
+        solution: solution.clone()
+    }
+}
+
+fn fnu_test_il_method_ref() -> il.ILMethodRef {
+    il.ILMethodRef {
+        declaring_type_ref: il.ILTypeRef {
+            scope: il.ILScopeRef.PrimaryAssembly
+            enclosing: Vec.new<str>()
+            name: "X".clone()
+        }
+        calling_conv: il.ILCallingConv.instance()
+        name: "M".clone()
+        generic_arity: 0
+        arg_types: Vec.new<il.ILType>()
+        return_type: il.ILType.Void
+    }
+}
+
+fn fnu_test_slot_sig(declaring_ty: typed.tt.TType) -> typed.tt.SlotSig {
+    typed.tt.SlotSig {
+        method_name: "M".clone()
+        declaring_type: declaring_ty.clone()
+        class_typars: Vec.new<u32>()
+        method_typars: Vec.new<u32>()
+        formal_params: Vec.new<Vec<typed.tt.SlotParam>>()
+        formal_return: Option.Some(declaring_ty.clone())
+    }
+}
+
+fn fnu_test_obj_method(
+    slot_ty: typed.tt.TType,
+    params: Vec<Vec<u32>>,
+    body: typed.tt.Expr,
+) -> typed.tt.ObjExprMethod {
+    typed.tt.ObjExprMethod {
+        slot_sig: fnu_test_slot_sig(slot_ty)
+        attribs: Vec.new<typed.tt.Attrib>()
+        meth_typars: Vec.new<u32>()
+        method_params: params.clone()
+        method_body: body.clone()
+    }
+}
+
+fn fnu_test_ucase(name: str) -> typed.tt.UnionCaseRef {
+    typed.tt.UnionCaseRef {
+        tycon: typed.tt.EntityRef.Local { id: 0u32 }
+        case_name: name.clone()
+    }
+}
+
+fn fnu_test_attrib(
+    prop_ty: typed.tt.TType,
+    source_ty: typed.tt.TType,
+    evaluated_ty: typed.tt.TType,
+) -> typed.tt.Attrib {
+    let prop_value = typed.tt.AttribExpr.AttribExpr {
+        source: typed.tt.Expr.Const { value: typed.tt.Const.Unit, ty: source_ty.clone() }
+        evaluated: typed.tt.Expr.Const { value: typed.tt.Const.Unit, ty: evaluated_ty.clone() }
+    }
+    let prop = typed.tt.AttribNamedArg {
+        name: "P".clone()
+        ty: prop_ty.clone()
+        is_field: false
+        value: prop_value.clone()
+    }
+    let props = fnu_test_vec1(prop)
+    typed.tt.Attrib.Attrib {
+        tycon_ref: typed.tt.EntityRef.Local { id: 0u32 }
+        kind: .IlAttrib { method: fnu_test_il_method_ref() }
+        unnamed_args: Vec.new<typed.tt.AttribExpr>()
+        prop_val: props
+        applied_to_getter_or_setter: false
+        range: typed.tt.PRange.dummy()
+    }
+}
+
+test "find unsolved: const types, rigid filtering, order and no dedup" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let a = fnu_test_add_typar(mut w, "a", fnu_test_flex_flags())
+    let b = fnu_test_add_typar(mut w, "b", fnu_test_flex_flags())
+    let rigid = fnu_test_add_typar(mut w, "r", fnu_test_rigid_flags())
+    let anon = fnu_test_add_typar(mut w, "u", fnu_test_anon_flags())
+
+    // Empty/worthless expression returns no typars.
+    assert find_unsolved_expr(mut w, fnu_test_val_expr(77u32)).len() == 0u64
+
+    let tuple_ty = typed.tt.TType.Tuple {
+        is_struct: false
+        tys: {
+            let ts = Vec.with_capacity<typed.tt.TType>(4u64)
+            ts.push(fnu_test_var(a))
+            ts.push(fnu_test_var(rigid))
+            ts.push(fnu_test_var(b))
+            ts.push(fnu_test_var(anon))
+            ts
+        }
+    }
+    let got = find_unsolved_expr(
+        mut w,
+        typed.tt.Expr.Const { value: typed.tt.Const.Unit, ty: tuple_ty }
+    )
+    assert fnu_test_same_u32s(got, fnu_test_vec3(a, b, anon))
+
+    // Repeated occurrences across separate accTy calls are not deduplicated.
+    let seq = typed.tt.Expr.Sequential {
+        e1: fnu_test_const(a)
+        e2: fnu_test_const(a)
+        kind: .NormalSeq
+    }
+    assert fnu_test_same_u32s(find_unsolved_expr(mut w, seq), fnu_test_vec2(a, a))
+
+    // Optional extra result type is collected after the expression.
+    let with_ty = find_unsolved(mut w, fnu_test_const(a), Option.Some(fnu_test_var(b)))
+    assert fnu_test_same_u32s(with_ty, fnu_test_vec2(a, b))
+}
+
+test "find unsolved: type forms, measures and measure normalization" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let a = fnu_test_add_typar(mut w, "a", fnu_test_flex_flags())
+    let b = fnu_test_add_typar(mut w, "b", fnu_test_flex_flags())
+    let c = fnu_test_add_typar(mut w, "c", fnu_test_flex_flags())
+    let d = fnu_test_add_typar(mut w, "d", fnu_test_flex_flags())
+    let m = fnu_test_add_typar(mut w, "u", fnu_test_flex_flags() | 0x100u32)
+
+    let fun_ty = typed.tt.TType.Fun {
+        domain: Box.new(fnu_test_var(a))
+        range: Box.new(fnu_test_var(b))
+        nullness: .WithoutNull
+    }
+    assert fnu_test_same_u32s(
+        find_unsolved_types(mut w, fnu_test_vec1(fun_ty)),
+        fnu_test_vec2(a, b)
+    )
+
+    let app_ty = typed.tt.TType.App {
+        tcref: typed.tt.EntityRef.Local { id: 0u32 }
+        tinst: fnu_test_vec2(fnu_test_var(c), fnu_test_var(d))
+        nullness: .WithoutNull
+    }
+    let ucase_ty = typed.tt.TType.Ucase {
+        ucref: fnu_test_ucase("C".clone())
+        tinst: fnu_test_vec1(fnu_test_var(a))
+    }
+    let anon_ty = typed.tt.TType.Anon {
+        anon_info: 0u32
+        tys: fnu_test_vec1(fnu_test_var(b))
+    }
+    let all = find_unsolved_types(
+        mut w,
+        {
+            let ts = Vec.with_capacity<typed.tt.TType>(3u64)
+            ts.push(app_ty)
+            ts.push(ucase_ty)
+            ts.push(anon_ty)
+            ts
+        }
+    )
+    assert fnu_test_same_u32s(all, {
+        let xs = Vec.with_capacity<u32>(4u64)
+        xs.push(c)
+        xs.push(d)
+        xs.push(a)
+        xs.push(b)
+        xs
+    })
+
+    // Measure typars are collected, and cancelling measure products contribute none.
+    let measure_var = typed.tt.TType.Measure { measure: .Var { typar: m } }
+    assert fnu_test_same_u32s(
+        find_unsolved_types(mut w, fnu_test_vec1(measure_var)),
+        fnu_test_vec1(m)
+    )
+    let cancelled = typed.tt.TType.Measure {
+        measure: .Prod {
+            left: Box.new(.Var { typar: m })
+            right: Box.new(.Inv { arg: Box.new(.Var { typar: m }) })
+        }
+    }
+    assert find_unsolved_types(mut w, fnu_test_vec1(cancelled)).len() == 0u64
+
+    // tryNormalizeMeasureInType rewrites a Measure.Var typar's solution in place.
+    let s = fnu_test_add_typar(mut w, "s", fnu_test_flex_flags())
+    let raw_solution = typed.tt.TType.Measure {
+        measure: .Prod {
+            left: Box.new(.Var { typar: m })
+            right: Box.new(.Inv { arg: Box.new(.Var { typar: m }) })
+        }
+    }
+    let sp = w.model.typar(s)
+    sp.solution = Option.Some(raw_solution)
+    w.model.set_typar(s, sp)
+    let normalized = find_unsolved_ty(
+        mut w,
+        typed.tt.TType.Measure { measure: .Var { typar: s } },
+        typed.tt.PRange.dummy()
+    )
+    assert normalized.len() == 0u64
+    match w.model.typar(s).solution {
+        .Some(.Measure { measure: .One }) => ()
+        _ => assert false
+    }
+}
+
+test "find unsolved: app, let and letrec" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let a = fnu_test_add_typar(mut w, "a", fnu_test_flex_flags())
+    let b = fnu_test_add_typar(mut w, "b", fnu_test_flex_flags())
+    let c = fnu_test_add_typar(mut w, "c", fnu_test_flex_flags())
+    let d = fnu_test_add_typar(mut w, "d", fnu_test_flex_flags())
+
+    // App order: formal type, type args, function, arguments.
+    let app = typed.tt.Expr.App {
+        func: fnu_test_const(a)
+        formal_type: fnu_test_var(b)
+        type_args: fnu_test_vec1(fnu_test_var(c))
+        args: fnu_test_vec1(fnu_test_const(d))
+    }
+    assert fnu_test_same_u32s(
+        find_unsolved_expr(mut w, app),
+        {
+            let xs = Vec.with_capacity<u32>(4u64)
+            xs.push(b)
+            xs.push(c)
+            xs.push(a)
+            xs.push(d)
+            xs
+        }
+    )
+
+    // Let: binding var type, binding expr, body.
+    let f = fnu_test_add_typar(mut w, "f", fnu_test_flex_flags())
+    let e = fnu_test_add_typar(mut w, "e", fnu_test_flex_flags())
+    let g = fnu_test_add_typar(mut w, "g", fnu_test_flex_flags())
+    let bound = fnu_test_add_val(mut w, fnu_test_var(f), typed.tt.PRange.dummy())
+    let let_e = typed.tt.Expr.Let {
+        binding: fnu_test_binding(bound, fnu_test_const(e))
+        body: fnu_test_const(g)
+    }
+    assert fnu_test_same_u32s(
+        find_unsolved_expr(mut w, let_e),
+        fnu_test_vec3(f, e, g)
+    )
+
+    // LetRec: each binding var/expr in order, then body.
+    let t1 = fnu_test_add_typar(mut w, "t1", fnu_test_flex_flags())
+    let x1 = fnu_test_add_typar(mut w, "x1", fnu_test_flex_flags())
+    let y = fnu_test_add_typar(mut w, "y", fnu_test_flex_flags())
+    let rv = fnu_test_add_val(mut w, fnu_test_var(t1), typed.tt.PRange.dummy())
+    let letrec = typed.tt.Expr.LetRec {
+        bindings: fnu_test_vec1(fnu_test_binding(rv, fnu_test_const(x1)))
+        body: fnu_test_const(y)
+    }
+    assert fnu_test_same_u32s(
+        find_unsolved_expr(mut w, letrec),
+        fnu_test_vec3(t1, x1, y)
+    )
+}
+
+test "find unsolved: lambda, tylambda and tychoose" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let ft = fnu_test_add_typar(mut w, "ft", fnu_test_flex_flags())
+    let pa = fnu_test_add_typar(mut w, "pa", fnu_test_flex_flags())
+    let pb = fnu_test_add_typar(mut w, "pb", fnu_test_flex_flags())
+    let bc = fnu_test_add_typar(mut w, "bc", fnu_test_flex_flags())
+    let cb = fnu_test_add_typar(mut w, "cb", fnu_test_flex_flags())
+    let body_tp = fnu_test_add_typar(mut w, "body", fnu_test_flex_flags())
+
+    let p1 = fnu_test_add_val(mut w, fnu_test_var(pa), typed.tt.PRange.dummy())
+    let p2 = fnu_test_add_val(mut w, fnu_test_var(pb), typed.tt.PRange.dummy())
+    let base_v = fnu_test_add_val(mut w, fnu_test_var(bc), typed.tt.PRange.dummy())
+    let ctor_v = fnu_test_add_val(mut w, fnu_test_var(cb), typed.tt.PRange.dummy())
+    let lam = typed.tt.Expr.Lambda {
+        ctor_this: Option.Some(ctor_v)
+        base_val: Option.Some(base_v)
+        val_params: fnu_test_vec2(p1, p2)
+        body: fnu_test_const(body_tp)
+        ty: fnu_test_var(ft)
+    }
+    let lam_got = find_unsolved_expr(mut w, lam)
+    assert fnu_test_same_u32s(
+        lam_got,
+        {
+            let xs = Vec.with_capacity<u32>(6u64)
+            xs.push(ft)
+            xs.push(pa)
+            xs.push(pb)
+            xs.push(bc)
+            xs.push(cb)
+            xs.push(body_tp)
+            xs
+        }
+    )
+
+    // TyLambda: reference visits bodyTy once directly and once via accLambdas,
+    // so free typars in bodyTy appear twice; then the body is walked.
+    let tl_ty = fnu_test_add_typar(mut w, "tlty", fnu_test_flex_flags())
+    let tl_body = fnu_test_add_typar(mut w, "tlbody", fnu_test_flex_flags())
+    let tlam = typed.tt.Expr.TyLambda {
+        type_params: Vec.new<u32>()
+        body: fnu_test_const(tl_body)
+        ty: fnu_test_var(tl_ty)
+    }
+    assert fnu_test_same_u32s(
+        find_unsolved_expr(mut w, tlam),
+        {
+            let xs = Vec.with_capacity<u32>(3u64)
+            xs.push(tl_ty)
+            xs.push(tl_ty)
+            xs.push(tl_body)
+            xs
+        }
+    )
+
+    // TyChoose ignores its bound type_params (even flexible ones).
+    let chosen = typed.tt.Expr.TyChoose {
+        type_params: fnu_test_vec1(pa)
+        body: fnu_test_const(body_tp)
+    }
+    assert fnu_test_same_u32s(find_unsolved_expr(mut w, chosen), fnu_test_vec1(body_tp))
+}
+
+test "find unsolved: match decision tree and targets" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let mt = fnu_test_add_typar(mut w, "mt", fnu_test_flex_flags())
+    let inp = fnu_test_add_typar(mut w, "inp", fnu_test_flex_flags())
+    let u1 = fnu_test_add_typar(mut w, "u1", fnu_test_flex_flags())
+    let vb = fnu_test_add_typar(mut w, "vb", fnu_test_flex_flags())
+    let bexp = fnu_test_add_typar(mut w, "bexp", fnu_test_flex_flags())
+    let succ = fnu_test_add_typar(mut w, "succ", fnu_test_flex_flags())
+    let al = fnu_test_add_typar(mut w, "al", fnu_test_flex_flags())
+    let s2 = fnu_test_add_typar(mut w, "s2", fnu_test_flex_flags())
+    let src = fnu_test_add_typar(mut w, "src", fnu_test_flex_flags())
+    let tgt = fnu_test_add_typar(mut w, "tgt", fnu_test_flex_flags())
+    let def = fnu_test_add_typar(mut w, "def", fnu_test_flex_flags())
+    let tar = fnu_test_add_typar(mut w, "tar", fnu_test_flex_flags())
+
+    let bv = fnu_test_add_val(mut w, fnu_test_var(vb), typed.tt.PRange.dummy())
+    let bind_tree = typed.tt.DecisionTree.Bind {
+        binding: fnu_test_binding(bv, fnu_test_const(bexp))
+        body: Box.new(typed.tt.DecisionTree.Success {
+            results: fnu_test_vec1(fnu_test_const(succ))
+            target_num: 0i32
+        })
+    }
+    let cases = Vec.with_capacity<typed.tt.DecisionTreeCase>(3u64)
+    cases.push(typed.tt.DecisionTreeCase {
+        discriminator: .UnionCase { ucref: fnu_test_ucase("C".clone()), tinst: fnu_test_vec1(fnu_test_var(u1)) }
+        case_tree: bind_tree.clone()
+    })
+    cases.push(typed.tt.DecisionTreeCase {
+        discriminator: .ArrayLength { length: 1i32, ty: fnu_test_var(al) }
+        case_tree: .Success { results: fnu_test_vec1(fnu_test_const(s2)), target_num: 1i32 }
+    })
+    cases.push(typed.tt.DecisionTreeCase {
+        discriminator: .IsInst { source: fnu_test_var(src), target: fnu_test_var(tgt) }
+        case_tree: .Success { results: Vec.new<typed.tt.Expr>(), target_num: 2i32 }
+    })
+    let switch = typed.tt.DecisionTree.Switch {
+        input: fnu_test_const(inp)
+        cases
+        default_opt: Option.Some(Box.new(.Success {
+            results: fnu_test_vec1(fnu_test_const(def))
+            target_num: 3i32
+        }))
+        range: typed.tt.PRange.dummy()
+    }
+    let targets = fnu_test_vec1(typed.tt.DecisionTreeTarget {
+        bound_vals: fnu_test_vec1(bv)
+        target_expr: fnu_test_const(tar)
+    })
+    let match_e = typed.tt.Expr.Match {
+        decision: switch
+        targets
+        ty: fnu_test_var(mt)
+    }
+    let expected = Vec.with_capacity<u32>(12u64)
+    expected.push(mt)
+    expected.push(inp)
+    expected.push(u1)
+    expected.push(vb)
+    expected.push(bexp)
+    expected.push(succ)
+    expected.push(al)
+    expected.push(s2)
+    expected.push(src)
+    expected.push(tgt)
+    expected.push(def)
+    expected.push(tar)
+    assert fnu_test_same_u32s(find_unsolved_expr(mut w, match_e), expected)
+}
+
+test "find unsolved: operators, ILCall, ILAsm and trait calls" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let t1 = fnu_test_add_typar(mut w, "t1", fnu_test_flex_flags())
+    let a1 = fnu_test_add_typar(mut w, "a1", fnu_test_flex_flags())
+    let ret1 = fnu_test_add_typar(mut w, "ret1", fnu_test_flex_flags())
+
+    let tuple_op = typed.tt.Expr.Op {
+        op: .Tuple { is_struct: false }
+        type_args: fnu_test_vec1(fnu_test_var(t1))
+        args: fnu_test_vec1(fnu_test_const(a1))
+    }
+    assert fnu_test_same_u32s(
+        find_unsolved_expr(mut w, tuple_op),
+        fnu_test_vec2(t1, a1)
+    )
+
+    let t2 = fnu_test_add_typar(mut w, "t2", fnu_test_flex_flags())
+    let a2 = fnu_test_add_typar(mut w, "a2", fnu_test_flex_flags())
+    let ilm = typed.tt.Expr.Op {
+        op: .ILAsm { instrs: Vec.new<typed.tt.PickleILInstr>(), ret_types: fnu_test_vec1(fnu_test_var(ret1)) }
+        type_args: fnu_test_vec1(fnu_test_var(t1))
+        args: fnu_test_vec1(fnu_test_const(a1))
+    }
+    assert fnu_test_same_u32s(
+        find_unsolved_expr(mut w, ilm),
+        fnu_test_vec3(t1, a1, ret1)
+    )
+
+    let e1 = fnu_test_add_typar(mut w, "e1", fnu_test_flex_flags())
+    let m1 = fnu_test_add_typar(mut w, "m1", fnu_test_flex_flags())
+    let r1 = fnu_test_add_typar(mut w, "r1", fnu_test_flex_flags())
+    let ilcall = typed.tt.Expr.Op {
+        op: .ILCall {
+            is_virtual: false
+            is_protected: false
+            is_struct: false
+            is_ctor: false
+            val_use_flag: .NormalValUse
+            is_property: false
+            no_tail_call: false
+            il_meth_ref: fnu_test_il_method_ref()
+            encl_type_inst: fnu_test_vec1(fnu_test_var(e1))
+            meth_inst: fnu_test_vec1(fnu_test_var(m1))
+            ret_types: fnu_test_vec1(fnu_test_var(r1))
+        }
+        type_args: fnu_test_vec1(fnu_test_var(t2))
+        args: fnu_test_vec1(fnu_test_const(a2))
+    }
+    let call_got = find_unsolved_expr(mut w, ilcall)
+    assert fnu_test_same_u32s(call_got, {
+        let xs = Vec.with_capacity<u32>(5u64)
+        xs.push(t2)
+        xs.push(a2)
+        xs.push(e1)
+        xs.push(m1)
+        xs.push(r1)
+        xs
+    })
+
+    // TraitCall: op type args/args, then trait obj/arg types, return, support types.
+    // Trait solution types are intentionally not traversed by the reference.
+    let t3 = fnu_test_add_typar(mut w, "t3", fnu_test_flex_flags())
+    let a3 = fnu_test_add_typar(mut w, "a3", fnu_test_flex_flags())
+    let arg1 = fnu_test_add_typar(mut w, "arg1", fnu_test_flex_flags())
+    let arg2 = fnu_test_add_typar(mut w, "arg2", fnu_test_flex_flags())
+    let rt = fnu_test_add_typar(mut w, "rt", fnu_test_flex_flags())
+    let sup1 = fnu_test_add_typar(mut w, "sup1", fnu_test_flex_flags())
+    let sup2 = fnu_test_add_typar(mut w, "sup2", fnu_test_flex_flags())
+    let soltp = fnu_test_add_typar(mut w, "soltp", fnu_test_flex_flags())
+    let info = fnu_test_trait_info(
+        fnu_test_vec2(fnu_test_var(sup1), fnu_test_var(sup2)),
+        fnu_test_vec2(fnu_test_var(arg1), fnu_test_var(arg2)),
+        Option.Some(fnu_test_var(rt)),
+        Option.Some(.ClosedExprSln { expr: Box.new(fnu_test_const(soltp)) })
+    )
+    let trait_call = typed.tt.Expr.Op {
+        op: .TraitCall { info: info.clone() }
+        type_args: fnu_test_vec1(fnu_test_var(t3))
+        args: fnu_test_vec1(fnu_test_const(a3))
+    }
+    let trait_got = find_unsolved_expr(mut w, trait_call)
+    assert fnu_test_same_u32s(trait_got, {
+        let xs = Vec.with_capacity<u32>(7u64)
+        xs.push(t3)
+        xs.push(a3)
+        xs.push(arg1)
+        xs.push(arg2)
+        xs.push(rt)
+        xs.push(sup1)
+        xs.push(sup2)
+        xs
+    })
+    assert !trait_got.contains(soltp)
+
+    // WitnessArg uses the same trait traversal: obj/arg types, return, support types.
+    let witness = typed.tt.Expr.WitnessArg { trait_info: info }
+    assert fnu_test_same_u32s(
+        find_unsolved_expr(mut w, witness),
+        {
+            let xs = Vec.with_capacity<u32>(5u64)
+            xs.push(arg1)
+            xs.push(arg2)
+            xs.push(rt)
+            xs.push(sup1)
+            xs.push(sup2)
+            xs
+        }
+    )
+}
+
+test "find unsolved: obj, quote, static optimization and sequential" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let ot = fnu_test_add_typar(mut w, "ot", fnu_test_flex_flags())
+    let bv_tp = fnu_test_add_typar(mut w, "bvtp", fnu_test_flex_flags())
+    let cc = fnu_test_add_typar(mut w, "cc", fnu_test_flex_flags())
+    let p1 = fnu_test_add_typar(mut w, "p1", fnu_test_flex_flags())
+    let p2 = fnu_test_add_typar(mut w, "p2", fnu_test_flex_flags())
+    let mb = fnu_test_add_typar(mut w, "mb", fnu_test_flex_flags())
+    let slot_tp = fnu_test_add_typar(mut w, "slot", fnu_test_flex_flags())
+    let it = fnu_test_add_typar(mut w, "it", fnu_test_flex_flags())
+    let ip1 = fnu_test_add_typar(mut w, "ip1", fnu_test_flex_flags())
+    let ib = fnu_test_add_typar(mut w, "ib", fnu_test_flex_flags())
+
+    let base_val = fnu_test_add_val(mut w, fnu_test_var(bv_tp), typed.tt.PRange.dummy())
+    let pv1 = fnu_test_add_val(mut w, fnu_test_var(p1), typed.tt.PRange.dummy())
+    let pv2 = fnu_test_add_val(mut w, fnu_test_var(p2), typed.tt.PRange.dummy())
+    let ipv = fnu_test_add_val(mut w, fnu_test_var(ip1), typed.tt.PRange.dummy())
+
+    let override = fnu_test_obj_method(
+        fnu_test_var(slot_tp),
+        fnu_test_vec2(fnu_test_vec1(pv1), fnu_test_vec1(pv2)),
+        fnu_test_const(mb)
+    )
+    let iface_method = fnu_test_obj_method(
+        fnu_test_var(slot_tp),
+        fnu_test_vec1(fnu_test_vec1(ipv)),
+        fnu_test_const(ib)
+    )
+    let interfaces = fnu_test_vec1((
+        fnu_test_var(it),
+        fnu_test_vec1(iface_method)
+    ))
+    let obj = typed.tt.Expr.Obj {
+        ty: fnu_test_var(ot)
+        base_val: Option.Some(base_val)
+        ctor_call: fnu_test_const(cc)
+        overrides: fnu_test_vec1(override)
+        interfaces
+    }
+    let obj_got = find_unsolved_expr(mut w, obj)
+    assert fnu_test_same_u32s(obj_got, {
+        let xs = Vec.with_capacity<u32>(8u64)
+        xs.push(ot)
+        xs.push(cc)
+        xs.push(p1)
+        xs.push(p2)
+        xs.push(mb)
+        xs.push(it)
+        xs.push(ip1)
+        xs.push(ib)
+        xs
+    })
+    // base_val and slot_sig types are not visited by FindUnsolved.
+    assert !obj_got.contains(bv_tp)
+    assert !obj_got.contains(slot_tp)
+
+    let qe = fnu_test_add_typar(mut w, "qe", fnu_test_flex_flags())
+    let qt = fnu_test_add_typar(mut w, "qt", fnu_test_flex_flags())
+    let quote = typed.tt.Expr.Quote { expr: fnu_test_const(qe), ty: fnu_test_var(qt) }
+    assert fnu_test_same_u32s(
+        find_unsolved_expr(mut w, quote),
+        fnu_test_vec2(qe, qt)
+    )
+
+    // StaticOptimization walks expr, alt_expr, then constraints.
+    let e1 = fnu_test_add_typar(mut w, "e1", fnu_test_flex_flags())
+    let e2 = fnu_test_add_typar(mut w, "e2", fnu_test_flex_flags())
+    let s1 = fnu_test_add_typar(mut w, "s1", fnu_test_flex_flags())
+    let s2 = fnu_test_add_typar(mut w, "s2", fnu_test_flex_flags())
+    let s3 = fnu_test_add_typar(mut w, "s3", fnu_test_flex_flags())
+    let constraints = Vec.with_capacity<typed.tt.StaticOptimization>(2u64)
+    constraints.push(.TTyconEqualsTycon { ty1: fnu_test_var(s1), ty2: fnu_test_var(s2) })
+    constraints.push(.TTyconIsStruct { ty: fnu_test_var(s3) })
+    let stat = typed.tt.Expr.StaticOptimization {
+        constraints
+        expr: fnu_test_const(e1)
+        alt_expr: fnu_test_const(e2)
+    }
+    let stat_got = find_unsolved_expr(mut w, stat)
+    assert fnu_test_same_u32s(stat_got, {
+        let xs = Vec.with_capacity<u32>(5u64)
+        xs.push(e1)
+        xs.push(e2)
+        xs.push(s1)
+        xs.push(s2)
+        xs.push(s3)
+        xs
+    })
+
+    // Sequential visits e1 then e2.
+    let q1 = fnu_test_add_typar(mut w, "q1", fnu_test_flex_flags())
+    let q2 = fnu_test_add_typar(mut w, "q2", fnu_test_flex_flags())
+    let seq = typed.tt.Expr.Sequential {
+        e1: fnu_test_const(q1)
+        e2: fnu_test_const(q2)
+        kind: .ThenDoSeq
+    }
+    assert fnu_test_same_u32s(
+        find_unsolved_expr(mut w, seq),
+        fnu_test_vec2(q1, q2)
+    )
+}
+
+test "find unsolved: attributes, val repr info, constraints and fallback ranges" {
+    let w = typed.tt.ImportWorld.new_empty()
+    let at1 = fnu_test_add_typar(mut w, "at1", fnu_test_flex_flags())
+    let asrc = fnu_test_add_typar(mut w, "asrc", fnu_test_flex_flags())
+    let aeval = fnu_test_add_typar(mut w, "aeval", fnu_test_flex_flags())
+    let ra = fnu_test_add_typar(mut w, "ra", fnu_test_flex_flags())
+    let rr = fnu_test_add_typar(mut w, "rr", fnu_test_flex_flags())
+    let vty = fnu_test_add_typar(mut w, "vty", fnu_test_flex_flags())
+
+    let attrib = fnu_test_attrib(fnu_test_var(at1), fnu_test_var(asrc), fnu_test_var(aeval))
+    let arg_attrib = fnu_test_attrib(fnu_test_var(ra), fnu_test_var(ra), fnu_test_var(ra))
+    let res_attrib = fnu_test_attrib(fnu_test_var(rr), fnu_test_var(rr), fnu_test_var(rr))
+    let arg_info = typed.tt.ArgReprInfo {
+        attribs: fnu_test_vec1(arg_attrib)
+        name: Option.None
+    }
+    let res_info = typed.tt.ArgReprInfo {
+        attribs: fnu_test_vec1(res_attrib)
+        name: Option.None
+    }
+    let vri = typed.tt.ValReprInfo {
+        typars: Vec.new<typed.tt.TyparReprInfo>()
+        args: fnu_test_vec1(fnu_test_vec1(arg_info))
+        result: res_info
+    }
+    let vid = fnu_test_add_val(mut w, fnu_test_var(vty), typed.tt.PRange.dummy())
+    let vd = w.model.val_(vid)
+    vd.attribs = fnu_test_vec1(attrib)
+    vd.val_repr_info = Option.Some(vri)
+    w.model.set_val(vid, vd)
+
+    let rigid = fnu_test_add_typar(mut w, "rigid", fnu_test_rigid_flags())
+    let lam = typed.tt.Expr.Lambda {
+        ctor_this: Option.None
+        base_val: Option.None
+        val_params: fnu_test_vec1(vid)
+        body: fnu_test_val_expr(1234u32)
+        ty: fnu_test_var(rigid)
+    }
+    let attr_got = find_unsolved_expr(mut w, lam)
+    assert fnu_test_same_u32s(attr_got, {
+        let xs = Vec.with_capacity<u32>(10u64)
+        xs.push(asrc)
+        xs.push(aeval)
+        xs.push(at1)
+        xs.push(ra)
+        xs.push(ra)
+        xs.push(ra)
+        xs.push(rr)
+        xs.push(rr)
+        xs.push(rr)
+        xs.push(vty)
+        xs
+    })
+
+    // Constraint traversal across all type-bearing constraint forms.
+    let c1 = fnu_test_add_typar(mut w, "c1", fnu_test_flex_flags())
+    let c2 = fnu_test_add_typar(mut w, "c2", fnu_test_flex_flags())
+    let c3 = fnu_test_add_typar(mut w, "c3", fnu_test_flex_flags())
+    let c4 = fnu_test_add_typar(mut w, "c4", fnu_test_flex_flags())
+    let c5 = fnu_test_add_typar(mut w, "c5", fnu_test_flex_flags())
+    let c6 = fnu_test_add_typar(mut w, "c6", fnu_test_flex_flags())
+    let cs = Vec.with_capacity<typed.tt.TyparConstraint>(5u64)
+    cs.push(.CoercesTo { ty: fnu_test_var(c1) })
+    cs.push(.DefaultsTo { priority: 1i64, ty: fnu_test_var(c2) })
+    cs.push(.IsEnum { ty: fnu_test_var(c3) })
+    cs.push(.IsDelegate { aty: fnu_test_var(c4), bty: fnu_test_var(c5) })
+    cs.push(.SimpleChoice { tys: fnu_test_vec1(fnu_test_var(c6)) })
+    let cgot = find_unsolved_constraints(mut w, cs, typed.tt.PRange.dummy())
+    assert fnu_test_same_u32s(cgot, {
+        let xs = Vec.with_capacity<u32>(6u64)
+        xs.push(c1)
+        xs.push(c2)
+        xs.push(c3)
+        xs.push(c4)
+        xs.push(c5)
+        xs.push(c6)
+        xs
+    })
+
+    // Fallback range assignment: range0 typars receive the supplied fallback,
+    // while typars with an existing range keep it.
+    let rng_flex = fnu_test_add_typar(mut w, "rf", fnu_test_flex_flags())
+    let rng_keep = fnu_test_add_typar(mut w, "rk", fnu_test_flex_flags())
+    let kept = w.model.typar(rng_keep)
+    kept.id.range = typed.tt.PRange {
+        file: "keep.fs".clone()
+        start_line: 9i32
+        start_col: 1i32
+        end_line: 9i32
+        end_col: 4i32
+    }
+    w.model.set_typar(rng_keep, kept)
+    let fallback = typed.tt.PRange {
+        file: "fallback.fs".clone()
+        start_line: 5i32
+        start_col: 2i32
+        end_line: 5i32
+        end_col: 10i32
+    }
+    let rgot = find_unsolved_ty(
+        mut w,
+        {
+            let tys = Vec.with_capacity<typed.tt.TType>(2u64)
+            tys.push(fnu_test_var(rng_flex))
+            tys.push(fnu_test_var(rng_keep))
+            typed.tt.TType.Tuple { is_struct: false, tys }
+        },
+        fallback
+    )
+    assert fnu_test_same_u32s(rgot, fnu_test_vec2(rng_flex, rng_keep))
+    assert w.model.typar(rng_flex).id.range.file == "fallback.fs"
+    assert w.model.typar(rng_flex).id.range.start_line == 5i32
+    assert w.model.typar(rng_keep).id.range.file == "keep.fs"
+    assert w.model.typar(rng_keep).id.range.start_line == 9i32
+}

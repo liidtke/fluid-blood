@@ -1,0 +1,80 @@
+namespace parsedump
+
+fn read_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    syntax.read_source_file(path)?
+}
+
+fn diag_line(d: syntax.ParseDiag) -> str {
+    let r = d.range
+    let sev = match d.severity {
+        .Error => "error"
+        .Warning => "warning"
+        .Info => "info"
+        .Hidden => "hidden"
+    }
+    "(${r.start_line()},${r.start_column() + 1})-(${r.end_line()},${r.end_column() + 1}) $sev FS${d.number}: ${d.message}"
+}
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let argv = std.os.args()
+    if argv.len() < 1u64 {
+        std.sys.Stdio.write_out("usage: parsedump [--ast] FILE [defines...]\n")?
+        return 2u8
+    }
+    let ast_mode = argv[0u64] == "--ast"
+    let ast_offset = if ast_mode { 1u64 } else { 0u64 }
+    let file = argv[ast_offset].clone()
+    let source = read_text(file.clone())?
+    let opts = syntax.ParseOptions.new(file.clone())
+    let i = ast_offset + 1u64
+    while i < argv.len() {
+        opts.defines.push(argv[i].clone())
+        i += 1u64
+    }
+    let outcome = syntax.parse_input(source, opts)
+    if ast_mode {
+        match outcome.input {
+            .Some(inp) => {
+                std.sys.Stdio.write_out(syntax.dump_parsed_input(move inp, file))?
+                std.sys.Stdio.write_out("\n")?
+            }
+            .None => std.sys.Stdio.write_out("null\n")?
+        }
+        return 0u8
+    }
+    for d in outcome.diagnostics {
+        std.sys.Stdio.write_out(diag_line(d))?
+        std.sys.Stdio.write_out("\n")?
+    }
+    match outcome.input {
+        .Some(inp) => {
+            match inp {
+                syntax.ParsedInput.ImplFile(f) => {
+                    match f {
+                        syntax.ParsedImplFileInput.ParsedImplFileInput { contents, identifiers, .. } => {
+                            std.sys.Stdio.write_out("impl fragments=${contents.len()} ids=${identifiers.len()}\n")?
+                        }
+                    }
+                }
+                syntax.ParsedInput.SigFile(f) => {
+                    match f {
+                        syntax.ParsedSigFileInput.ParsedSigFileInput { contents, identifiers, .. } => {
+                            std.sys.Stdio.write_out("sig fragments=${contents.len()} ids=${identifiers.len()}\n")?
+                        }
+                    }
+                }
+            }
+        }
+        .None => std.sys.Stdio.write_out("no input\n")?
+    }
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try {
+        run()?
+    } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("parsedump: io error"); 1u8 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("parsedump: malformed input"); 1u8 }
+    }
+}

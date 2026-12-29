@@ -1,0 +1,106 @@
+/// Table lookup and a semantic-action-free LR parser simulator for checking generated tables.
+namespace yaccgen
+
+pub fn action_for(t: ParseTables, state: u32, tag: u32) -> u32 {
+    let imm = t.immediate_actions[state.to_u64()]
+    if imm != ANY_MARKER {
+        return imm
+    }
+    let head = t.action_table_row_offsets[state.to_u64()].to_u64()
+    let elems = t.action_table_elements
+    let count = elems[head * 2u64]
+    let default_val = elems[head * 2u64 + 1u64]
+    let lo = 0u64
+    let hi = count.to_u64()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        let key = elems[(head + 1u64 + mid) * 2u64]
+        if key < tag {
+            lo = mid + 1u64
+        } else if key > tag {
+            hi = mid
+        } else {
+            return elems[(head + 1u64 + mid) * 2u64 + 1u64]
+        }
+    }
+    default_val
+}
+
+pub fn goto_for(t: ParseTables, nt: u32, state: u32) -> u32 {
+    let head = t.sparse_goto_table_row_offsets[nt.to_u64()].to_u64()
+    let elems = t.gotos
+    let count = elems[head * 2u64]
+    let default_val = elems[head * 2u64 + 1u64]
+    let lo = 0u64
+    let hi = count.to_u64()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        let key = elems[(head + 1u64 + mid) * 2u64]
+        if key < state {
+            lo = mid + 1u64
+        } else if key > state {
+            hi = mid
+        } else {
+            return elems[(head + 1u64 + mid) * 2u64 + 1u64]
+        }
+    }
+    default_val
+}
+
+pub struct SimResult {
+    pub accepted: bool
+    pub reductions: Vec<u32>
+    pub error_state: u32,
+    pub error_tag: u32
+}
+
+/// Run the parse tables over a terminal tag sequence without executing semantic actions.
+pub fn simulate_parse(t: ParseTables, token_tags: Vec<u32>, start_state: u32) -> SimResult {
+    let states = Vec.new<u32>()
+    states.push(start_state)
+    let reductions = Vec.new<u32>()
+    let pos = 0u64
+    let steps = 0u64
+    while steps < 1_000_000u64 && states.len() > 0 {
+        let state = states[states.len() - 1]
+        let tag = if pos < token_tags.len() { token_tags[pos] } else { t.end_of_input_tag }
+        let action = action_for(t, state, tag)
+        let kind = action & ACTION_KIND_MASK
+        let val = action & ACTION_VALUE_MASK
+        if kind == 0u32 {
+            // shift
+            if pos >= token_tags.len() {
+                return SimResult { accepted: false, reductions, error_state: state, error_tag: tag }
+            }
+            states.push(val)
+            pos += 1u64
+        } else if kind == ACTION_REDUCE_FLAG {
+            let prod = val
+            let n = t.reduction_symbol_counts[prod.to_u64()]
+            if n.to_u64() > states.len() {
+                return SimResult { accepted: false, reductions, error_state: state, error_tag: tag }
+            }
+            let drop = 0u64
+            while drop < n.to_u64() {
+                states.pop() ?? 0
+                drop += 1u64
+            }
+            if states.len() == 0 {
+                return SimResult { accepted: false, reductions, error_state: state, error_tag: tag }
+            }
+            let nt = t.production_to_nonterminal_table[prod.to_u64()]
+            let prev = states[states.len() - 1]
+            let next = goto_for(t, nt, prev)
+            if next == 0xffffu32 {
+                return SimResult { accepted: false, reductions, error_state: state, error_tag: tag }
+            }
+            states.push(next)
+            reductions.push(prod)
+        } else if kind == ACTION_ACCEPT_FLAG {
+            return SimResult { accepted: true, reductions, error_state: 0u32, error_tag: 0u32 }
+        } else {
+            return SimResult { accepted: false, reductions, error_state: state, error_tag: tag }
+        }
+    }
+    SimResult { accepted: false, reductions, error_state: 0u32, error_tag: 0u32 }
+}

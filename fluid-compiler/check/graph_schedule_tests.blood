@@ -1,0 +1,147 @@
+/// Tests for dependency graphs and deterministic wavefront scheduling.
+namespace check.m5
+
+fn gs_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn gs_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn gs_test_diamond() -> DependencyGraph {
+    let entries = Vec.with_capacity<(u32, Vec<u32>)>(5u64)
+    entries.push((0u32, Vec.new<u32>()))
+    entries.push((1u32, gs_test_vec1(0u32)))
+    entries.push((2u32, gs_test_vec1(0u32)))
+    entries.push((3u32, gs_test_vec2(1u32, 2u32)))
+    entries.push((4u32, Vec.new<u32>()))
+    DependencyGraph.make(entries)
+}
+
+test "dependency graph operations and deterministic scheduling" {
+    let g = gs_test_diamond()
+    assert g.missing_dependency().is_none()
+    let ids = g.node_ids()
+    assert ids.len() == 5u64
+    assert ids[0u64] == 0u32 && ids[4u64] == 4u32
+    match g.deps_of(3u32) {
+        .Some(ds) => assert ds.len() == 2u64
+        .None => assert false
+    }
+    assert g.deps_of(99u32).is_none()
+
+    // Dedup dependency storage and auto-adding nodes.
+    let g2 = DependencyGraph.empty()
+    DependencyGraph.add_dependency(mut g2, 1u32, 0u32);
+    DependencyGraph.add_dependency(mut g2, 1u32, 0u32);
+    assert g2.node_ids().len() == 2u64
+    match g2.deps_of(1u32) {
+        .Some(ds) => assert ds.len() == 1u64 && ds[0u64] == 0u32
+        .None => assert false
+    }
+
+    // Reverse graph.
+    let r = g.reverse()
+    match r.deps_of(0u32) {
+        .Some(ds) => assert ds.len() == 2u64 && ds[0u64] == 1u32 && ds[1u64] == 2u32
+        .None => assert false
+    }
+    match r.deps_of(3u32) {
+        .Some(ds) => assert ds.len() == 0u64
+        .None => assert false
+    }
+
+    // Transitive dependencies.
+    let td = g.transitive_deps_of(3u32)
+    assert td.len() == 3u64
+    assert td[0u64] == 0u32 && td[1u64] == 1u32 && td[2u64] == 2u32
+    assert g.transitive_deps_of(0u32).len() == 0u64
+    let tg = g.transitive()
+    match tg.deps_of(3u32) {
+        .Some(ds) => assert ds.len() == 3u64
+        .None => assert false
+    }
+
+    // Subgraph reachable from 3 excludes isolated 4.
+    let sg = g.subgraph_for(3u32)
+    assert sg.node_ids().len() == 4u64
+    assert !sg.has_node(4u32)
+
+    // Topological order and wavefront levels are deterministic.
+    match g.topological_order() {
+        .Some(order) => {
+            assert order.len() == 5u64
+            assert order[0u64] == 0u32
+            assert order[1u64] == 1u32
+            assert order[2u64] == 2u32
+            assert order[3u64] == 3u32
+            assert order[4u64] == 4u32
+        }
+        .None => assert false
+    }
+    match g.schedule_levels() {
+        .Some(levels) => {
+            assert levels.len() == 3u64
+            assert levels[0u64].len() == 2u64
+            assert levels[0u64][0u64] == 0u32 && levels[0u64][1u64] == 4u32
+            assert levels[1u64].len() == 2u64
+            assert levels[1u64][0u64] == 1u32 && levels[1u64][1u64] == 2u32
+            assert levels[2u64].len() == 1u64 && levels[2u64][0u64] == 3u32
+        }
+        .None => assert false
+    }
+    assert g.critical_path_length() == Option.Some(3u64)
+
+    // Processing schedule varies with width but maps each item to deterministic rounds.
+    match g.processing_rounds(1u64) {
+        .Some(rounds) => {
+            assert rounds.len() == 5u64
+            assert rounds[0u64] == (0u32, 1u64)
+            assert rounds[1u64] == (1u32, 2u64)
+            assert rounds[2u64] == (2u32, 3u64)
+            assert rounds[3u64] == (3u32, 4u64)
+            assert rounds[4u64] == (4u32, 5u64)
+        }
+        .None => assert false
+    }
+    match g.processing_rounds(2u64) {
+        .Some(rounds) => {
+            assert rounds.len() == 5u64
+            assert rounds[0u64] == (0u32, 1u64)
+            assert rounds[1u64] == (1u32, 2u64)
+            assert rounds[2u64] == (2u32, 2u64)
+            assert rounds[3u64] == (3u32, 3u64)
+            assert rounds[4u64] == (4u32, 1u64)
+        }
+        .None => assert false
+    }
+    assert g.processing_rounds(0u64).is_none()
+
+    // Missing dependency and cycles are rejected.
+    // add_dependency auto-adds nodes, so force a missing node via make.
+    let gmiss2 = DependencyGraph.make(gs_test_vec1((5u32, gs_test_vec1(6u32))))
+    match gmiss2.missing_dependency() {
+        .Some((a, b)) => {
+            assert a == 5u32 && b == 6u32
+        }
+        .None => assert false
+    }
+    assert gmiss2.topological_order().is_none()
+    assert gmiss2.schedule_levels().is_none()
+
+    let entries = Vec.with_capacity<(u32, Vec<u32>)>(3u64)
+    entries.push((0u32, gs_test_vec1(1u32)))
+    entries.push((1u32, gs_test_vec1(0u32)))
+    entries.push((2u32, Vec.new<u32>()))
+    let gcycle = DependencyGraph.make(entries)
+    assert gcycle.topological_order().is_none()
+    assert gcycle.schedule_levels().is_none()
+    assert gcycle.critical_path_length().is_none()
+    assert gcycle.processing_rounds(2u64).is_none()
+}

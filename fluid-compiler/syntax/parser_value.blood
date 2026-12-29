@@ -1,0 +1,1816 @@
+/// Dynamic semantic values manipulated by the ported yacc parser actions.
+///
+/// The reference fsyacc parser hands semantic values around as `obj` and casts them
+/// at each reduction. In Blood we keep the same dynamic discipline with an explicit
+/// `ParseValue` enum, plus helpers that take values out of reduction slots without
+/// cloning ASTs (`std.Vec.take` / `PList`).
+namespace syntax
+
+/// Persistent singly-linked list used for intermediate grammar list values. Grammar
+/// actions build these with O(1) cons and convert to `Vec` only when constructing AST
+/// nodes.
+pub enum PList {
+    Nil
+    Cons { head: ParseValue, tail: Box<PList> }
+}
+
+/// Optional grammar value (`Some`/`None`).
+pub enum POpt {
+    None
+    Some(ParseValue)
+}
+
+/// Choice of enum/union case used by `unionTypeRepr` (`Choice<SynEnumCase, SynUnionCase>`).
+pub enum SynUnionTypeCase {
+    Enum(SynEnumCase)
+    Union(SynUnionCase)
+}
+
+/// Marker error raised by parser actions to request LR error recovery.
+pub struct ParseAbort {
+}
+
+/// A parser token delivered to the LR engine. `tag` is the generated terminal tag in
+/// `syntax.pars_tables`; `values` holds the payload fields of the token (empty for
+/// payloadless tokens, one element for single-payload tokens, multiple elements for
+/// tuple payloads).
+pub struct ParseToken {
+    pub tag: u32,
+    pub value: ParseValue,
+    pub range: util.Range,
+    pub text: str,
+    pub diags: Vec<LexDiagnostic>,
+}
+
+pub enum ParseAstGroup0 {
+    Expr(AstRef<SynExpr>)
+    Pat(AstRef<SynPat>)
+    Type(AstRef<SynType>)
+    Ident(AstRef<Ident>)
+    LongIdent(AstRef<SynLongIdent>)
+}
+
+pub enum ParseAstGroup1 {
+    Typar(AstRef<SynTypar>)
+    TyparDecls(AstRef<SynTyparDecls>)
+    ValTyparDecls(AstRef<SynValTyparDecls>)
+    Access(AstRef<SynAccess>)
+    ArgPats(AstRef<SynArgPats>)
+}
+
+pub enum ParseAstGroup2 {
+    Binding(AstRef<SynBinding>)
+    BindingReturnInfo(AstRef<SynBindingReturnInfo>)
+    Attribute(AstRef<SynAttribute>)
+    AttributeList(AstRef<SynAttributeList>)
+    ComponentInfo(AstRef<SynComponentInfo>)
+}
+
+pub enum ParseAstGroup3 {
+    ValInfo(AstRef<SynValInfo>)
+    ValData(AstRef<SynValData>)
+    ValSig(AstRef<SynValSig>)
+    ArgInfo(AstRef<SynArgInfo>)
+    ReturnInfo(AstRef<SynReturnInfo>)
+}
+
+pub enum ParseAstGroup4 {
+    Field(AstRef<SynField>)
+    EnumCase(AstRef<SynEnumCase>)
+    UnionCase(AstRef<SynUnionCase>)
+    UnionTypeCase(AstRef<SynUnionTypeCase>)
+    MemberDefn(AstRef<SynMemberDefn>)
+}
+
+pub enum ParseAstGroup5 {
+    MemberSig(AstRef<SynMemberSig>)
+    TypeDefn(AstRef<SynTypeDefn>)
+    TypeDefnSig(AstRef<SynTypeDefnSig>)
+    TypeDefnRepr(AstRef<SynTypeDefnRepr>)
+    TypeDefnSigRepr(AstRef<SynTypeDefnSigRepr>)
+}
+
+pub enum ParseAstGroup6 {
+    TypeDefnSimpleRepr(AstRef<SynTypeDefnSimpleRepr>)
+    TypeConstraint(AstRef<SynTypeConstraint>)
+    ExceptionDefn(AstRef<SynExceptionDefn>)
+    ExceptionDefnRepr(AstRef<SynExceptionDefnRepr>)
+    ModuleDecl(AstRef<SynModuleDecl>)
+}
+
+pub enum ParseAstGroup7 {
+    ModuleSigDecl(AstRef<SynModuleSigDecl>)
+    ModuleOrNamespace(AstRef<SynModuleOrNamespace>)
+    ModuleOrNamespaceSig(AstRef<SynModuleOrNamespaceSig>)
+    ParsedImplFileFragment(AstRef<ParsedImplFileFragment>)
+    ParsedSigFileFragment(AstRef<ParsedSigFileFragment>)
+}
+
+pub enum ParseAstGroup8 {
+    ParsedImplFile(AstRef<ParsedImplFile>)
+    ParsedSigFile(AstRef<ParsedSigFile>)
+    ParsedScriptInteraction(AstRef<ParsedScriptInteraction>)
+    HashDirective(AstRef<ParsedHashDirective>)
+    HashDirectiveArg(AstRef<ParsedHashDirectiveArgument>)
+}
+
+pub enum ParseAstGroup9 {
+    MemberFlags(AstRef<SynMemberFlags>)
+    MemberKind(AstRef<SynMemberKind>)
+}
+
+/// Additional AST and semantic value types reached by parser actions beyond the
+/// original AstGroup 0..9 sets.
+pub enum ParseAstExtra {
+    SynIdent(AstRef<SynIdent>)
+    SynConst(AstRef<SynConst>)
+    SynMeasure(AstRef<SynMeasure>)
+    SynRationalConst(AstRef<SynRationalConst>)
+    RecordBinding(AstRef<RecordBinding>)
+    SynTyparDecl(AstRef<SynTyparDecl>)
+    SynTupleTypeSegment(AstRef<SynTupleTypeSegment>)
+    SynExprRecordField(AstRef<SynExprRecordField>)
+    SynExprRecordFieldOrSpread(AstRef<SynExprRecordFieldOrSpread>)
+    SynExprAnonRecordField(AstRef<SynExprAnonRecordField>)
+    SynExprAnonRecordFieldOrSpread(AstRef<SynExprAnonRecordFieldOrSpread>)
+    SynExprSpread(AstRef<SynExprSpread>)
+    SynTypeSpread(AstRef<SynTypeSpread>)
+    SynInterpolatedStringPart(AstRef<SynInterpolatedStringPart>)
+    SynMatchClause(AstRef<SynMatchClause>)
+    SynInterfaceImpl(AstRef<SynInterfaceImpl>)
+    BindingSetPreAttrs(AstRef<BindingSetPreAttrs>)
+    NamePatPairField(AstRef<NamePatPairField>)
+    SynFieldOrSpread(AstRef<SynFieldOrSpread>)
+    SynUnionCaseKind(AstRef<SynUnionCaseKind>)
+    SynTypeDefnKind(AstRef<SynTypeDefnKind>)
+    SynSimplePat(AstRef<SynSimplePat>)
+    SynValSigAccess(AstRef<SynValSigAccess>)
+    SynOpenDeclTarget(AstRef<SynOpenDeclTarget>)
+    SynExceptionSig(AstRef<SynExceptionSig>)
+    SynStaticOptimizationConstraint(AstRef<SynStaticOptimizationConstraint>)
+    SynLeadingKeyword(AstRef<SynLeadingKeyword>)
+    SynTypeDefnLeadingKeyword(AstRef<SynTypeDefnLeadingKeyword>)
+    SynBindingKind(AstRef<SynBindingKind>)
+    SynTypeOrTrivia(AstRef<SynTypeOrTrivia>)
+    SynTypeWithNullTrivia(AstRef<SynTypeWithNullTrivia>)
+    SynMemberFlags(AstRef<SynMemberFlags>)
+    MemberFlagsBuilder(Box<MemberFlagsBuilderAndLeading>)
+}
+
+@derive(Copy, Eq, Show)
+pub enum MemberFlagsBuilder {
+    NonVirtual
+    Static
+    Override
+    ImplementStatic
+    AbstractInstance
+    AbstractStatic
+}
+
+@derive(Copy, Eq, Show)
+pub struct MemberFlagsBuilderAndLeading {
+    pub builder: MemberFlagsBuilder
+    pub leading_keyword: SynLeadingKeyword
+}
+
+pub fn member_flags_of_builder(b: MemberFlagsBuilder, kind: SynMemberKind) -> SynMemberFlags {
+    SynMemberFlags {
+        is_instance: match b {
+            .NonVirtual | .Override | .AbstractInstance => true
+            _ => false
+        }
+        is_dispatch_slot: match b {
+            .AbstractInstance | .AbstractStatic => true
+            _ => false
+        }
+        is_override_or_explicit_impl: match b {
+            .Override | .ImplementStatic => true
+            _ => false
+        }
+        is_final: false
+        getter_or_setter_is_compiler_generated: false
+        member_kind: kind
+    }
+}
+
+pub fn member_flags_builder_leading(b: MemberFlagsBuilderAndLeading) -> SynLeadingKeyword {
+    b.leading_keyword
+}
+
+/// Semantic value types flowing through the generated parse tables.
+pub enum ParseValue {
+    Unit
+    Bool(bool)
+    I8(i8)
+    I16(i16)
+    I32(i32)
+    I64(i64)
+    U8(u8)
+    U16(u16)
+    U32(u32)
+    U64(u64)
+    F32(f32)
+    F64(f64)
+    Char(u16)
+    Decimal(util.Decimal)
+    Str(str)
+    I8Bad { value: i8, bad: bool }
+    I16Bad { value: i16, bad: bool }
+    I32Bad { value: i32, bad: bool }
+    I64Bad { value: i64, bad: bool }
+    StrPair { a: str, b: str }
+    StrBool { s: str, b: bool }
+    StringKind(SynStringKind)
+    ByteStringKind(SynByteStringKind)
+    Cont(Box<LexContinuation>)
+    Bytes(Vec<u8>)
+    Range(util.Range)
+    OptNone
+    OptSome(Box<ParseValue>)
+    List(Box<PList>)
+    Tuple(Box<PList>)
+    Ast0(Box<ParseAstGroup0>)
+    Ast1(Box<ParseAstGroup1>)
+    Ast2(Box<ParseAstGroup2>)
+    Ast3(Box<ParseAstGroup3>)
+    Ast4(Box<ParseAstGroup4>)
+    Ast5(Box<ParseAstGroup5>)
+    Ast6(Box<ParseAstGroup6>)
+    Ast7(Box<ParseAstGroup7>)
+    Ast8(Box<ParseAstGroup8>)
+    Ast9(Box<ParseAstGroup9>)
+    Extra(Box<ParseAstExtra>)
+    Fn(Box<ParseFn>)
+}
+
+
+pub fn pv_extra(move e: ParseAstExtra) -> ParseValue {
+    ParseValue.Extra(Box.new(e))
+}
+
+pub fn pv_fn(move f: ParseFn) -> ParseValue {
+    ParseValue.Fn(Box.new(f))
+}
+
+pub fn as_extra(move v: ParseValue) -> ParseAstExtra {
+    match move v {
+        ParseValue.Extra(b) => b.take()
+        _ => { assert false }
+    }
+}
+
+pub fn as_fn(move v: ParseValue) -> ParseFn {
+    match move v {
+        ParseValue.Fn(b) => b.take()
+        _ => { assert false }
+    }
+}
+
+pub fn pv_syn_ident(move v: SynIdent) -> ParseValue { pv_extra(ParseAstExtra.SynIdent(AstRef.new(v))) }
+pub fn as_syn_ident(move v: ParseValue) -> SynIdent {
+    match as_extra(move v) { ParseAstExtra.SynIdent(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_syn_const(move v: SynConst) -> ParseValue { pv_extra(ParseAstExtra.SynConst(AstRef.new(v))) }
+pub fn as_syn_const(move v: ParseValue) -> SynConst {
+    match as_extra(move v) { ParseAstExtra.SynConst(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_syn_measure(move v: SynMeasure) -> ParseValue { pv_extra(ParseAstExtra.SynMeasure(AstRef.new(v))) }
+pub fn as_syn_measure(move v: ParseValue) -> SynMeasure {
+    match as_extra(move v) { ParseAstExtra.SynMeasure(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_syn_rational_const(move v: SynRationalConst) -> ParseValue { pv_extra(ParseAstExtra.SynRationalConst(AstRef.new(v))) }
+pub fn as_syn_rational_const(move v: ParseValue) -> SynRationalConst {
+    match as_extra(move v) { ParseAstExtra.SynRationalConst(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_record_binding(move v: RecordBinding) -> ParseValue { pv_extra(ParseAstExtra.RecordBinding(AstRef.new(v))) }
+pub fn as_record_binding(move v: ParseValue) -> RecordBinding {
+    match as_extra(move v) { ParseAstExtra.RecordBinding(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_syn_typar_decl(move v: SynTyparDecl) -> ParseValue { pv_extra(ParseAstExtra.SynTyparDecl(AstRef.new(v))) }
+pub fn as_syn_typar_decl(move v: ParseValue) -> SynTyparDecl {
+    match as_extra(move v) { ParseAstExtra.SynTyparDecl(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_syn_tuple_type_segment(move v: SynTupleTypeSegment) -> ParseValue { pv_extra(ParseAstExtra.SynTupleTypeSegment(AstRef.new(v))) }
+pub fn as_syn_tuple_type_segment(move v: ParseValue) -> SynTupleTypeSegment {
+    match as_extra(move v) { ParseAstExtra.SynTupleTypeSegment(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_syn_expr_record_field(move v: SynExprRecordField) -> ParseValue { pv_extra(ParseAstExtra.SynExprRecordField(AstRef.new(v))) }
+pub fn as_syn_expr_record_field(move v: ParseValue) -> SynExprRecordField {
+    match as_extra(move v) { ParseAstExtra.SynExprRecordField(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_syn_expr_record_field_or_spread(move v: SynExprRecordFieldOrSpread) -> ParseValue { pv_extra(ParseAstExtra.SynExprRecordFieldOrSpread(AstRef.new(v))) }
+pub fn as_syn_expr_record_field_or_spread(move v: ParseValue) -> SynExprRecordFieldOrSpread {
+    match as_extra(move v) { ParseAstExtra.SynExprRecordFieldOrSpread(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_syn_expr_anon_record_field(move v: SynExprAnonRecordField) -> ParseValue { pv_extra(ParseAstExtra.SynExprAnonRecordField(AstRef.new(v))) }
+pub fn as_syn_expr_anon_record_field(move v: ParseValue) -> SynExprAnonRecordField {
+    match as_extra(move v) { ParseAstExtra.SynExprAnonRecordField(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_syn_expr_anon_record_field_or_spread(move v: SynExprAnonRecordFieldOrSpread) -> ParseValue { pv_extra(ParseAstExtra.SynExprAnonRecordFieldOrSpread(AstRef.new(v))) }
+pub fn as_syn_expr_anon_record_field_or_spread(move v: ParseValue) -> SynExprAnonRecordFieldOrSpread {
+    match as_extra(move v) { ParseAstExtra.SynExprAnonRecordFieldOrSpread(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_syn_expr_spread(move v: SynExprSpread) -> ParseValue { pv_extra(ParseAstExtra.SynExprSpread(AstRef.new(v))) }
+pub fn as_syn_expr_spread(move v: ParseValue) -> SynExprSpread {
+    match as_extra(move v) { ParseAstExtra.SynExprSpread(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_syn_type_spread(move v: SynTypeSpread) -> ParseValue { pv_extra(ParseAstExtra.SynTypeSpread(AstRef.new(v))) }
+pub fn as_syn_type_spread(move v: ParseValue) -> SynTypeSpread {
+    match as_extra(move v) { ParseAstExtra.SynTypeSpread(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_interpolated_string_part(move v: SynInterpolatedStringPart) -> ParseValue { pv_extra(ParseAstExtra.SynInterpolatedStringPart(AstRef.new(v))) }
+pub fn as_interpolated_string_part(move v: ParseValue) -> SynInterpolatedStringPart {
+    match as_extra(move v) { ParseAstExtra.SynInterpolatedStringPart(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_match_clause(move v: SynMatchClause) -> ParseValue { pv_extra(ParseAstExtra.SynMatchClause(AstRef.new(v))) }
+pub fn as_match_clause(move v: ParseValue) -> SynMatchClause {
+    match as_extra(move v) { ParseAstExtra.SynMatchClause(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_interface_impl(move v: SynInterfaceImpl) -> ParseValue { pv_extra(ParseAstExtra.SynInterfaceImpl(AstRef.new(v))) }
+pub fn as_interface_impl(move v: ParseValue) -> SynInterfaceImpl {
+    match as_extra(move v) { ParseAstExtra.SynInterfaceImpl(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_binding_set_pre_attrs(move v: BindingSetPreAttrs) -> ParseValue { pv_extra(ParseAstExtra.BindingSetPreAttrs(AstRef.new(v))) }
+pub fn as_binding_set_pre_attrs(move v: ParseValue) -> BindingSetPreAttrs {
+    match as_extra(move v) { ParseAstExtra.BindingSetPreAttrs(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_opt_range(o: Option<util.Range>) -> ParseValue {
+    match o { .None => pv_none(), .Some(r) => pv_some(pv_range(r)) }
+}
+pub fn pv_opt_expr(move o: Option<SynExpr>) -> ParseValue {
+    match move o { .None => pv_none(), .Some(e) => pv_some(pv_expr(e)) }
+}
+pub fn pv_ident_list_pv(move xs: Vec<ParseValue>) -> ParseValue { pv_any_list(move xs) }
+pub fn pv_name_pat_pair_field(move v: NamePatPairField) -> ParseValue { pv_extra(ParseAstExtra.NamePatPairField(AstRef.new(v))) }
+pub fn as_name_pat_pair_field(move v: ParseValue) -> NamePatPairField {
+    match as_extra(move v) { ParseAstExtra.NamePatPairField(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_syn_field_or_spread(move v: SynFieldOrSpread) -> ParseValue { pv_extra(ParseAstExtra.SynFieldOrSpread(AstRef.new(v))) }
+pub fn as_syn_field_or_spread(move v: ParseValue) -> SynFieldOrSpread {
+    match as_extra(move v) { ParseAstExtra.SynFieldOrSpread(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_union_case_kind(move v: SynUnionCaseKind) -> ParseValue { pv_extra(ParseAstExtra.SynUnionCaseKind(AstRef.new(v))) }
+pub fn as_union_case_kind(move v: ParseValue) -> SynUnionCaseKind {
+    match as_extra(move v) { ParseAstExtra.SynUnionCaseKind(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_type_defn_kind(move v: SynTypeDefnKind) -> ParseValue { pv_extra(ParseAstExtra.SynTypeDefnKind(AstRef.new(v))) }
+pub fn as_type_defn_kind(move v: ParseValue) -> SynTypeDefnKind {
+    match as_extra(move v) { ParseAstExtra.SynTypeDefnKind(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_simple_pat(move v: SynSimplePat) -> ParseValue { pv_extra(ParseAstExtra.SynSimplePat(AstRef.new(v))) }
+pub fn as_simple_pat(move v: ParseValue) -> SynSimplePat {
+    match as_extra(move v) { ParseAstExtra.SynSimplePat(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_val_sig_access(move v: SynValSigAccess) -> ParseValue { pv_extra(ParseAstExtra.SynValSigAccess(AstRef.new(v))) }
+pub fn as_val_sig_access(move v: ParseValue) -> SynValSigAccess {
+    match as_extra(move v) { ParseAstExtra.SynValSigAccess(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_open_decl_target(move v: SynOpenDeclTarget) -> ParseValue { pv_extra(ParseAstExtra.SynOpenDeclTarget(AstRef.new(v))) }
+pub fn as_open_decl_target(move v: ParseValue) -> SynOpenDeclTarget {
+    match as_extra(move v) { ParseAstExtra.SynOpenDeclTarget(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_exception_sig(move v: SynExceptionSig) -> ParseValue { pv_extra(ParseAstExtra.SynExceptionSig(AstRef.new(v))) }
+pub fn as_exception_sig(move v: ParseValue) -> SynExceptionSig {
+    match as_extra(move v) { ParseAstExtra.SynExceptionSig(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_static_optimization_constraint(move v: SynStaticOptimizationConstraint) -> ParseValue { pv_extra(ParseAstExtra.SynStaticOptimizationConstraint(AstRef.new(v))) }
+pub fn as_static_optimization_constraint(move v: ParseValue) -> SynStaticOptimizationConstraint {
+    match as_extra(move v) { ParseAstExtra.SynStaticOptimizationConstraint(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_leading_keyword(v: SynLeadingKeyword) -> ParseValue { pv_extra(ParseAstExtra.SynLeadingKeyword(AstRef.new(v))) }
+pub fn as_leading_keyword(move v: ParseValue) -> SynLeadingKeyword {
+    match as_extra(move v) { ParseAstExtra.SynLeadingKeyword(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_type_defn_leading_keyword(v: SynTypeDefnLeadingKeyword) -> ParseValue { pv_extra(ParseAstExtra.SynTypeDefnLeadingKeyword(AstRef.new(v))) }
+pub fn as_type_defn_leading_keyword(move v: ParseValue) -> SynTypeDefnLeadingKeyword {
+    match as_extra(move v) { ParseAstExtra.SynTypeDefnLeadingKeyword(r) => AstRef.take(r), _ => { assert false } }
+}
+pub fn pv_member_flags_builder_and_leading(b: MemberFlagsBuilder, leading_keyword: SynLeadingKeyword) -> ParseValue {
+    pv_extra(ParseAstExtra.MemberFlagsBuilder(Box.new(MemberFlagsBuilderAndLeading { builder: b, leading_keyword })))
+}
+pub fn as_member_flags_builder_and_leading(move v: ParseValue) -> MemberFlagsBuilderAndLeading {
+    match as_extra(move v) {
+        ParseAstExtra.MemberFlagsBuilder(b) => b.take()
+        _ => { assert false }
+    }
+}
+
+pub fn pv_tuple_of_vec(move xs: Vec<ParseValue>) -> ParseValue {
+    ParseValue.Tuple(Box.new(plist_of_vec(move xs)))
+}
+
+pub fn as_tuple_vec(move v: ParseValue) -> Vec<ParseValue> {
+    match move v {
+        ParseValue.Tuple(b) => plist_to_vec(b.take())
+        _ => { assert false }
+    }
+}
+
+pub fn pv_take_tuple(mut xs: Vec<ParseValue>, i: u64) -> ParseValue {
+    if i < xs.len() {
+        std.mem.replace(mut xs[i], ParseValue.Unit)
+    } else {
+        assert false
+        ParseValue.Unit
+    }
+}
+
+pub fn pv_opt(move o: Option<ParseValue>) -> ParseValue {
+    match move o {
+        .None => ParseValue.OptNone
+        .Some(v) => ParseValue.OptSome(Box.new(v))
+    }
+}
+
+pub fn as_any_list_vec(move v: ParseValue) -> Vec<ParseValue> {
+    match move v {
+        ParseValue.List(b) => plist_to_vec(b.take())
+        _ => { assert false }
+    }
+}
+
+pub fn pv_expr(move v: SynExpr) -> ParseValue {
+    ParseValue.Ast0(Box.new(ParseAstGroup0.Expr(AstRef.new(v))))
+}
+
+pub fn pv_pat(move v: SynPat) -> ParseValue {
+    ParseValue.Ast0(Box.new(ParseAstGroup0.Pat(AstRef.new(v))))
+}
+
+pub fn pv_type(move v: SynType) -> ParseValue {
+    ParseValue.Ast0(Box.new(ParseAstGroup0.Type(AstRef.new(v))))
+}
+
+pub fn pv_ident(move v: Ident) -> ParseValue {
+    ParseValue.Ast0(Box.new(ParseAstGroup0.Ident(AstRef.new(v))))
+}
+
+pub fn pv_long_ident(move v: SynLongIdent) -> ParseValue {
+    ParseValue.Ast0(Box.new(ParseAstGroup0.LongIdent(AstRef.new(v))))
+}
+
+pub fn pv_typar(move v: SynTypar) -> ParseValue {
+    ParseValue.Ast1(Box.new(ParseAstGroup1.Typar(AstRef.new(v))))
+}
+
+pub fn pv_typar_decls(move v: SynTyparDecls) -> ParseValue {
+    ParseValue.Ast1(Box.new(ParseAstGroup1.TyparDecls(AstRef.new(v))))
+}
+
+pub fn pv_val_typar_decls(move v: SynValTyparDecls) -> ParseValue {
+    ParseValue.Ast1(Box.new(ParseAstGroup1.ValTyparDecls(AstRef.new(v))))
+}
+
+pub fn pv_access(move v: SynAccess) -> ParseValue {
+    ParseValue.Ast1(Box.new(ParseAstGroup1.Access(AstRef.new(v))))
+}
+
+pub fn pv_arg_pats(move v: SynArgPats) -> ParseValue {
+    ParseValue.Ast1(Box.new(ParseAstGroup1.ArgPats(AstRef.new(v))))
+}
+
+pub fn pv_binding(move v: SynBinding) -> ParseValue {
+    ParseValue.Ast2(Box.new(ParseAstGroup2.Binding(AstRef.new(v))))
+}
+
+pub fn pv_binding_return_info(move v: SynBindingReturnInfo) -> ParseValue {
+    ParseValue.Ast2(Box.new(ParseAstGroup2.BindingReturnInfo(AstRef.new(v))))
+}
+
+pub fn pv_attribute(move v: SynAttribute) -> ParseValue {
+    ParseValue.Ast2(Box.new(ParseAstGroup2.Attribute(AstRef.new(v))))
+}
+
+pub fn pv_attribute_list(move v: SynAttributeList) -> ParseValue {
+    ParseValue.Ast2(Box.new(ParseAstGroup2.AttributeList(AstRef.new(v))))
+}
+
+pub fn pv_component_info(move v: SynComponentInfo) -> ParseValue {
+    ParseValue.Ast2(Box.new(ParseAstGroup2.ComponentInfo(AstRef.new(v))))
+}
+
+pub fn pv_val_info(move v: SynValInfo) -> ParseValue {
+    ParseValue.Ast3(Box.new(ParseAstGroup3.ValInfo(AstRef.new(v))))
+}
+
+pub fn pv_val_data(move v: SynValData) -> ParseValue {
+    ParseValue.Ast3(Box.new(ParseAstGroup3.ValData(AstRef.new(v))))
+}
+
+pub fn pv_val_sig(move v: SynValSig) -> ParseValue {
+    ParseValue.Ast3(Box.new(ParseAstGroup3.ValSig(AstRef.new(v))))
+}
+
+pub fn pv_arg_info(move v: SynArgInfo) -> ParseValue {
+    ParseValue.Ast3(Box.new(ParseAstGroup3.ArgInfo(AstRef.new(v))))
+}
+
+pub fn pv_return_info(move v: SynReturnInfo) -> ParseValue {
+    ParseValue.Ast3(Box.new(ParseAstGroup3.ReturnInfo(AstRef.new(v))))
+}
+
+pub fn pv_field(move v: SynField) -> ParseValue {
+    ParseValue.Ast4(Box.new(ParseAstGroup4.Field(AstRef.new(v))))
+}
+
+pub fn pv_enum_case(move v: SynEnumCase) -> ParseValue {
+    ParseValue.Ast4(Box.new(ParseAstGroup4.EnumCase(AstRef.new(v))))
+}
+
+pub fn pv_union_case(move v: SynUnionCase) -> ParseValue {
+    ParseValue.Ast4(Box.new(ParseAstGroup4.UnionCase(AstRef.new(v))))
+}
+
+pub fn pv_union_type_case(move v: SynUnionTypeCase) -> ParseValue {
+    ParseValue.Ast4(Box.new(ParseAstGroup4.UnionTypeCase(AstRef.new(v))))
+}
+
+pub fn pv_member_defn(move v: SynMemberDefn) -> ParseValue {
+    ParseValue.Ast4(Box.new(ParseAstGroup4.MemberDefn(AstRef.new(v))))
+}
+
+pub fn pv_member_sig(move v: SynMemberSig) -> ParseValue {
+    ParseValue.Ast5(Box.new(ParseAstGroup5.MemberSig(AstRef.new(v))))
+}
+
+pub fn pv_type_defn(move v: SynTypeDefn) -> ParseValue {
+    ParseValue.Ast5(Box.new(ParseAstGroup5.TypeDefn(AstRef.new(v))))
+}
+
+pub fn pv_type_defn_sig(move v: SynTypeDefnSig) -> ParseValue {
+    ParseValue.Ast5(Box.new(ParseAstGroup5.TypeDefnSig(AstRef.new(v))))
+}
+
+pub fn pv_type_defn_repr(move v: SynTypeDefnRepr) -> ParseValue {
+    ParseValue.Ast5(Box.new(ParseAstGroup5.TypeDefnRepr(AstRef.new(v))))
+}
+
+pub fn pv_type_defn_sig_repr(move v: SynTypeDefnSigRepr) -> ParseValue {
+    ParseValue.Ast5(Box.new(ParseAstGroup5.TypeDefnSigRepr(AstRef.new(v))))
+}
+
+pub fn pv_type_defn_simple_repr(move v: SynTypeDefnSimpleRepr) -> ParseValue {
+    ParseValue.Ast6(Box.new(ParseAstGroup6.TypeDefnSimpleRepr(AstRef.new(v))))
+}
+
+pub fn pv_type_constraint(move v: SynTypeConstraint) -> ParseValue {
+    ParseValue.Ast6(Box.new(ParseAstGroup6.TypeConstraint(AstRef.new(v))))
+}
+
+pub fn pv_exception_defn(move v: SynExceptionDefn) -> ParseValue {
+    ParseValue.Ast6(Box.new(ParseAstGroup6.ExceptionDefn(AstRef.new(v))))
+}
+
+pub fn pv_exception_defn_repr(move v: SynExceptionDefnRepr) -> ParseValue {
+    ParseValue.Ast6(Box.new(ParseAstGroup6.ExceptionDefnRepr(AstRef.new(v))))
+}
+
+pub fn pv_module_decl(move v: SynModuleDecl) -> ParseValue {
+    ParseValue.Ast6(Box.new(ParseAstGroup6.ModuleDecl(AstRef.new(v))))
+}
+
+pub fn pv_module_sig_decl(move v: SynModuleSigDecl) -> ParseValue {
+    ParseValue.Ast7(Box.new(ParseAstGroup7.ModuleSigDecl(AstRef.new(v))))
+}
+
+pub fn pv_module_or_namespace(move v: SynModuleOrNamespace) -> ParseValue {
+    ParseValue.Ast7(Box.new(ParseAstGroup7.ModuleOrNamespace(AstRef.new(v))))
+}
+
+pub fn pv_module_or_namespace_sig(move v: SynModuleOrNamespaceSig) -> ParseValue {
+    ParseValue.Ast7(Box.new(ParseAstGroup7.ModuleOrNamespaceSig(AstRef.new(v))))
+}
+
+pub fn pv_parsed_impl_file_fragment(move v: ParsedImplFileFragment) -> ParseValue {
+    ParseValue.Ast7(Box.new(ParseAstGroup7.ParsedImplFileFragment(AstRef.new(v))))
+}
+
+pub fn pv_parsed_sig_file_fragment(move v: ParsedSigFileFragment) -> ParseValue {
+    ParseValue.Ast7(Box.new(ParseAstGroup7.ParsedSigFileFragment(AstRef.new(v))))
+}
+
+pub fn pv_parsed_impl_file(move v: ParsedImplFile) -> ParseValue {
+    ParseValue.Ast8(Box.new(ParseAstGroup8.ParsedImplFile(AstRef.new(v))))
+}
+
+pub fn pv_parsed_sig_file(move v: ParsedSigFile) -> ParseValue {
+    ParseValue.Ast8(Box.new(ParseAstGroup8.ParsedSigFile(AstRef.new(v))))
+}
+
+pub fn pv_parsed_script_interaction(move v: ParsedScriptInteraction) -> ParseValue {
+    ParseValue.Ast8(Box.new(ParseAstGroup8.ParsedScriptInteraction(AstRef.new(v))))
+}
+
+pub fn pv_hash_directive(move v: ParsedHashDirective) -> ParseValue {
+    ParseValue.Ast8(Box.new(ParseAstGroup8.HashDirective(AstRef.new(v))))
+}
+
+pub fn pv_hash_directive_arg(move v: ParsedHashDirectiveArgument) -> ParseValue {
+    ParseValue.Ast8(Box.new(ParseAstGroup8.HashDirectiveArg(AstRef.new(v))))
+}
+
+pub fn pv_member_flags(move v: SynMemberFlags) -> ParseValue {
+    ParseValue.Ast9(Box.new(ParseAstGroup9.MemberFlags(AstRef.new(v))))
+}
+
+pub fn pv_member_kind(move v: SynMemberKind) -> ParseValue {
+    ParseValue.Ast9(Box.new(ParseAstGroup9.MemberKind(AstRef.new(v))))
+}
+
+pub fn pv_unit() -> ParseValue { ParseValue.Unit }
+pub fn pv_bool(v: bool) -> ParseValue { ParseValue.Bool(v) }
+pub fn pv_str(v: str) -> ParseValue { ParseValue.Str(v.clone()) }
+pub fn pv_i8(v: i8) -> ParseValue { ParseValue.I8(v) }
+pub fn pv_i16(v: i16) -> ParseValue { ParseValue.I16(v) }
+pub fn pv_i32(v: i32) -> ParseValue { ParseValue.I32(v) }
+pub fn pv_i64(v: i64) -> ParseValue { ParseValue.I64(v) }
+pub fn pv_u8(v: u8) -> ParseValue { ParseValue.U8(v) }
+pub fn pv_u16(v: u16) -> ParseValue { ParseValue.U16(v) }
+pub fn pv_u32(v: u32) -> ParseValue { ParseValue.U32(v) }
+pub fn pv_u64(v: u64) -> ParseValue { ParseValue.U64(v) }
+pub fn pv_f32(v: f32) -> ParseValue { ParseValue.F32(v) }
+pub fn pv_f64(v: f64) -> ParseValue { ParseValue.F64(v) }
+pub fn pv_char(v: u16) -> ParseValue { ParseValue.Char(v) }
+pub fn pv_decimal(v: util.Decimal) -> ParseValue { ParseValue.Decimal(v) }
+pub fn pv_range(v: util.Range) -> ParseValue { ParseValue.Range(v) }
+pub fn pv_string_kind(v: SynStringKind) -> ParseValue { ParseValue.StringKind(v) }
+pub fn pv_byte_string_kind(v: SynByteStringKind) -> ParseValue { ParseValue.ByteStringKind(v) }
+pub fn pv_cont(move v: LexContinuation) -> ParseValue { ParseValue.Cont(Box.new(v)) }
+pub fn pv_bytes(v: Vec<u8>) -> ParseValue { ParseValue.Bytes(v.clone()) }
+
+pub fn pv_i8_bad(value: i8, bad: bool) -> ParseValue { ParseValue.I8Bad { value, bad } }
+pub fn pv_i16_bad(value: i16, bad: bool) -> ParseValue { ParseValue.I16Bad { value, bad } }
+pub fn pv_i32_bad(value: i32, bad: bool) -> ParseValue { ParseValue.I32Bad { value, bad } }
+pub fn pv_i64_bad(value: i64, bad: bool) -> ParseValue { ParseValue.I64Bad { value, bad } }
+pub fn pv_str_pair(a: str, b: str) -> ParseValue { ParseValue.StrPair { a: a.clone(), b: b.clone() } }
+pub fn pv_str_bool(s: str, b: bool) -> ParseValue { ParseValue.StrBool { s: s.clone(), b } }
+
+pub fn pv_none() -> ParseValue { ParseValue.OptNone }
+
+pub fn pv_some(move v: ParseValue) -> ParseValue {
+    ParseValue.OptSome(Box.new(v))
+}
+
+pub fn pv_list(move xs: Vec<ParseValue>) -> ParseValue {
+    ParseValue.List(Box.new(plist_of_vec(move xs)))
+}
+
+pub fn pv_nil() -> ParseValue { ParseValue.List(Box.new(PList.Nil)) }
+
+pub fn pv_cons(move head: ParseValue, move tail: ParseValue) -> ParseValue {
+    match tail {
+        ParseValue.List(b) => {
+            let xs = b.take()
+            ParseValue.List(Box.new(PList.Cons { head: move head, tail: Box.new(xs) }))
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn pv_tuple2(move a: ParseValue, move b: ParseValue) -> ParseValue {
+    ParseValue.Tuple(Box.new(PList.Cons { head: move a, tail: Box.new(PList.Cons { head: move b, tail: Box.new(PList.Nil) }) }))
+}
+pub fn pv_tuple3(move a: ParseValue, move b: ParseValue, move c: ParseValue) -> ParseValue {
+    ParseValue.Tuple(Box.new(PList.Cons { head: move a, tail: Box.new(PList.Cons { head: move b, tail: Box.new(PList.Cons { head: move c, tail: Box.new(PList.Nil) }) }) }))
+}
+pub fn pv_tuple4(move a: ParseValue, move b: ParseValue, move c: ParseValue, move d: ParseValue) -> ParseValue {
+    ParseValue.Tuple(Box.new(PList.Cons { head: move a, tail: Box.new(PList.Cons { head: move b, tail: Box.new(PList.Cons { head: move c, tail: Box.new(PList.Cons { head: move d, tail: Box.new(PList.Nil) }) }) }) }))
+}
+pub fn pv_tuple5(move a: ParseValue, move b: ParseValue, move c: ParseValue, move d: ParseValue, move e: ParseValue) -> ParseValue {
+    ParseValue.Tuple(Box.new(PList.Cons { head: move a, tail: Box.new(PList.Cons { head: move b, tail: Box.new(PList.Cons { head: move c, tail: Box.new(PList.Cons { head: move d, tail: Box.new(PList.Cons { head: move e, tail: Box.new(PList.Nil) }) }) }) }) }))
+}
+pub fn pv_tuple6(move a: ParseValue, move b: ParseValue, move c: ParseValue, move d: ParseValue, move e: ParseValue, move f: ParseValue) -> ParseValue {
+    ParseValue.Tuple(Box.new(PList.Cons { head: move a, tail: Box.new(PList.Cons { head: move b, tail: Box.new(PList.Cons { head: move c, tail: Box.new(PList.Cons { head: move d, tail: Box.new(PList.Cons { head: move e, tail: Box.new(PList.Cons { head: move f, tail: Box.new(PList.Nil) }) }) }) }) }) }))
+}
+
+pub fn pv_tuple7(move a: ParseValue, move b: ParseValue, move c: ParseValue, move d: ParseValue, move e: ParseValue, move f: ParseValue, move g: ParseValue) -> ParseValue {
+    ParseValue.Tuple(Box.new(PList.Cons { head: move a, tail: Box.new(PList.Cons { head: move b, tail: Box.new(PList.Cons { head: move c, tail: Box.new(PList.Cons { head: move d, tail: Box.new(PList.Cons { head: move e, tail: Box.new(PList.Cons { head: move f, tail: Box.new(PList.Cons { head: move g, tail: Box.new(PList.Nil) }) }) }) }) }) }) }))
+}
+pub fn pv_tuple8(move a: ParseValue, move b: ParseValue, move c: ParseValue, move d: ParseValue, move e: ParseValue, move f: ParseValue, move g: ParseValue, move h: ParseValue) -> ParseValue {
+    ParseValue.Tuple(Box.new(PList.Cons { head: move a, tail: Box.new(PList.Cons { head: move b, tail: Box.new(PList.Cons { head: move c, tail: Box.new(PList.Cons { head: move d, tail: Box.new(PList.Cons { head: move e, tail: Box.new(PList.Cons { head: move f, tail: Box.new(PList.Cons { head: move g, tail: Box.new(PList.Cons { head: move h, tail: Box.new(PList.Nil) }) }) }) }) }) }) }) }))
+}
+
+// ---------------------------------------------------------------------------
+// PList operations
+// ---------------------------------------------------------------------------
+
+pub fn plist_of_vec(move xs: Vec<ParseValue>) -> PList {
+    let rev = PList.Nil
+    for v in move xs {
+        rev = PList.Cons { head: v, tail: Box.new(rev) }
+    }
+    let out = PList.Nil
+    let cur = rev
+    loop {
+        match move cur {
+            PList.Nil => break
+            PList.Cons { head, tail } => {
+                out = PList.Cons { head, tail: Box.new(out) }
+                cur = tail.take()
+            }
+        }
+    }
+    out
+}
+
+pub fn plist_to_vec(move xs: PList) -> Vec<ParseValue> {
+    let out = Vec.new<ParseValue>()
+    let cur = xs
+    loop {
+        match move cur {
+            PList.Nil => break
+            PList.Cons { head, tail } => {
+                out.push(head)
+                cur = tail.take()
+            }
+        }
+    }
+    out
+}
+
+pub fn plist_len(xs: PList) -> u64 {
+    match xs {
+        PList.Nil => 0u64
+        PList.Cons { tail, .. } => 1u64 + plist_len(tail.view())
+    }
+}
+
+pub fn plist_is_empty(xs: PList) -> bool {
+    match xs {
+        PList.Nil => true
+        PList.Cons { .. } => false
+    }
+}
+
+pub fn plist_rev(move xs: PList) -> PList {
+    let out = PList.Nil
+    let cur = xs
+    loop {
+        match move cur {
+            PList.Nil => break
+            PList.Cons { head, tail } => {
+                out = PList.Cons { head, tail: Box.new(out) }
+                cur = tail.take()
+            }
+        }
+    }
+    out
+}
+
+pub fn plist_append(move xs: PList, move ys: PList) -> PList {
+    let rev = plist_rev(move xs)
+    let out = ys
+    let cur = rev
+    loop {
+        match move cur {
+            PList.Nil => break
+            PList.Cons { head, tail } => {
+                out = PList.Cons { head, tail: Box.new(out) }
+                cur = tail.take()
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Extractors (take ownership of a ParseValue)
+// ---------------------------------------------------------------------------
+
+pub fn as_bool(move v: ParseValue) -> bool {
+    match move v {
+        ParseValue.Bool(x) => x
+        _ => { assert false }
+    }
+}
+
+pub fn as_i8(move v: ParseValue) -> i8 {
+    match move v {
+        ParseValue.I8(x) => x
+        _ => { assert false }
+    }
+}
+
+pub fn as_i16(move v: ParseValue) -> i16 {
+    match move v {
+        ParseValue.I16(x) => x
+        _ => { assert false }
+    }
+}
+
+pub fn as_i32(move v: ParseValue) -> i32 {
+    match move v {
+        ParseValue.I32(x) => x
+        _ => { assert false }
+    }
+}
+
+pub fn as_i64(move v: ParseValue) -> i64 {
+    match move v {
+        ParseValue.I64(x) => x
+        _ => { assert false }
+    }
+}
+
+pub fn as_u8(move v: ParseValue) -> u8 {
+    match move v {
+        ParseValue.U8(x) => x
+        _ => { assert false }
+    }
+}
+
+pub fn as_u16(move v: ParseValue) -> u16 {
+    match move v {
+        ParseValue.U16(x) => x
+        _ => { assert false }
+    }
+}
+
+pub fn as_u32(move v: ParseValue) -> u32 {
+    match move v {
+        ParseValue.U32(x) => x
+        _ => { assert false }
+    }
+}
+
+pub fn as_u64(move v: ParseValue) -> u64 {
+    match move v {
+        ParseValue.U64(x) => x
+        _ => { assert false }
+    }
+}
+
+pub fn as_f32(move v: ParseValue) -> f32 {
+    match move v {
+        ParseValue.F32(x) => x
+        _ => { assert false }
+    }
+}
+
+pub fn as_f64(move v: ParseValue) -> f64 {
+    match move v {
+        ParseValue.F64(x) => x
+        _ => { assert false }
+    }
+}
+
+pub fn as_char(move v: ParseValue) -> u16 {
+    match move v {
+        ParseValue.Char(x) => x
+        _ => { assert false }
+    }
+}
+
+pub fn as_decimal(move v: ParseValue) -> util.Decimal {
+    match move v {
+        ParseValue.Decimal(x) => x
+        _ => { assert false }
+    }
+}
+
+pub fn as_str(move v: ParseValue) -> str {
+    match move v {
+        ParseValue.Str(x) => x
+        _ => { assert false }
+    }
+}
+
+pub fn as_i8_bad(move v: ParseValue) -> (i8, bool) {
+    match move v {
+        ParseValue.I8Bad { value, bad } => (value, bad)
+        _ => { assert false }
+    }
+}
+
+pub fn as_i16_bad(move v: ParseValue) -> (i16, bool) {
+    match move v {
+        ParseValue.I16Bad { value, bad } => (value, bad)
+        _ => { assert false }
+    }
+}
+
+pub fn as_i32_bad(move v: ParseValue) -> (i32, bool) {
+    match move v {
+        ParseValue.I32Bad { value, bad } => (value, bad)
+        _ => { assert false }
+    }
+}
+
+pub fn as_i64_bad(move v: ParseValue) -> (i64, bool) {
+    match move v {
+        ParseValue.I64Bad { value, bad } => (value, bad)
+        _ => { assert false }
+    }
+}
+
+pub fn as_str_pair(move v: ParseValue) -> (str, str) {
+    match move v {
+        ParseValue.StrPair { a, b } => (a, b)
+        _ => { assert false }
+    }
+}
+
+pub fn as_str_bool(move v: ParseValue) -> (str, bool) {
+    match move v {
+        ParseValue.StrBool { s, b } => (s, b)
+        _ => { assert false }
+    }
+}
+
+pub fn as_string_kind(move v: ParseValue) -> SynStringKind {
+    match move v {
+        ParseValue.StringKind(k) => k
+        _ => { assert false }
+    }
+}
+
+pub fn as_byte_string_kind(move v: ParseValue) -> SynByteStringKind {
+    match move v {
+        ParseValue.ByteStringKind(k) => k
+        _ => { assert false }
+    }
+}
+
+pub fn as_cont(move v: ParseValue) -> LexContinuation {
+    match move v {
+        ParseValue.Cont(b) => b.take()
+        _ => { assert false }
+    }
+}
+
+pub fn as_bytes(move v: ParseValue) -> Vec<u8> {
+    match move v {
+        ParseValue.Bytes(b) => b
+        _ => { assert false }
+    }
+}
+
+pub fn as_range(move v: ParseValue) -> util.Range {
+    match move v {
+        ParseValue.Range(r) => r
+        _ => { assert false }
+    }
+}
+
+pub fn as_opt(move v: ParseValue) -> POpt {
+    match move v {
+        ParseValue.OptNone => POpt.None
+        ParseValue.OptSome(b) => POpt.Some(b.take())
+        _ => { assert false }
+    }
+}
+
+pub fn as_opt_range(move v: ParseValue) -> Option<util.Range> {
+    match as_opt(v) {
+        POpt.None => .None
+        POpt.Some(x) => .Some(as_range(x))
+    }
+}
+
+pub fn as_opt_expr(move v: ParseValue) -> Option<SynExpr> {
+    match as_opt(v) {
+        POpt.None => .None
+        POpt.Some(x) => .Some(as_expr(x))
+    }
+}
+
+pub fn as_opt_pat(move v: ParseValue) -> Option<SynPat> {
+    match as_opt(v) {
+        POpt.None => .None
+        POpt.Some(x) => .Some(as_pat(x))
+    }
+}
+
+pub fn as_opt_type(move v: ParseValue) -> Option<SynType> {
+    match as_opt(v) {
+        POpt.None => .None
+        POpt.Some(x) => .Some(as_type(x))
+    }
+}
+
+pub fn as_list(move v: ParseValue) -> PList {
+    match move v {
+        ParseValue.List(b) => b.take()
+        _ => { assert false }
+    }
+}
+
+pub fn as_tuple(move v: ParseValue) -> Vec<ParseValue> {
+    match move v {
+        ParseValue.Tuple(b) => plist_to_vec(b.take())
+        _ => { assert false }
+    }
+}
+
+pub fn as_tuple_plist(move v: ParseValue) -> PList {
+    match move v {
+        ParseValue.Tuple(b) => b.take()
+        _ => { assert false }
+    }
+}
+
+pub fn as_pair(move v: ParseValue) -> (ParseValue, ParseValue) {
+    let xs = as_tuple(v)
+    if xs.len() != 2 { assert false }
+    let a = ParseValue.Unit
+    let b = ParseValue.Unit
+    let i = 0u64
+    for x in move xs {
+        if i == 0 { a = x } else { b = x }
+        i += 1
+    }
+    (a, b)
+}
+
+pub fn as_triple(move v: ParseValue) -> (ParseValue, ParseValue, ParseValue) {
+    let xs = as_tuple(v)
+    if xs.len() != 3 { assert false }
+    let a = ParseValue.Unit
+    let b = ParseValue.Unit
+    let c = ParseValue.Unit
+    let i = 0u64
+    for x in move xs {
+        if i == 0 {
+            a = x
+        } else if i == 1 {
+            b = x
+        } else {
+            c = x
+        }
+        i += 1
+    }
+    (a, b, c)
+}
+
+pub fn as_expr(move v: ParseValue) -> SynExpr {
+    match move v {
+        ParseValue.Ast0(b) => match b.take() {
+            ParseAstGroup0.Expr(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_pat(move v: ParseValue) -> SynPat {
+    match move v {
+        ParseValue.Ast0(b) => match b.take() {
+            ParseAstGroup0.Pat(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_type(move v: ParseValue) -> SynType {
+    match move v {
+        ParseValue.Ast0(b) => match b.take() {
+            ParseAstGroup0.Type(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_ident(move v: ParseValue) -> Ident {
+    match move v {
+        ParseValue.Ast0(b) => match b.take() {
+            ParseAstGroup0.Ident(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_long_ident(move v: ParseValue) -> SynLongIdent {
+    match move v {
+        ParseValue.Ast0(b) => match b.take() {
+            ParseAstGroup0.LongIdent(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_typar(move v: ParseValue) -> SynTypar {
+    match move v {
+        ParseValue.Ast1(b) => match b.take() {
+            ParseAstGroup1.Typar(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_typar_decls(move v: ParseValue) -> SynTyparDecls {
+    match move v {
+        ParseValue.Ast1(b) => match b.take() {
+            ParseAstGroup1.TyparDecls(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_val_typar_decls(move v: ParseValue) -> SynValTyparDecls {
+    match move v {
+        ParseValue.Ast1(b) => match b.take() {
+            ParseAstGroup1.ValTyparDecls(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_access(move v: ParseValue) -> SynAccess {
+    match move v {
+        ParseValue.Ast1(b) => match b.take() {
+            ParseAstGroup1.Access(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_arg_pats(move v: ParseValue) -> SynArgPats {
+    match move v {
+        ParseValue.Ast1(b) => match b.take() {
+            ParseAstGroup1.ArgPats(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_binding(move v: ParseValue) -> SynBinding {
+    match move v {
+        ParseValue.Ast2(b) => match b.take() {
+            ParseAstGroup2.Binding(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_binding_return_info(move v: ParseValue) -> SynBindingReturnInfo {
+    match move v {
+        ParseValue.Ast2(b) => match b.take() {
+            ParseAstGroup2.BindingReturnInfo(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_attribute(move v: ParseValue) -> SynAttribute {
+    match move v {
+        ParseValue.Ast2(b) => match b.take() {
+            ParseAstGroup2.Attribute(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_attribute_list(move v: ParseValue) -> SynAttributeList {
+    match move v {
+        ParseValue.Ast2(b) => match b.take() {
+            ParseAstGroup2.AttributeList(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_component_info(move v: ParseValue) -> SynComponentInfo {
+    match move v {
+        ParseValue.Ast2(b) => match b.take() {
+            ParseAstGroup2.ComponentInfo(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_val_info(move v: ParseValue) -> SynValInfo {
+    match move v {
+        ParseValue.Ast3(b) => match b.take() {
+            ParseAstGroup3.ValInfo(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_val_data(move v: ParseValue) -> SynValData {
+    match move v {
+        ParseValue.Ast3(b) => match b.take() {
+            ParseAstGroup3.ValData(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_val_sig(move v: ParseValue) -> SynValSig {
+    match move v {
+        ParseValue.Ast3(b) => match b.take() {
+            ParseAstGroup3.ValSig(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_arg_info(move v: ParseValue) -> SynArgInfo {
+    match move v {
+        ParseValue.Ast3(b) => match b.take() {
+            ParseAstGroup3.ArgInfo(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_return_info(move v: ParseValue) -> SynReturnInfo {
+    match move v {
+        ParseValue.Ast3(b) => match b.take() {
+            ParseAstGroup3.ReturnInfo(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_field(move v: ParseValue) -> SynField {
+    match move v {
+        ParseValue.Ast4(b) => match b.take() {
+            ParseAstGroup4.Field(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_enum_case(move v: ParseValue) -> SynEnumCase {
+    match move v {
+        ParseValue.Ast4(b) => match b.take() {
+            ParseAstGroup4.EnumCase(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_union_case(move v: ParseValue) -> SynUnionCase {
+    match move v {
+        ParseValue.Ast4(b) => match b.take() {
+            ParseAstGroup4.UnionCase(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_union_type_case(move v: ParseValue) -> SynUnionTypeCase {
+    match move v {
+        ParseValue.Ast4(b) => match b.take() {
+            ParseAstGroup4.UnionTypeCase(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_member_defn(move v: ParseValue) -> SynMemberDefn {
+    match move v {
+        ParseValue.Ast4(b) => match b.take() {
+            ParseAstGroup4.MemberDefn(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_member_sig(move v: ParseValue) -> SynMemberSig {
+    match move v {
+        ParseValue.Ast5(b) => match b.take() {
+            ParseAstGroup5.MemberSig(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_type_defn(move v: ParseValue) -> SynTypeDefn {
+    match move v {
+        ParseValue.Ast5(b) => match b.take() {
+            ParseAstGroup5.TypeDefn(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_type_defn_sig(move v: ParseValue) -> SynTypeDefnSig {
+    match move v {
+        ParseValue.Ast5(b) => match b.take() {
+            ParseAstGroup5.TypeDefnSig(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_type_defn_repr(move v: ParseValue) -> SynTypeDefnRepr {
+    match move v {
+        ParseValue.Ast5(b) => match b.take() {
+            ParseAstGroup5.TypeDefnRepr(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_type_defn_sig_repr(move v: ParseValue) -> SynTypeDefnSigRepr {
+    match move v {
+        ParseValue.Ast5(b) => match b.take() {
+            ParseAstGroup5.TypeDefnSigRepr(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_type_defn_simple_repr(move v: ParseValue) -> SynTypeDefnSimpleRepr {
+    match move v {
+        ParseValue.Ast6(b) => match b.take() {
+            ParseAstGroup6.TypeDefnSimpleRepr(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_type_constraint(move v: ParseValue) -> SynTypeConstraint {
+    match move v {
+        ParseValue.Ast6(b) => match b.take() {
+            ParseAstGroup6.TypeConstraint(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_exception_defn(move v: ParseValue) -> SynExceptionDefn {
+    match move v {
+        ParseValue.Ast6(b) => match b.take() {
+            ParseAstGroup6.ExceptionDefn(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_exception_defn_repr(move v: ParseValue) -> SynExceptionDefnRepr {
+    match move v {
+        ParseValue.Ast6(b) => match b.take() {
+            ParseAstGroup6.ExceptionDefnRepr(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_module_decl(move v: ParseValue) -> SynModuleDecl {
+    match move v {
+        ParseValue.Ast6(b) => match b.take() {
+            ParseAstGroup6.ModuleDecl(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_module_sig_decl(move v: ParseValue) -> SynModuleSigDecl {
+    match move v {
+        ParseValue.Ast7(b) => match b.take() {
+            ParseAstGroup7.ModuleSigDecl(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_module_or_namespace(move v: ParseValue) -> SynModuleOrNamespace {
+    match move v {
+        ParseValue.Ast7(b) => match b.take() {
+            ParseAstGroup7.ModuleOrNamespace(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_module_or_namespace_sig(move v: ParseValue) -> SynModuleOrNamespaceSig {
+    match move v {
+        ParseValue.Ast7(b) => match b.take() {
+            ParseAstGroup7.ModuleOrNamespaceSig(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_parsed_impl_file_fragment(move v: ParseValue) -> ParsedImplFileFragment {
+    match move v {
+        ParseValue.Ast7(b) => match b.take() {
+            ParseAstGroup7.ParsedImplFileFragment(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_parsed_sig_file_fragment(move v: ParseValue) -> ParsedSigFileFragment {
+    match move v {
+        ParseValue.Ast7(b) => match b.take() {
+            ParseAstGroup7.ParsedSigFileFragment(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_parsed_impl_file(move v: ParseValue) -> ParsedImplFile {
+    match move v {
+        ParseValue.Ast8(b) => match b.take() {
+            ParseAstGroup8.ParsedImplFile(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_parsed_sig_file(move v: ParseValue) -> ParsedSigFile {
+    match move v {
+        ParseValue.Ast8(b) => match b.take() {
+            ParseAstGroup8.ParsedSigFile(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_parsed_script_interaction(move v: ParseValue) -> ParsedScriptInteraction {
+    match move v {
+        ParseValue.Ast8(b) => match b.take() {
+            ParseAstGroup8.ParsedScriptInteraction(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_hash_directive(move v: ParseValue) -> ParsedHashDirective {
+    match move v {
+        ParseValue.Ast8(b) => match b.take() {
+            ParseAstGroup8.HashDirective(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_hash_directive_arg(move v: ParseValue) -> ParsedHashDirectiveArgument {
+    match move v {
+        ParseValue.Ast8(b) => match b.take() {
+            ParseAstGroup8.HashDirectiveArg(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_member_flags(move v: ParseValue) -> SynMemberFlags {
+    match move v {
+        ParseValue.Ast9(b) => match b.take() {
+            ParseAstGroup9.MemberFlags(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_member_kind(move v: ParseValue) -> SynMemberKind {
+    match move v {
+        ParseValue.Ast9(b) => match b.take() {
+            ParseAstGroup9.MemberKind(r) => AstRef.take(r)
+            _ => { assert false }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn as_expr_list(move v: ParseValue) -> Vec<SynExpr> {
+    let src = as_list(v)
+    let out = Vec.new<SynExpr>()
+    let cur = src
+    loop {
+        match move cur {
+            PList.Nil => break
+            PList.Cons { head, tail } => {
+                out.push(as_expr(head))
+                cur = tail.take()
+            }
+        }
+    }
+    out
+}
+
+pub fn pv_expr_list(move v: Vec<SynExpr>) -> ParseValue {
+    let rev = PList.Nil
+    for e in move v {
+        rev = PList.Cons { head: ParseValue.Ast0(Box.new(ParseAstGroup0.Expr(AstRef.new(e)))), tail: Box.new(rev) }
+    }
+    ParseValue.List(Box.new(plist_rev(move rev)))
+}
+
+pub fn as_pat_list(move v: ParseValue) -> Vec<SynPat> {
+    let src = as_list(v)
+    let out = Vec.new<SynPat>()
+    let cur = src
+    loop {
+        match move cur {
+            PList.Nil => break
+            PList.Cons { head, tail } => {
+                out.push(as_pat(head))
+                cur = tail.take()
+            }
+        }
+    }
+    out
+}
+
+pub fn pv_pat_list(move v: Vec<SynPat>) -> ParseValue {
+    let rev = PList.Nil
+    for e in move v {
+        rev = PList.Cons { head: ParseValue.Ast0(Box.new(ParseAstGroup0.Pat(AstRef.new(e)))), tail: Box.new(rev) }
+    }
+    ParseValue.List(Box.new(plist_rev(move rev)))
+}
+
+pub fn as_type_list(move v: ParseValue) -> Vec<SynType> {
+    let src = as_list(v)
+    let out = Vec.new<SynType>()
+    let cur = src
+    loop {
+        match move cur {
+            PList.Nil => break
+            PList.Cons { head, tail } => {
+                out.push(as_type(head))
+                cur = tail.take()
+            }
+        }
+    }
+    out
+}
+
+pub fn pv_type_list(move v: Vec<SynType>) -> ParseValue {
+    let rev = PList.Nil
+    for e in move v {
+        rev = PList.Cons { head: ParseValue.Ast0(Box.new(ParseAstGroup0.Type(AstRef.new(e)))), tail: Box.new(rev) }
+    }
+    ParseValue.List(Box.new(plist_rev(move rev)))
+}
+
+pub fn as_range_list(move v: ParseValue) -> Vec<util.Range> {
+    let src = as_list(v)
+    let out = Vec.new<util.Range>()
+    let cur = src
+    loop {
+        match move cur {
+            PList.Nil => break
+            PList.Cons { head, tail } => {
+                out.push(as_range(head))
+                cur = tail.take()
+            }
+        }
+    }
+    out
+}
+
+pub fn pv_range_list(move v: Vec<util.Range>) -> ParseValue {
+    let rev = PList.Nil
+    for e in move v {
+        rev = PList.Cons { head: ParseValue.Range(e), tail: Box.new(rev) }
+    }
+    ParseValue.List(Box.new(plist_rev(move rev)))
+}
+
+pub fn pv_ident_list(move xs: Vec<Ident>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_ident(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_ident_list(move v: ParseValue) -> Vec<Ident> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<Ident>(src.len())
+    for x in move src { out.push(as_ident(x)) }
+    out
+}
+pub fn pv_range_list_from_vec(move xs: Vec<util.Range>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in xs { vs.push(pv_range(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn pv_bool_list(move xs: Vec<bool>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in xs { vs.push(pv_bool(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_bool_list(move v: ParseValue) -> Vec<bool> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<bool>(src.len())
+    for x in move src { out.push(as_bool(x)) }
+    out
+}
+pub fn pv_any_list(move xs: Vec<ParseValue>) -> ParseValue {
+    ParseValue.List(Box.new(plist_of_vec(move xs)))
+}
+pub fn pv_match_clause_list(move xs: Vec<SynMatchClause>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_match_clause(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_match_clause_list(move v: ParseValue) -> Vec<SynMatchClause> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<SynMatchClause>(src.len())
+    for x in move src { out.push(as_match_clause(x)) }
+    out
+}
+pub fn pv_member_sig_list(move xs: Vec<SynMemberSig>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_member_sig(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_member_sig_list(move v: ParseValue) -> Vec<SynMemberSig> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<SynMemberSig>(src.len())
+    for x in move src { out.push(as_member_sig(x)) }
+    out
+}
+pub fn pv_member_defn_list(move xs: Vec<SynMemberDefn>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_member_defn(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_member_defn_list(move v: ParseValue) -> Vec<SynMemberDefn> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<SynMemberDefn>(src.len())
+    for x in move src { out.push(as_member_defn(x)) }
+    out
+}
+pub fn pv_type_defn_sig_list(move xs: Vec<SynTypeDefnSig>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_type_defn_sig(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_type_defn_sig_list(move v: ParseValue) -> Vec<SynTypeDefnSig> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<SynTypeDefnSig>(src.len())
+    for x in move src { out.push(as_type_defn_sig(x)) }
+    out
+}
+pub fn pv_type_defn_list(move xs: Vec<SynTypeDefn>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_type_defn(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_type_defn_list(move v: ParseValue) -> Vec<SynTypeDefn> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<SynTypeDefn>(src.len())
+    for x in move src { out.push(as_type_defn(x)) }
+    out
+}
+pub fn pv_module_decl_list(move xs: Vec<SynModuleDecl>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_module_decl(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_module_decl_list(move v: ParseValue) -> Vec<SynModuleDecl> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<SynModuleDecl>(src.len())
+    for x in move src { out.push(as_module_decl(x)) }
+    out
+}
+pub fn pv_module_sig_decl_list(move xs: Vec<SynModuleSigDecl>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_module_sig_decl(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_module_sig_decl_list(move v: ParseValue) -> Vec<SynModuleSigDecl> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<SynModuleSigDecl>(src.len())
+    for x in move src { out.push(as_module_sig_decl(x)) }
+    out
+}
+pub fn pv_attr_list_vec(move xs: Vec<SynAttributeList>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_attribute_list(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_attr_list_vec(move v: ParseValue) -> Vec<SynAttributeList> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<SynAttributeList>(src.len())
+    for x in move src { out.push(as_attribute_list(x)) }
+    out
+}
+pub fn pv_field_list(move xs: Vec<SynField>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_field(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_field_list(move v: ParseValue) -> Vec<SynField> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<SynField>(src.len())
+    for x in move src { out.push(as_field(x)) }
+    out
+}
+pub fn pv_field_or_spread_list(move xs: Vec<SynFieldOrSpread>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_syn_field_or_spread(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_field_or_spread_list(move v: ParseValue) -> Vec<SynFieldOrSpread> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<SynFieldOrSpread>(src.len())
+    for x in move src { out.push(as_syn_field_or_spread(x)) }
+    out
+}
+pub fn pv_union_type_case_list(move xs: Vec<SynUnionTypeCase>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_union_type_case(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_union_type_case_list(move v: ParseValue) -> Vec<SynUnionTypeCase> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<SynUnionTypeCase>(src.len())
+    for x in move src { out.push(as_union_type_case(x)) }
+    out
+}
+pub fn pv_name_pat_pair_list(move xs: Vec<NamePatPairField>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_name_pat_pair_field(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_name_pat_pair_list(move v: ParseValue) -> Vec<NamePatPairField> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<NamePatPairField>(src.len())
+    for x in move src { out.push(as_name_pat_pair_field(x)) }
+    out
+}
+pub fn pv_record_field_or_spread_list(move xs: Vec<SynExprRecordFieldOrSpread>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_syn_expr_record_field_or_spread(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_record_field_or_spread_list(move v: ParseValue) -> Vec<SynExprRecordFieldOrSpread> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<SynExprRecordFieldOrSpread>(src.len())
+    for x in move src { out.push(as_syn_expr_record_field_or_spread(x)) }
+    out
+}
+pub fn pv_anon_record_field_or_spread_list(move xs: Vec<SynExprAnonRecordFieldOrSpread>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_syn_expr_anon_record_field_or_spread(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_anon_record_field_or_spread_list(move v: ParseValue) -> Vec<SynExprAnonRecordFieldOrSpread> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<SynExprAnonRecordFieldOrSpread>(src.len())
+    for x in move src { out.push(as_syn_expr_anon_record_field_or_spread(x)) }
+    out
+}
+pub fn pv_interp_string_part_list(move xs: Vec<SynInterpolatedStringPart>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_interpolated_string_part(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_interp_string_part_list(move v: ParseValue) -> Vec<SynInterpolatedStringPart> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<SynInterpolatedStringPart>(src.len())
+    for x in move src { out.push(as_interpolated_string_part(x)) }
+    out
+}
+pub fn pv_str_list(move xs: Vec<str>) -> ParseValue {
+    let vs = Vec.with_capacity<ParseValue>(xs.len())
+    for x in move xs { vs.push(pv_str(x)) }
+    ParseValue.List(Box.new(plist_of_vec(move vs)))
+}
+pub fn as_str_list(move v: ParseValue) -> Vec<str> {
+    let src = match move v { ParseValue.List(b) => plist_to_vec(b.take()), _ => { assert false } }
+    let out = Vec.with_capacity<str>(src.len())
+    for x in move src { out.push(as_str(x)) }
+    out
+}

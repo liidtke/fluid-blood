@@ -1,0 +1,4 @@
+Workspace {
+    members: ["util", "syntax", "il", "typed", "check", "project", "driver", "tools/fsdiff", "tools/srgen", "tools/yaccgen", "tools/parsedump", "tools/tokdump", "tools/ildump", "tools/typedroundtrip", "tools/projdump"]
+    toolchain: "0.0.26"
+}

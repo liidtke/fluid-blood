@@ -1,0 +1,4 @@
+Package {
+    name: "srgen"
+    entry: "srgen.main"
+}

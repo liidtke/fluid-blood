@@ -1,0 +1,472 @@
+/// Tests for nullness analysis predicates and type-default helpers.
+namespace typed.tt
+
+fn na_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn na_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn na_test_ref_name(e: EntityRef) -> str {
+    match e {
+        .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone()
+        .Local { id } => "local:$id".clone()
+    }
+}
+
+fn na_test_il_tref(asm: str, name: str) -> il.ILTypeRef {
+    il.ILTypeRef {
+        scope: il.ILScopeRef.Assembly {
+            assembly_ref: il.ILAssemblyRef {
+                name: asm.clone()
+                hash: Option.None
+                public_key: Option.None
+                retargetable: false
+                version: Option.None
+                locale: Option.None
+            }
+        }
+        enclosing: Vec.new<str>()
+        name: name.clone()
+    }
+}
+
+fn na_test_world() -> ImportWorld needs { std.sys.Host } fails { std.sys.IoError, PickleError, ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = unpack_signature(res)?
+    let w = ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    w
+}
+
+fn na_test_core_ty(w: ImportWorld, name: str, nullness: NullnessInfo) -> TType {
+    let asm = match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    TType.App {
+        tcref: EntityRef.NonLocal { nlr: NonLocalName { assembly: asm, path } }
+        tinst: Vec.new<TType>()
+        nullness
+    }
+}
+
+fn na_test_sys_app(w: ImportWorld, name: str, nullness: NullnessInfo) -> TType fails { ImportError } {
+    let tref = import_il_type_ref(w, na_test_il_tref("System.Runtime", name))?
+    TType.App { tcref: tref, tinst: Vec.new<TType>(), nullness }
+}
+
+fn na_test_add_typar(mut w: ImportWorld, name: str, constraints: Vec<TyparConstraint>) -> u32 {
+    let id = w.model.typars.len().to_u32()
+    let tp = default_typar()
+    tp.id = PIdent { text: name.clone(), range: PRange.dummy() }
+    tp.flags = 1028u32
+    tp.constraints = constraints.clone()
+    tp.stamp = w.model.new_stamp()
+    w.model.set_typar(id, tp)
+    id
+}
+
+fn na_test_attrib(asm: str, path: Vec<str>, args: Vec<AttribExpr>) -> Attrib {
+    Attrib.Attrib {
+        tycon_ref: EntityRef.NonLocal { nlr: NonLocalName { assembly: asm.clone(), path: path.clone() } }
+        kind: AttribKind.FsAttrib { vref: ValRef.Local { id: 0u32 } }
+        unnamed_args: args.clone()
+        prop_val: Vec.new<AttribNamedArg>()
+        applied_to_getter_or_setter: false
+        range: PRange.dummy()
+    }
+}
+
+fn na_test_fs_attrib_bool(name: str, value: bool) -> Attrib {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    let expr = Expr.Const { value: .Bool { value }, ty: TType.Measure { measure: Measure.One } }
+    let ae = AttribExpr.AttribExpr { source: expr.clone(), evaluated: expr }
+    na_test_attrib("FSharp.Core".clone(), path, na_test_vec1(ae))
+}
+
+fn na_test_fs_attrib_int(name: str, value: i32) -> Attrib {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    let expr = Expr.Const { value: .Int32 { value }, ty: TType.Measure { measure: Measure.One } }
+    let ae = AttribExpr.AttribExpr { source: expr.clone(), evaluated: expr }
+    na_test_attrib("FSharp.Core".clone(), path, na_test_vec1(ae))
+}
+
+fn na_test_add_fs_entity(
+    mut w: ImportWorld,
+    name: str,
+    kind: FSharpTyconKind,
+    flags: u64,
+    attribs: Vec<Attrib>,
+    rfields: Vec<RecdField>,
+    cases: Vec<UnionCase>,
+) -> EntityRef {
+    let e = default_entity()
+    e.logical_name = name.clone()
+    e.flags = flags
+    e.attribs = attribs.clone()
+    e.tycon_repr = TyconRepresentation.FSharp {
+        kind: kind.clone()
+        cases: cases.clone()
+        vslots: Vec.new<ValRef>()
+        rfields: rfields.clone()
+    }
+    EntityRef.Local { id: add_entity_raw(mut w, e) }
+}
+
+fn na_test_recd_field(name: str, ty: TType) -> RecdField {
+    RecdField {
+        mutable_: false
+        volatile: false
+        ty: ty.clone()
+        static_: false
+        secret: false
+        const_: Option.None
+        id: PIdent { text: name.clone(), range: PRange.dummy() }
+        pattribs: Vec.new<Attrib>()
+        fattribs: Vec.new<Attrib>()
+        xmldocsig: "".clone()
+        access: Vec.new<CompilationPath>()
+        xmldoc: PXmlDoc.empty()
+    }
+}
+
+fn na_test_union_case(name: str, field_count: u64, ret_ty: TType) -> UnionCase {
+    let fields = Vec.new<RecdField>()
+    let i = 0u64
+    while i < field_count {
+        fields.push(na_test_recd_field("F$i".clone(), ret_ty.clone()))
+        i += 1u64
+    }
+    UnionCase {
+        fields
+        return_type: ret_ty.clone()
+        id: PIdent { text: name.clone(), range: PRange.dummy() }
+        attribs: Vec.new<Attrib>()
+        own_xmldoc: PXmlDoc.empty()
+        xmldocsig: "".clone()
+        accessibility: Vec.new<CompilationPath>()
+    }
+}
+
+test "nullness predicates for structs, references, attributes and typars" {
+    provide { std.sys.Host } {
+        let w = na_test_world()?
+        let int_ty = na_test_sys_app(w, "System.Int32", .Ambivalent)?
+        let str_nonnull = na_test_sys_app(w, "System.String", .WithoutNull)?
+        let str_null = na_test_sys_app(w, "System.String", .WithNull)?
+        let str_amb = na_test_sys_app(w, "System.String", .Ambivalent)?
+        let obj_amb = na_test_sys_app(w, "System.Object", .Ambivalent)?
+        let unit_ty = na_test_core_ty(w, "unit", .WithoutNull)
+
+        // Struct/never-null rules.
+        assert is_struct_ty(w, int_ty.clone())
+        assert !is_struct_ty(w, str_nonnull.clone())
+        assert type_null_never(w, int_ty.clone())
+        assert !type_null_never(w, str_nonnull.clone())
+        let st_tup = TType.Tuple { is_struct: true, tys: na_test_vec1(int_ty.clone()) }
+        let ref_tup = TType.Tuple { is_struct: false, tys: na_test_vec1(int_ty.clone()) }
+        assert is_struct_ty(w, st_tup.clone())
+        assert !is_struct_ty(w, ref_tup.clone())
+        assert type_null_never(w, st_tup.clone())
+        let byref = mk_byref_type(w, int_ty.clone())
+        assert is_byref_ty(w, byref.clone())
+        assert type_null_never(w, byref)
+
+        let anon_st_id = w.model.anon_infos.len().to_u32()
+        w.model.set_anon(anon_st_id, AnonInfoData {
+            assembly: "System.Runtime".clone()
+            is_struct: true
+            names: Vec.new<PIdent>()
+            stamp: w.model.new_stamp()
+        })
+        let anon_st = TType.Anon { anon_info: anon_st_id, tys: na_test_vec1(int_ty.clone()) }
+        assert is_struct_ty(w, anon_st.clone())
+        let anon_ref_id = w.model.anon_infos.len().to_u32()
+        w.model.set_anon(anon_ref_id, AnonInfoData {
+            assembly: "System.Runtime".clone()
+            is_struct: false
+            names: Vec.new<PIdent>()
+            stamp: w.model.new_stamp()
+        })
+        let anon_ref = TType.Anon { anon_info: anon_ref_id, tys: na_test_vec1(int_ty.clone()) }
+        assert !is_struct_ty(w, anon_ref.clone())
+
+        // Typar constraints.
+        let cs_struct = Vec.with_capacity<TyparConstraint>(2u64)
+        cs_struct.push(.IsNonNullableStruct)
+        let tp_struct = na_test_add_typar(mut w, "'s", cs_struct)
+        let tp_struct_ty = TType.Var { typar: tp_struct, nullness: .WithoutNull }
+        assert is_non_nullable_struct_typar_ty(w, tp_struct_ty.clone())
+        assert type_null_never(w, tp_struct_ty.clone())
+
+        let cs_ref = Vec.with_capacity<TyparConstraint>(1u64)
+        cs_ref.push(.IsReferenceType)
+        let tp_ref = na_test_add_typar(mut w, "'r", cs_ref)
+        assert is_reference_typar_ty(w, TType.Var { typar: tp_ref, nullness: .WithoutNull })
+        let cs_null = Vec.with_capacity<TyparConstraint>(1u64)
+        cs_null.push(.SupportsNull)
+        let tp_null = na_test_add_typar(mut w, "'n", cs_null)
+        let tp_null_ty = TType.Var { typar: tp_null, nullness: .WithoutNull }
+        assert is_reference_typar_ty(w, tp_null_ty.clone())
+        assert get_typar_ty_if_supports_null(w, tp_null_ty.clone()) == Option.Some(tp_null)
+        assert type_null_is_extra_value(w, tp_null_ty.clone())
+
+        // Pre-nullness extra value rules for IL references, delegates and F# classes.
+        assert type_null_is_extra_value(w, str_nonnull.clone())
+        assert type_null_is_extra_value(w, obj_amb.clone())
+        assert !type_null_never(w, str_null.clone())
+        let allow_true = na_test_add_fs_entity(
+            mut w,
+            "AllowNullTrue".clone(),
+            .Class,
+            0u64,
+            na_test_vec1(na_test_fs_attrib_bool("AllowNullLiteralAttribute".clone(), true)),
+            Vec.new<RecdField>(),
+            Vec.new<UnionCase>()
+        )
+        let allow_false = na_test_add_fs_entity(
+            mut w,
+            "AllowNullFalse".clone(),
+            .Class,
+            0u64,
+            na_test_vec1(na_test_fs_attrib_bool("AllowNullLiteralAttribute".clone(), false)),
+            Vec.new<RecdField>(),
+            Vec.new<UnionCase>()
+        )
+        let plain_class = na_test_add_fs_entity(
+            mut w,
+            "PlainClass".clone(),
+            .Class,
+            0u64,
+            Vec.new<Attrib>(),
+            Vec.new<RecdField>(),
+            Vec.new<UnionCase>()
+        )
+        let at_ty = TType.App { tcref: allow_true.clone(), tinst: Vec.new<TType>(), nullness: .WithoutNull }
+        let af_ty = TType.App { tcref: allow_false.clone(), tinst: Vec.new<TType>(), nullness: .WithoutNull }
+        let pc_ty = TType.App { tcref: plain_class.clone(), tinst: Vec.new<TType>(), nullness: .WithoutNull }
+        assert tycon_ref_allows_null(w, allow_true.clone()) == Option.Some(true)
+        assert tycon_ref_allows_null(w, allow_false.clone()) == Option.Some(false)
+        assert tycon_ref_allows_null(w, plain_class.clone()).is_none()
+        assert type_null_is_extra_value(w, at_ty.clone())
+        assert !type_null_is_extra_value(w, af_ty.clone())
+        assert !type_null_is_extra_value(w, pc_ty.clone())
+        assert type_has_allow_null(w, allow_true.clone())
+        assert !type_has_allow_null(w, allow_false.clone())
+
+        // intrinsicNullness / nullnessOfTy rules.
+        assert intrinsic_nullness_of_tycon_ref(w, allow_true.clone()) is .WithNull
+        assert intrinsic_nullness_of_tycon_ref(w, plain_class.clone()) is .WithoutNull
+        assert nullness_of_ty(w, at_ty.clone()) is .WithNull
+        assert nullness_of_ty(w, str_amb.clone()) is .Ambivalent
+        assert nullness_of_ty(w, str_nonnull.clone()) is .WithoutNull
+        assert nullness_of_ty(w, str_null.clone()) is .WithNull
+
+        // New nullness logic.
+        assert type_null_is_extra_value_new(w, str_null.clone())
+        assert !type_null_is_extra_value_new(w, str_nonnull.clone())
+        assert type_null_is_extra_value_new(w, at_ty)
+        assert !type_null_is_extra_value_new(w, af_ty)
+        assert type_null_is_extra_value_new(w, tp_null_ty)
+
+        // Null-as-true-value union rules.
+        assert type_null_is_true_value(w, unit_ty.clone())
+        let permit_null_attr = na_test_fs_attrib_int("CompilationRepresentationAttribute".clone(), 8)
+        let u_true = na_test_add_fs_entity(
+            mut w,
+            "UNull".clone(),
+            .Union,
+            0u64,
+            na_test_vec1(permit_null_attr.clone()),
+            Vec.new<RecdField>(),
+            na_test_vec2(na_test_union_case("None".clone(), 0u64, int_ty.clone()), na_test_union_case("Some".clone(), 1u64, int_ty.clone()))
+        )
+        let u_true_ty = TType.App { tcref: u_true, tinst: Vec.new<TType>(), nullness: .WithoutNull }
+        assert type_null_is_true_value(w, u_true_ty)
+        let u_false = na_test_add_fs_entity(
+            mut w,
+            "UNoNull".clone(),
+            .Union,
+            0u64,
+            Vec.new<Attrib>(),
+            Vec.new<RecdField>(),
+            na_test_vec2(na_test_union_case("None".clone(), 0u64, int_ty.clone()), na_test_union_case("Some".clone(), 1u64, int_ty.clone()))
+        )
+        let u_false_ty = TType.App { tcref: u_false, tinst: Vec.new<TType>(), nullness: .WithoutNull }
+        assert !type_null_is_true_value(w, u_false_ty)
+        let u_two_plain = na_test_add_fs_entity(
+            mut w,
+            "UTwoPlain".clone(),
+            .Union,
+            0u64,
+            na_test_vec1(permit_null_attr),
+            Vec.new<RecdField>(),
+            na_test_vec2(na_test_union_case("A".clone(), 1u64, int_ty.clone()), na_test_union_case("B".clone(), 1u64, int_ty.clone()))
+        )
+        let u_two_plain_ty = TType.App { tcref: u_two_plain, tinst: Vec.new<TType>(), nullness: .WithoutNull }
+        assert !type_null_is_true_value(w, u_two_plain_ty)
+
+        assert !type_null_not_liked(w, str_nonnull.clone())
+        assert type_null_not_liked(w, af_ty)
+        assert !type_null_not_liked(w, st_tup.clone())
+
+        // Disallowed nullness is gated by checkNullness and handles simple inputs.
+        assert get_disallowed_nullness(w, str_null.clone()).len() == 0u64
+        let w2 = na_test_world()?
+        assert get_disallowed_nullness(w2, str_null).len() == 0u64
+    }
+}
+
+test "type default values and type test/unbox fast-path helpers" {
+    provide { std.sys.Host } {
+        let w = na_test_world()?
+        let int_ty = na_test_sys_app(w, "System.Int32", .Ambivalent)?
+        let str_nonnull = na_test_sys_app(w, "System.String", .WithoutNull)?
+        let str_null = na_test_sys_app(w, "System.String", .WithNull)?
+        let fun_ty = TType.Fun {
+            domain: Box.new(int_ty.clone())
+            range: Box.new(int_ty.clone())
+            nullness: .WithoutNull
+        }
+        let st_tup = TType.Tuple { is_struct: true, tys: na_test_vec2(int_ty.clone(), str_nonnull.clone()) }
+        let ref_tup = TType.Tuple { is_struct: false, tys: na_test_vec1(int_ty.clone()) }
+
+        assert type_has_default_value(w, int_ty.clone())
+        assert type_has_default_value(w, str_nonnull.clone())
+        assert type_has_default_value(w, st_tup.clone())
+        assert !type_has_default_value(w, ref_tup.clone())
+        assert !type_has_default_value(w, fun_ty.clone())
+        assert type_has_default_value_new(w, str_null.clone())
+        assert !type_has_default_value_new(w, str_nonnull.clone())
+
+        // F# struct records: all field types must have defaults.
+        let good_sr = na_test_add_fs_entity(
+            mut w,
+            "GoodSR".clone(),
+            .Record,
+            32u64,
+            Vec.new<Attrib>(),
+            na_test_vec1(na_test_recd_field("X".clone(), int_ty.clone())),
+            Vec.new<UnionCase>()
+        )
+        let good_sr_ty = TType.App { tcref: good_sr, tinst: Vec.new<TType>(), nullness: .WithoutNull }
+        assert type_has_default_value(w, good_sr_ty)
+        let bad_sr = na_test_add_fs_entity(
+            mut w,
+            "BadSR".clone(),
+            .Record,
+            32u64,
+            Vec.new<Attrib>(),
+            na_test_vec1(na_test_recd_field("F".clone(), fun_ty.clone())),
+            Vec.new<UnionCase>()
+        )
+        let bad_sr_ty = TType.App { tcref: bad_sr, tinst: Vec.new<TType>(), nullness: .WithoutNull }
+        assert !type_has_default_value(w, bad_sr_ty)
+
+        // Struct typar constraints: struct + default constructor.
+        let cs_both = Vec.with_capacity<TyparConstraint>(2u64)
+        cs_both.push(.IsNonNullableStruct)
+        cs_both.push(.RequiresDefaultConstructor)
+        let tp_both = na_test_add_typar(mut w, "'d", cs_both)
+        assert type_has_default_value(w, TType.Var { typar: tp_both, nullness: .WithoutNull })
+        let cs_struct_only = Vec.with_capacity<TyparConstraint>(1u64)
+        cs_struct_only.push(.IsNonNullableStruct)
+        let tp_struct = na_test_add_typar(mut w, "'s", cs_struct_only)
+        assert !type_has_default_value(w, TType.Var { typar: tp_struct, nullness: .WithoutNull })
+
+        // Special comparable head types.
+        match special_comparable_head_type(w, st_tup.clone()) {
+            .Some(tys) => assert tys.len() == 2u64
+            .None => assert false
+        }
+        let anon_id = w.model.anon_infos.len().to_u32()
+        w.model.set_anon(anon_id, AnonInfoData {
+            assembly: "System.Runtime".clone()
+            is_struct: false
+            names: Vec.new<PIdent>()
+            stamp: w.model.new_stamp()
+        })
+        let anon = TType.Anon { anon_info: anon_id, tys: na_test_vec2(int_ty.clone(), str_nonnull.clone()) }
+        match special_comparable_head_type(w, anon.clone()) {
+            .Some(tys) => assert tys.len() == 2u64
+            .None => assert false
+        }
+        let arr = mk_array_ty(w, 1u64, .Ambivalent, int_ty.clone())
+        match special_comparable_head_type(w, arr.clone()) {
+            .Some(tys) => {
+                assert tys.len() == 1u64
+                assert type_equiv(w, tys[0u64].clone(), int_ty.clone())
+            }
+            .None => assert false
+        }
+        assert special_comparable_head_type(w, fun_ty.clone()).is_none()
+        assert special_not_equatable_head_type(w, fun_ty.clone())
+        assert !special_not_equatable_head_type(w, int_ty.clone())
+
+        // Type-test / unbox fast paths.
+        assert can_use_type_test_fast(w, str_nonnull.clone())
+        let tp = na_test_add_typar(mut w, "'t", Vec.new<TyparConstraint>())
+        let tp_ty = TType.Var { typar: tp, nullness: .WithoutNull }
+        assert !can_use_type_test_fast(w, tp_ty.clone())
+        let unit_ty = na_test_core_ty(w, "unit", .WithoutNull)
+        assert !can_use_type_test_fast(w, unit_ty.clone())
+
+        assert !can_use_unbox_fast(w, str_nonnull.clone())
+        assert can_use_unbox_fast(w, str_null.clone())
+        let str_amb = na_test_sys_app(w, "System.String", .Ambivalent)?
+        assert !can_use_unbox_fast(w, str_amb)
+        assert can_use_unbox_fast(w, int_ty.clone())
+        assert can_use_unbox_fast(w, unit_ty.clone())
+        assert can_use_unbox_fast(w, TType.Var { typar: tp, nullness: .WithNull })
+        assert !can_use_unbox_fast(w, tp_ty.clone())
+        let w2 = na_test_world()?
+        w2.check_nullness = false
+        assert can_use_unbox_fast(w2, str_nonnull.clone())
+        assert !can_use_unbox_fast(w2, tp_ty)
+
+        // COM interop detection.
+        let com_path = Vec.with_capacity<str>(4u64)
+        com_path.push("System".clone())
+        com_path.push("Runtime".clone())
+        com_path.push("InteropServices".clone())
+        com_path.push("ComImportAttribute".clone())
+        let com_attr = na_test_attrib("System.Runtime".clone(), com_path, Vec.new<AttribExpr>())
+        let com_e = na_test_add_fs_entity(
+            mut w,
+            "ComType".clone(),
+            .Class,
+            0u64,
+            na_test_vec1(com_attr),
+            Vec.new<RecdField>(),
+            Vec.new<UnionCase>()
+        )
+        let com_ty = TType.App { tcref: com_e, tinst: Vec.new<TType>(), nullness: .WithoutNull }
+        assert is_com_interop_ty(w, com_ty)
+        assert !is_com_interop_ty(w, int_ty)
+        assert is_unit_ty(w, unit_ty)
+        assert is_delegate_ty(w, fun_ty) == false
+    }
+}

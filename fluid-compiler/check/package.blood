@@ -1,0 +1,9 @@
+Package {
+    name: "check"
+    deps: [
+        Dep { name: "typed" }
+        Dep { name: "syntax" }
+        Dep { name: "util" }
+        Dep { name: "il" }
+    ]
+}

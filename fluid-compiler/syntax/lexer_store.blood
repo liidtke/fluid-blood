@@ -1,0 +1,128 @@
+/// Per-file lexer-side stores for XML doc lines, comments, conditional directives and
+/// line directives (port of SyntaxTree/LexerStore.fs without the F# LexBuffer object).
+namespace syntax
+
+/// Expression syntax for `#if`/`#elif` conditions.
+@derive(Eq, Show)
+pub enum LexerIfdefExpression {
+    IfdefAnd(LexerIfdefExpression, LexerIfdefExpression)
+    IfdefOr(LexerIfdefExpression, LexerIfdefExpression)
+    IfdefNot(LexerIfdefExpression)
+    IfdefId(str)
+}
+
+pub fn LexerIfdefExpression.eval(expr: LexerIfdefExpression, lookup: Map<str, bool>) -> bool {
+    match expr {
+        .IfdefAnd(l, r) => l.eval(lookup) && r.eval(lookup)
+        .IfdefOr(l, r) => l.eval(lookup) || r.eval(lookup)
+        .IfdefNot(e) => !e.eval(lookup)
+        .IfdefId(id) => lookup.lookup_str(id) ?? false
+    }
+}
+
+fn convert_ifdef_expr(move expr: LexerIfdefExpression) -> IfDirectiveExpression {
+    match expr {
+        .IfdefAnd(l, r) => IfDirectiveExpression.And(convert_ifdef_expr(move l), convert_ifdef_expr(move r))
+        .IfdefOr(l, r) => IfDirectiveExpression.Or(convert_ifdef_expr(move l), convert_ifdef_expr(move r))
+        .IfdefNot(e) => IfDirectiveExpression.Not(convert_ifdef_expr(move e))
+        .IfdefId(id) => IfDirectiveExpression.Ident(id)
+    }
+}
+
+fn range_without_leading_whitespace(lexed: str, m: util.Range) -> util.Range {
+    let n = lexed.len()
+    let indent: u64 = 0
+    while indent < n && (lexed.byte(indent) == ' ' || lexed.byte(indent) == '\t') {
+        indent += 1
+    }
+    util.mk_file_index_range(m.file_index(), util.mk_pos(m.start_line(), indent.to_i32()), m.end())
+}
+
+pub struct LexerStore {
+    pub xml_doc: XmlDocCollector
+    pub arg_name_generator: SynArgNameGenerator
+    pub comments: Vec<CommentTrivia>
+    pub conditional_directives: Vec<ConditionalDirectiveTrivia>
+    pub line_directives: Vec<(i32, u32, i32)>
+    pub warn_directives: Vec<WarnDirective>
+}
+
+pub fn LexerStore.new() -> LexerStore {
+    LexerStore {
+        xml_doc: XmlDocCollector.new()
+        arg_name_generator: SynArgNameGenerator.new()
+        comments: Vec.new<CommentTrivia>()
+        conditional_directives: Vec.new<ConditionalDirectiveTrivia>()
+        line_directives: Vec.new<(i32, u32, i32)>()
+        warn_directives: Vec.new<WarnDirective>()
+    }
+}
+
+pub fn LexerStore.save_xml_doc_line(mut s: LexerStore, line: str, range: util.Range) {
+    s.xml_doc.add_xml_doc_line(line, range)
+}
+
+pub fn LexerStore.add_grab_point(mut s: LexerStore, pos: util.Position) {
+    s.xml_doc.add_grab_point(pos)
+}
+
+pub fn LexerStore.add_grab_point_delayed(mut s: LexerStore, pos: util.Position) {
+    s.xml_doc.add_grab_point_delayed(pos)
+}
+
+pub fn LexerStore.grab_xml_doc_before_marker(mut s: LexerStore, marker_range: util.Range) -> PreXmlDoc {
+    if !s.xml_doc.has_comments(marker_range.start()) {
+        PreXmlDoc.empty()
+    } else {
+        s.xml_doc.set_xml_doc_validity(marker_range.start(), true)
+        PreXmlDoc.create_from_grab_point(s.xml_doc, marker_range.start())
+    }
+}
+
+pub fn LexerStore.report_invalid_xml_doc_positions(s: LexerStore) -> Vec<util.Range> {
+    s.xml_doc.check_invalid_xml_doc_positions()
+}
+
+pub fn LexerStore.set_last_non_comment_token_line(mut s: LexerStore, line: i32) {
+    s.xml_doc.set_last_non_comment_token_line(line)
+}
+
+pub fn LexerStore.last_non_comment_token_line(s: LexerStore) -> i32 {
+    s.xml_doc.last_non_comment_token_line()
+}
+
+pub fn LexerStore.save_single_line_comment(mut s: LexerStore, start_range: util.Range, end_range: util.Range) {
+    s.comments.push(CommentTrivia.LineComment { range: util.union_ranges(start_range, end_range) })
+}
+
+pub fn LexerStore.save_block_comment(mut s: LexerStore, start_range: util.Range, end_range: util.Range) {
+    s.comments.push(CommentTrivia.BlockComment { range: util.union_ranges(start_range, end_range) })
+}
+
+pub fn LexerStore.save_if_hash(mut s: LexerStore, lexed: str, expr: LexerIfdefExpression, range: util.Range) {
+    let m = range_without_leading_whitespace(lexed, range)
+    s.conditional_directives.push(ConditionalDirectiveTrivia.If { expr: convert_ifdef_expr(expr.clone()), range: m })
+}
+
+pub fn LexerStore.save_elif_hash(mut s: LexerStore, lexed: str, expr: LexerIfdefExpression, range: util.Range) {
+    let m = range_without_leading_whitespace(lexed, range)
+    s.conditional_directives.push(ConditionalDirectiveTrivia.Elif { expr: convert_ifdef_expr(expr.clone()), range: m })
+}
+
+pub fn LexerStore.save_else_hash(mut s: LexerStore, lexed: str, range: util.Range) {
+    let m = range_without_leading_whitespace(lexed, range)
+    s.conditional_directives.push(ConditionalDirectiveTrivia.Else { range: m })
+}
+
+pub fn LexerStore.save_endif_hash(mut s: LexerStore, lexed: str, range: util.Range) {
+    let m = range_without_leading_whitespace(lexed, range)
+    s.conditional_directives.push(ConditionalDirectiveTrivia.EndIf { range: m })
+}
+
+pub fn LexerStore.save_line_directive(mut s: LexerStore, start_line: i32, file_index: u32, target_line: i32) {
+    s.line_directives.push((start_line, file_index, target_line))
+}
+
+pub fn LexerStore.save_warn_directive(mut s: LexerStore, move d: WarnDirective) {
+    s.warn_directives.push(d)
+}

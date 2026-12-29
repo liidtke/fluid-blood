@@ -1,0 +1,786 @@
+/// UTF-16 support for .NET string literals, symbol names and the `#US` heap.
+///
+/// A `Utf16` owns a sequence of UTF-16 code units and deliberately accepts lone surrogates:
+/// F# string literals can contain them, and a .NET `string` is just a code-unit array.
+/// Conversions between UTF-8 (`str`/bytes) and UTF-16 are implemented here without relying on
+/// host encoding functions. Invalid UTF-8 uses the Unicode maximal-ill-formed-subsequence rule,
+/// matching `System.Text.Encoding.UTF8` replacement behavior on .NET.
+namespace util
+
+/// An owned UTF-16 code-unit sequence. Code units are stored exactly as supplied, including
+/// unpaired surrogates.
+pub struct Utf16 {
+    units: Vec<u16>
+}
+
+/// One decoded UTF-16 item: a scalar from a surrogate pair, or a lone surrogate code unit.
+/// `units` is 1 for a BMP unit/lone surrogate and 2 for a surrogate pair.
+@derive(Copy, Eq, Show)
+pub struct Utf16CodePoint {
+    pub value: u32
+    pub units: u64
+}
+
+pub fn Utf16CodePoint.is_lone_surrogate(cp: Utf16CodePoint) -> bool {
+    cp.value >= 0xD800u32 && cp.value <= 0xDFFFu32
+}
+
+/// Cursor over the code points of a `Utf16`, borrowing its units.
+@derive(Copy)
+pub struct Utf16CodePoints {
+    pub owner: view Utf16
+    pub at: u64
+}
+
+pub fn Utf16.new() -> Utf16 {
+    Utf16 { units: Vec.new<u16>() }
+}
+
+pub fn Utf16.with_capacity(cap: u64) -> Utf16 {
+    Utf16 { units: Vec.with_capacity<u16>(cap) }
+}
+
+pub fn Utf16.from_units(move units: Vec<u16>) -> Utf16 {
+    Utf16 { units }
+}
+
+pub fn Utf16.from_units_slice(units: [u16]) -> Utf16 {
+    let out = Vec.with_capacity<u16>(units.len())
+    for u in units {
+        out.push(u)
+    }
+    Utf16 { units: out }
+}
+
+pub fn Utf16.into_units(move u: Utf16) -> Vec<u16> {
+    match move u {
+        Utf16 { units } => units,
+    }
+}
+
+/// Strict UTF-8 decode into UTF-16. Fails `std.Malformed { at }` at the first invalid or
+/// truncated byte; surrogate pairs are emitted for non-BMP scalars.
+pub fn Utf16.from_utf8(bytes: [u8]) -> Utf16 fails { std.Malformed } {
+    let out = Vec.with_capacity<u16>(bytes.len())
+    let n = bytes.len()
+    let i = 0u64
+    while i < n {
+        let (cp, used) = utf8_decode_at(bytes, i)?
+        push_cp_units(mut out, cp)
+        i += used
+    }
+    Utf16 { units: out }
+}
+
+/// Lossy UTF-8 decode into UTF-16. Each maximal ill-formed subsequence becomes one U+FFFD;
+/// valid non-BMP scalars become surrogate pairs. Matches .NET `Encoding.UTF8.GetString`.
+pub fn Utf16.from_utf8_lossy(bytes: [u8]) -> Utf16 {
+    let out = Vec.with_capacity<u16>(bytes.len())
+    let n = bytes.len()
+    let i = 0u64
+    while i < n {
+        let (cp, used) = utf8_lossy_step(bytes, i)
+        push_cp_units(mut out, cp)
+        i += used
+    }
+    Utf16 { units: out }
+}
+
+/// Decode an existing valid `str` into UTF-16.
+pub fn Utf16.from_str(s: str) -> Utf16 {
+    let out = Utf16.new()
+    out.push_str(s)
+    out
+}
+
+/// Strict ASCII decode. Fails `std.Malformed { at }` at the first byte >= 0x80.
+pub fn Utf16.from_ascii(s: str) -> Utf16 fails { std.Malformed } {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let out = Vec.with_capacity<u16>(n)
+    let i = 0u64
+    while i < n {
+        let b = bytes[i]
+        if b >= 128u8 {
+            fail std.Malformed { at: i }
+        }
+        out.push(b.to_u16())
+        i += 1u64
+    }
+    Utf16 { units: out }
+}
+
+/// Decode little-endian UTF-16 bytes (`Encoding.Unicode` layout) without validation; lone
+/// surrogates are preserved. Fails `std.Malformed { at: bytes.len() }` on an odd byte count.
+pub fn Utf16.from_le_bytes(bytes: [u8]) -> Utf16 fails { std.Malformed } {
+    let n = bytes.len()
+    if (n & 1u64) != 0u64 {
+        fail std.Malformed { at: n }
+    }
+    let out = Vec.with_capacity<u16>(n / 2u64)
+    let i = 0u64
+    while i < n {
+        let lo = bytes[i].to_u32()
+        let hi = bytes[i + 1u64].to_u32()
+        out.push((lo | (hi << 8u32)).to_u16())
+        i += 2u64
+    }
+    Utf16 { units: out }
+}
+
+/// Append this value's UTF-16 code units in little-endian order to `out` (no terminal byte;
+/// the `#US` heap writer owns length/terminal framing).
+pub fn push_utf16_le_bytes(mut out: Vec<u8>, u: Utf16) {
+    let units = u.units
+    for i in 0..units.len() {
+        let w = units[i]
+        out.push((w & 0xFFu16).to_u8())
+        out.push((w >> 8u16).to_u8())
+    }
+}
+
+/// Little-endian UTF-16 bytes (`Encoding.Unicode` layout), one pair per code unit.
+pub fn Utf16.to_le_bytes(u: Utf16) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(u.units.len() * 2u64)
+    push_utf16_le_bytes(mut out, u)
+    out
+}
+
+pub fn Utf16.unit_len(u: Utf16) -> u64 {
+    u.units.len()
+}
+
+/// Byte length of the UTF-16 representation: two bytes per code unit.
+pub fn Utf16.byte_len(u: Utf16) -> u64 {
+    u.units.len() * 2u64
+}
+
+pub fn Utf16.is_empty(u: Utf16) -> bool {
+    u.units.is_empty()
+}
+
+pub fn Utf16.is_ascii(u: Utf16) -> bool {
+    let units = u.units
+    for i in 0..units.len() {
+        if units[i] >= 128u16 {
+            return false
+        }
+    }
+    true
+}
+
+/// Borrow the code units.
+pub fn Utf16.view_of(u: Utf16) -> [u16] {
+    u.units.view_of()
+}
+
+/// Code unit at `i`; traps `bounds_check` past the end.
+pub fn Utf16.code_unit_at(u: Utf16, i: u64) -> u16 {
+    u.units[i]
+}
+
+/// Borrow units `from..to`; traps `bounds_check` when out of range.
+pub fn Utf16.unit_slice(u: Utf16, from: u64, to: u64) -> [u16] {
+    u.units.view_of()[from..to]
+}
+
+/// Copy units `from..to` into a new `Utf16`.
+pub fn Utf16.slice(u: Utf16, from: u64, to: u64) -> Utf16 {
+    Utf16.from_units_slice(u.unit_slice(from, to))
+}
+
+pub fn Utf16.clear(mut u: Utf16) {
+    u.units.clear()
+}
+
+pub fn Utf16.truncate(mut u: Utf16, len: u64) {
+    u.units.truncate(len)
+}
+
+/// Append one raw code unit without validation (a lone surrogate is allowed).
+pub fn Utf16.push_unit(mut u: Utf16, unit: u16) {
+    u.units.push(unit)
+}
+
+/// Append a code point. BMP values, including lone surrogate code units `D800..DFFF`, become
+/// one unit; non-BMP scalars through U+10FFFF become a surrogate pair; larger values become
+/// U+FFFD, matching `std.text.from_scalar`.
+pub fn Utf16.push_code_point(mut u: Utf16, cp: u32) {
+    push_cp_units(mut u.units, cp)
+}
+
+/// Append the UTF-16 encoding of a valid `str`. (A `str` is always valid UTF-8; malformed
+/// input, which the type invariant forbids, would decode lossily as documented on `from_utf8_lossy`.)
+pub fn Utf16.push_str(mut u: Utf16, s: str) {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let i = 0u64
+    while i < n {
+        let (cp, used) = utf8_lossy_step(bytes, i)
+        push_cp_units(mut u.units, cp)
+        i += used
+    }
+}
+
+/// True when every surrogate in `u` is correctly paired (the sequence is valid UTF-16).
+pub fn Utf16.validate(u: Utf16) -> bool {
+    u.lone_surrogate_at().is_none()
+}
+
+/// First code unit index that is an unpaired surrogate, or `.None` when valid.
+pub fn Utf16.lone_surrogate_at(u: Utf16) -> Option<u64> {
+    let units = u.units
+    let n = units.len()
+    let i = 0u64
+    while i < n {
+        let w = units[i]
+        if w >= 0xD800u16 && w <= 0xDBFFu16 {
+            if i + 1u64 < n {
+                let next = units[i + 1u64]
+                if next >= 0xDC00u16 && next <= 0xDFFFu16 {
+                    i += 2u64
+                } else {
+                    return .Some(i)
+                }
+            } else {
+                return .Some(i)
+            }
+        } else if w >= 0xDC00u16 && w <= 0xDFFFu16 {
+            return .Some(i)
+        } else {
+            i += 1u64
+        }
+    }
+    .None
+}
+
+/// Decode the item at code-unit index `at`, combining a valid surrogate pair. A lone
+/// surrogate yields its own 16-bit value in `value` and `units = 1`; `.None` when out of range.
+pub fn Utf16.decode_code_point(u: Utf16, at: u64) -> Option<Utf16CodePoint> {
+    let units = u.units
+    let n = units.len()
+    if at >= n {
+        return .None
+    }
+    let w = units[at]
+    if w >= 0xD800u16 && w <= 0xDBFFu16 && at + 1u64 < n {
+        let lo = units[at + 1u64]
+        if lo >= 0xDC00u16 && lo <= 0xDFFFu16 {
+            let cp = 0x10000u32
+                + ((w.to_u32() - 0xD800u32) << 10u32)
+                + (lo.to_u32() - 0xDC00u32)
+            return .Some(Utf16CodePoint { value: cp, units: 2u64 })
+        }
+    }
+    .Some(Utf16CodePoint { value: w.to_u32(), units: 1u64 })
+}
+
+/// Borrowing iterator over code points. Valid pairs yield the combined scalar; lone
+/// surrogates yield their own surrogate value.
+pub fn Utf16.code_points(u: view Utf16) -> Utf16CodePoints {
+    Utf16CodePoints { owner: u, at: 0u64 }
+}
+
+impl std.Iter<u32> for Utf16CodePoints {
+    fn next(mut c: Self) -> Option<u32> {
+        let units = c.owner.units
+        let n = units.len()
+        if c.at >= n {
+            return .None
+        }
+        let w = units[c.at]
+        if w >= 0xD800u16 && w <= 0xDBFFu16 && c.at + 1u64 < n {
+            let lo = units[c.at + 1u64]
+            if lo >= 0xDC00u16 && lo <= 0xDFFFu16 {
+                let cp = 0x10000u32
+                    + ((w.to_u32() - 0xD800u32) << 10u32)
+                    + (lo.to_u32() - 0xDC00u32)
+                c.at += 2u64
+                return .Some(cp)
+            }
+        }
+        c.at += 1u64
+        .Some(w.to_u32())
+    }
+}
+
+/// Strict UTF-8 encoding. Fails `std.Malformed { at: code-unit-index }` on the first lone
+/// surrogate and leaves the UTF-16 input unchanged (it is a read borrow).
+pub fn Utf16.to_utf8(u: Utf16) -> str fails { std.Malformed } {
+    match u.lone_surrogate_at() {
+        .Some(at) => fail std.Malformed { at },
+        .None => (),
+    }
+    let out = Vec.with_capacity<u8>(u.units.len())
+    let units = u.units
+    let n = units.len()
+    let i = 0u64
+    while i < n {
+        let w = units[i]
+        if w >= 0xD800u16 && w <= 0xDBFFu16 {
+            let lo = units[i + 1u64]
+            let cp = 0x10000u32
+                + ((w.to_u32() - 0xD800u32) << 10u32)
+                + (lo.to_u32() - 0xDC00u32)
+            push_utf8_cp(mut out, cp)
+            i += 2u64
+        } else {
+            push_utf8_cp(mut out, w.to_u32())
+            i += 1u64
+        }
+    }
+    std.text.from_utf8(out)?
+}
+
+/// Lossy UTF-8 encoding: each lone surrogate becomes U+FFFD; valid pairs round-trip.
+pub fn Utf16.to_utf8_lossy(u: Utf16) -> str {
+    let out = Vec.with_capacity<u8>(u.units.len())
+    let units = u.units
+    let n = units.len()
+    let i = 0u64
+    while i < n {
+        let w = units[i]
+        if w >= 0xD800u16 && w <= 0xDBFFu16 {
+            if i + 1u64 < n {
+                let lo = units[i + 1u64]
+                if lo >= 0xDC00u16 && lo <= 0xDFFFu16 {
+                    let cp = 0x10000u32
+                        + ((w.to_u32() - 0xD800u32) << 10u32)
+                        + (lo.to_u32() - 0xDC00u32)
+                    push_utf8_cp(mut out, cp)
+                    i += 2u64
+                } else {
+                    push_utf8_cp(mut out, 0xFFFDu32)
+                    i += 1u64
+                }
+            } else {
+                push_utf8_cp(mut out, 0xFFFDu32)
+                i += 1u64
+            }
+        } else if w >= 0xDC00u16 && w <= 0xDFFFu16 {
+            push_utf8_cp(mut out, 0xFFFDu32)
+            i += 1u64
+        } else {
+            push_utf8_cp(mut out, w.to_u32())
+            i += 1u64
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Number of UTF-16 code units in the UTF-8 text `s` (non-BMP scalars count as two).
+pub fn utf16_len_of_utf8(s: str) -> u64 {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let units = 0u64
+    let i = 0u64
+    while i < n {
+        let b = bytes[i]
+        if b < 0x80u8 {
+            i += 1u64
+            units += 1u64
+        } else if b < 0xE0u8 {
+            i += 2u64
+            units += 1u64
+        } else if b < 0xF0u8 {
+            i += 3u64
+            units += 1u64
+        } else {
+            i += 4u64
+            units += 2u64
+        }
+    }
+    units
+}
+
+/// UTF-16 column (count of UTF-16 code units) at a UTF-8 byte offset. `byte_offset` is clamped
+/// to `s.len()`; an offset in the middle of a scalar floors to that scalar's start, so only
+/// complete scalars before the offset are counted. A `str` is always valid UTF-8.
+pub fn utf16_col_of_byte_offset(s: str, byte_offset: u64) -> u64 {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let limit = if byte_offset < n { byte_offset } else { n }
+    let units = 0u64
+    let i = 0u64
+    while i < limit {
+        let b = bytes[i]
+        let step: u64 = if b < 0x80u8 {
+            1u64
+        } else if b < 0xE0u8 {
+            2u64
+        } else if b < 0xF0u8 {
+            3u64
+        } else {
+            4u64
+        }
+        if i + step > limit {
+            break
+        }
+        units += if step == 4u64 { 2u64 } else { 1u64 }
+        i += step
+    }
+    units
+}
+
+/// Like `utf16_col_of_byte_offset`, but returns `.None` when `byte_offset` is past `s.len()` or
+/// inside a UTF-8 scalar rather than on a valid UTF-8 byte boundary.
+pub fn try_utf16_col_of_byte_offset(s: str, byte_offset: u64) -> Option<u64> {
+    if byte_offset > s.len() {
+        return .None
+    }
+    if !s.is_char_boundary(byte_offset) {
+        return .None
+    }
+    .Some(utf16_col_of_byte_offset(s, byte_offset))
+}
+
+/// UTF-8 byte offset for a UTF-16 column (`0..=unit length`). A column past the end returns
+/// `s.len()`; a column pointing at the low surrogate of a pair maps to that pair's first byte
+/// (the same as the high-surrogate column). Use `try_byte_offset_of_utf16_col` to reject
+/// mid-pair columns instead of flooring them.
+pub fn byte_offset_of_utf16_col(s: str, utf16_col: u64) -> u64 {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let units = 0u64
+    let i = 0u64
+    while i < n {
+        let b = bytes[i]
+        let step: u64 = if b < 0x80u8 {
+            1u64
+        } else if b < 0xE0u8 {
+            2u64
+        } else if b < 0xF0u8 {
+            3u64
+        } else {
+            4u64
+        }
+        let ucount: u64 = if step == 4u64 { 2u64 } else { 1u64 }
+        if utf16_col < units + ucount {
+            return i
+        }
+        units += ucount
+        i += step
+    }
+    n
+}
+
+/// Exact inverse of `utf16_col_of_byte_offset`: returns `.None` for a column past the end or
+/// between the two units of a surrogate pair.
+pub fn try_byte_offset_of_utf16_col(s: str, utf16_col: u64) -> Option<u64> {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let units = 0u64
+    let i = 0u64
+    while i < n {
+        let b = bytes[i]
+        let step: u64 = if b < 0x80u8 {
+            1u64
+        } else if b < 0xE0u8 {
+            2u64
+        } else if b < 0xF0u8 {
+            3u64
+        } else {
+            4u64
+        }
+        let ucount: u64 = if step == 4u64 { 2u64 } else { 1u64 }
+        if utf16_col == units {
+            return .Some(i)
+        }
+        if utf16_col < units + ucount {
+            return .None
+        }
+        units += ucount
+        i += step
+    }
+    if utf16_col == units {
+        .Some(n)
+    } else {
+        .None
+    }
+}
+
+/// Ordinal comparison of two valid UTF-8 strings by UTF-16 code units, matching .NET
+/// `String.CompareOrdinal` (and therefore the reference `Range.rangeOrder` file-name order).
+pub fn compare_str_utf16(a: str, b: str) -> std.Ordering {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    let na = ab.len()
+    let nb = bb.len()
+    let n = if na < nb { na } else { nb }
+    let i = 0u64
+    while i < n {
+        let x = ab[i]
+        let y = bb[i]
+        if x < 128u8 && y < 128u8 {
+            if x < y {
+                return .Less
+            }
+            if x > y {
+                return .Greater
+            }
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    if i == na || i == nb {
+        if i == na && i == nb {
+            return .Equal
+        }
+        return if i == na { .Less } else { .Greater }
+    }
+    let ua = Utf16.from_str(a)
+    let ub = Utf16.from_str(b)
+    ua.cmp(ub)
+}
+
+impl std.Eq for Utf16 {
+    fn eq(a: Self, b: Self) -> bool {
+        let av = a.units
+        let bv = b.units
+        if av.len() != bv.len() {
+            return false
+        }
+        for i in 0..av.len() {
+            if av[i] != bv[i] {
+                return false
+            }
+        }
+        true
+    }
+}
+
+impl std.Ord for Utf16 {
+    fn cmp(a: Self, b: Self) -> std.Ordering {
+        compare_unit_slices(a.view_of(), b.view_of())
+    }
+    fn unordered(_v: Self) -> bool {
+        false
+    }
+}
+
+impl std.Hash for Utf16 {
+    fn hash(v: Self) -> u64 {
+        let h = 0xcbf29ce484222325u64
+        let units = v.units
+        for i in 0..units.len() {
+            h = std.hash.mix64(h ^ units[i].to_u64())
+        }
+        std.hash.mix64(h ^ units.len())
+    }
+}
+
+impl std.Show for Utf16 {
+    fn show(v: Self, mut s: str) {
+        s.push("Utf16[")
+        let units = v.units
+        for i in 0..units.len() {
+            if i > 0 {
+                s.push(" ")
+            }
+            s.push_u64(units[i].to_u64())
+        }
+        s.push("]")
+    }
+}
+
+priv fn compare_unit_slices(a: [u16], b: [u16]) -> std.Ordering {
+    let na = a.len()
+    let nb = b.len()
+    let n = if na < nb { na } else { nb }
+    for i in 0..n {
+        if a[i] < b[i] {
+            return .Less
+        }
+        if a[i] > b[i] {
+            return .Greater
+        }
+    }
+    if na < nb {
+        .Less
+    } else if na > nb {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+priv fn push_cp_units(mut out: Vec<u16>, cp: u32) {
+    if cp <= 0xFFFFu32 {
+        out.push(cp.to_u16())
+    } else if cp <= 0x10FFFFu32 {
+        let v = cp - 0x10000u32
+        out.push((0xD800u32 + (v >> 10u32)).to_u16())
+        out.push((0xDC00u32 + (v & 0x3FFu32)).to_u16())
+    } else {
+        out.push(0xFFFDu16)
+    }
+}
+
+priv fn is_cont_byte(b: u8) -> bool {
+    (b & 0xC0u8) == 0x80u8
+}
+
+@overflow(wrap)
+priv fn push_utf8_cp(mut out: Vec<u8>, cp: u32) {
+    if cp < 0x80u32 {
+        out.push(cp.to_u8())
+    } else if cp < 0x800u32 {
+        out.push(0xC0u8 | (cp >> 6u32).to_u8())
+        out.push(0x80u8 | (cp & 0x3Fu32).to_u8())
+    } else if cp < 0x10000u32 {
+        out.push(0xE0u8 | (cp >> 12u32).to_u8())
+        out.push(0x80u8 | ((cp >> 6u32) & 0x3Fu32).to_u8())
+        out.push(0x80u8 | (cp & 0x3Fu32).to_u8())
+    } else {
+        out.push(0xF0u8 | (cp >> 18u32).to_u8())
+        out.push(0x80u8 | ((cp >> 12u32) & 0x3Fu32).to_u8())
+        out.push(0x80u8 | ((cp >> 6u32) & 0x3Fu32).to_u8())
+        out.push(0x80u8 | (cp & 0x3Fu32).to_u8())
+    }
+}
+
+/// Strictly decode one UTF-8 scalar at `at`, failing at the first invalid or truncated byte.
+priv fn utf8_decode_at(bytes: [u8], at: u64) -> (u32, u64) fails { std.Malformed } {
+    let n = bytes.len()
+    if at >= n {
+        fail std.Malformed { at: n }
+    }
+    let b0 = bytes[at]
+    if b0 < 0x80u8 {
+        return (b0.to_u32(), 1u64)
+    }
+    if b0 < 0xC2u8 || b0 > 0xF4u8 {
+        fail std.Malformed { at }
+    }
+    if b0 <= 0xDFu8 {
+        let i1 = at + 1u64
+        if i1 >= n {
+            fail std.Malformed { at: n }
+        }
+        let b1 = bytes[i1]
+        if !is_cont_byte(b1) {
+            fail std.Malformed { at: i1 }
+        }
+        let cp = ((b0.to_u32() & 0x1Fu32) << 6u32) | (b1.to_u32() & 0x3Fu32)
+        return (cp, 2u64)
+    }
+    if b0 <= 0xEFu8 {
+        let i1 = at + 1u64
+        let i2 = at + 2u64
+        if i1 >= n {
+            fail std.Malformed { at: n }
+        }
+        let b1 = bytes[i1]
+        let lo: u8 = if b0 == 0xE0u8 { 0xA0u8 } else { 0x80u8 }
+        let hi: u8 = if b0 == 0xEDu8 { 0x9Fu8 } else { 0xBFu8 }
+        if b1 < lo || b1 > hi {
+            fail std.Malformed { at: i1 }
+        }
+        if i2 >= n {
+            fail std.Malformed { at: n }
+        }
+        let b2 = bytes[i2]
+        if !is_cont_byte(b2) {
+            fail std.Malformed { at: i2 }
+        }
+        let cp = ((b0.to_u32() & 0x0Fu32) << 12u32)
+            | ((b1.to_u32() & 0x3Fu32) << 6u32)
+            | (b2.to_u32() & 0x3Fu32)
+        return (cp, 3u64)
+    }
+    let i1 = at + 1u64
+    let i2 = at + 2u64
+    let i3 = at + 3u64
+    if i1 >= n {
+        fail std.Malformed { at: n }
+    }
+    let b1 = bytes[i1]
+    let lo: u8 = if b0 == 0xF0u8 { 0x90u8 } else { 0x80u8 }
+    let hi: u8 = if b0 == 0xF4u8 { 0x8Fu8 } else { 0xBFu8 }
+    if b1 < lo || b1 > hi {
+        fail std.Malformed { at: i1 }
+    }
+    if i2 >= n {
+        fail std.Malformed { at: n }
+    }
+    let b2 = bytes[i2]
+    if !is_cont_byte(b2) {
+        fail std.Malformed { at: i2 }
+    }
+    if i3 >= n {
+        fail std.Malformed { at: n }
+    }
+    let b3 = bytes[i3]
+    if !is_cont_byte(b3) {
+        fail std.Malformed { at: i3 }
+    }
+    let cp = ((b0.to_u32() & 0x07u32) << 18u32)
+        | ((b1.to_u32() & 0x3Fu32) << 12u32)
+        | ((b2.to_u32() & 0x3Fu32) << 6u32)
+        | (b3.to_u32() & 0x3Fu32)
+    (cp, 4u64)
+}
+
+/// Lossy step: decode one scalar or consume one maximal ill-formed subsequence and return
+/// U+FFFD. `at < bytes.len()` is required.
+priv fn utf8_lossy_step(bytes: [u8], at: u64) -> (u32, u64) {
+    let n = bytes.len()
+    let b0 = bytes[at]
+    if b0 < 0x80u8 {
+        return (b0.to_u32(), 1u64)
+    }
+    if b0 < 0xC2u8 {
+        return (0xFFFDu32, 1u64)
+    }
+    if b0 <= 0xDFu8 {
+        if at + 1u64 < n && is_cont_byte(bytes[at + 1u64]) {
+            let b1 = bytes[at + 1u64]
+            let cp = ((b0.to_u32() & 0x1Fu32) << 6u32) | (b1.to_u32() & 0x3Fu32)
+            return (cp, 2u64)
+        }
+        return (0xFFFDu32, 1u64)
+    }
+    if b0 <= 0xEFu8 {
+        let lo: u8 = if b0 == 0xE0u8 { 0xA0u8 } else { 0x80u8 }
+        let hi: u8 = if b0 == 0xEDu8 { 0x9Fu8 } else { 0xBFu8 }
+        if at + 1u64 < n {
+            let b1 = bytes[at + 1u64]
+            if b1 >= lo && b1 <= hi {
+                if at + 2u64 < n && is_cont_byte(bytes[at + 2u64]) {
+                    let b2 = bytes[at + 2u64]
+                    let cp = ((b0.to_u32() & 0x0Fu32) << 12u32)
+                        | ((b1.to_u32() & 0x3Fu32) << 6u32)
+                        | (b2.to_u32() & 0x3Fu32)
+                    return (cp, 3u64)
+                }
+                return (0xFFFDu32, 2u64)
+            }
+        }
+        return (0xFFFDu32, 1u64)
+    }
+    if b0 <= 0xF4u8 {
+        let lo: u8 = if b0 == 0xF0u8 { 0x90u8 } else { 0x80u8 }
+        let hi: u8 = if b0 == 0xF4u8 { 0x8Fu8 } else { 0xBFu8 }
+        if at + 1u64 < n {
+            let b1 = bytes[at + 1u64]
+            if b1 >= lo && b1 <= hi {
+                if at + 2u64 < n && is_cont_byte(bytes[at + 2u64]) {
+                    if at + 3u64 < n && is_cont_byte(bytes[at + 3u64]) {
+                        let b2 = bytes[at + 2u64]
+                        let b3 = bytes[at + 3u64]
+                        let cp = ((b0.to_u32() & 0x07u32) << 18u32)
+                            | ((b1.to_u32() & 0x3Fu32) << 12u32)
+                            | ((b2.to_u32() & 0x3Fu32) << 6u32)
+                            | (b3.to_u32() & 0x3Fu32)
+                        return (cp, 4u64)
+                    }
+                    return (0xFFFDu32, 3u64)
+                }
+                return (0xFFFDu32, 2u64)
+            }
+        }
+        return (0xFFFDu32, 1u64)
+    }
+    (0xFFFDu32, 1u64)
+}

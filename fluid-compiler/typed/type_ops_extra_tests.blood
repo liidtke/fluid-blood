@@ -1,0 +1,627 @@
+/// Tests for additional type constructors, decomposition and erasure helpers.
+namespace typed.tt
+
+fn extra_test_vec1<T>(move x: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(x)
+    v
+}
+
+fn extra_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn extra_test_vec3<T>(move a: T, move b: T, move c: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(3u64)
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v
+}
+
+fn extra_test_ref_name(e: EntityRef) -> str {
+    match e {
+        .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone()
+        .Local { id } => "local:$id".clone()
+    }
+}
+
+fn extra_test_core_ref(asm: str, path: Vec<str>) -> EntityRef {
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: asm.clone(), path: path.clone() } }
+}
+
+fn extra_test_core_named(asm: str, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    extra_test_core_ref(asm, path)
+}
+
+fn extra_test_app(tcref: EntityRef, tinst: Vec<TType>, nullness: NullnessInfo) -> TType {
+    TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness }
+}
+
+fn extra_test_add_entity(mut w: ImportWorld, name: str) -> EntityRef {
+    let e = default_entity()
+    e.logical_name = name.clone()
+    let id = add_entity_raw(mut w, e)
+    EntityRef.Local { id }
+}
+
+fn extra_test_add_typed_entity(
+    mut w: ImportWorld,
+    name: str,
+    kind: FSharpTyconKind,
+    flags: u64,
+) -> EntityRef {
+    let e = default_entity()
+    e.logical_name = name.clone()
+    e.flags = flags
+    e.tycon_repr = TyconRepresentation.FSharp {
+        kind: kind.clone()
+        cases: Vec.new<UnionCase>()
+        vslots: Vec.new<ValRef>()
+        rfields: Vec.new<RecdField>()
+    }
+    let id = add_entity_raw(mut w, e)
+    EntityRef.Local { id }
+}
+
+fn extra_test_world() -> ImportWorld needs { std.sys.Host } fails { std.sys.IoError, PickleError, ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = unpack_signature(res)?
+    let w = ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    w
+}
+
+test "type constructors and compiled tuple types" {
+    provide { std.sys.Host } {
+        let w = extra_test_world()?
+        let int_ty = extra_test_app(extra_test_core_named("FSharp.Core", "int"), Vec.new<TType>(), .WithoutNull)
+        let str_ty = extra_test_app(extra_test_core_named("FSharp.Core", "string"), Vec.new<TType>(), .WithoutNull)
+        let bool_ty = extra_test_app(extra_test_core_named("FSharp.Core", "bool"), Vec.new<TType>(), .WithoutNull)
+
+        // forall constructors.
+        let f_empty = mk_forall_ty_if_needed(Vec.new<u32>(), int_ty.clone())
+        assert type_equiv(w, f_empty, int_ty.clone())
+        let f_some = mk_forall_ty_if_needed(extra_test_vec1(5u32), int_ty.clone())
+        match f_some {
+            .Forall { typars, body } => {
+                assert typars[0u64] == 5u32
+                assert type_equiv(w, body.get().clone(), int_ty.clone())
+            }
+            _ => assert false
+        }
+        let f_direct = mk_forall_ty(extra_test_vec2(1u32, 2u32), int_ty.clone())
+        match f_direct {
+            .Forall { typars, .. } => assert typars.len() == 2u64
+            _ => assert false
+        }
+
+        // iterated function type: int -> string -> bool.
+        let domains = extra_test_vec2(int_ty.clone(), str_ty.clone())
+        let fun2 = mk_iterated_fun_ty(w, domains, bool_ty.clone())
+        match strip_fun_ty(w, fun2) {
+            (args, ret) => {
+                assert args.len() == 2u64
+                assert type_equiv(w, args[0u64].clone(), int_ty.clone())
+                assert type_equiv(w, args[1u64].clone(), str_ty.clone())
+                assert type_equiv(w, ret, bool_ty.clone())
+            }
+        }
+
+        // byref helper constructors.
+        let byref2 = mk_byref2_ty(w, int_ty.clone(), str_ty.clone())
+        match byref2 {
+            .App { tcref, tinst, nullness } => {
+                assert extra_test_ref_name(tcref) == "byref`2"
+                assert tinst.len() == 2u64
+                assert nullness is .WithoutNull
+            }
+            _ => assert false
+        }
+        let binfer = mk_byref_ty_with_inference(w, int_ty.clone(), str_ty.clone())
+        match binfer {
+            .App { tcref, .. } => assert extra_test_ref_name(tcref) == "byref`2"
+            _ => assert false
+        }
+        let inref = mk_in_byref_ty(w, int_ty.clone())
+        match inref {
+            .App { tcref, tinst, .. } => {
+                assert extra_test_ref_name(tcref) == "inref`1"
+                assert tinst.len() == 1u64
+            }
+            _ => assert false
+        }
+        let outref = mk_out_byref_ty(w, int_ty.clone())
+        match outref {
+            .App { tcref, .. } => assert extra_test_ref_name(tcref) == "outref`1"
+            _ => assert false
+        }
+        let plain_byref = mk_byref_ty_with_flag(w, false, int_ty.clone())
+        match plain_byref {
+            .App { tcref, .. } => assert extra_test_ref_name(tcref) == "byref`1"
+            _ => assert false
+        }
+        let ro_byref = mk_byref_ty_with_flag(w, true, int_ty.clone())
+        match ro_byref {
+            .App { tcref, .. } => assert extra_test_ref_name(tcref) == "inref`1"
+            _ => assert false
+        }
+
+        // Compiled tuple types: 2-tuple, 8-tuple (nested Tuple1), outer 8/9.
+        let tup2 = mk_compiled_tuple_ty(w, false, extra_test_vec2(int_ty.clone(), str_ty.clone()))
+        match tup2 {
+            .App { tcref, tinst, .. } => {
+                assert extra_test_ref_name(tcref) == "Tuple`2"
+                assert tinst.len() == 2u64
+            }
+            _ => assert false
+        }
+        let st_tup2 = mk_compiled_tuple_ty(w, true, extra_test_vec2(int_ty.clone(), str_ty.clone()))
+        match st_tup2 {
+            .App { tcref, .. } => assert extra_test_ref_name(tcref) == "ValueTuple`2"
+            _ => assert false
+        }
+        let e8 = Vec.with_capacity<TType>(8u64)
+        e8.push(int_ty.clone())
+        e8.push(str_ty.clone())
+        e8.push(bool_ty.clone())
+        e8.push(int_ty.clone())
+        e8.push(str_ty.clone())
+        e8.push(bool_ty.clone())
+        e8.push(int_ty.clone())
+        e8.push(str_ty.clone())
+        let tup8 = mk_compiled_tuple_ty(w, false, e8.clone())
+        match tup8 {
+            .App { tcref, tinst, .. } => {
+                assert extra_test_ref_name(tcref) == "Tuple`8"
+                assert tinst.len() == 8u64
+                match tinst[7u64] {
+                    .App { tcref: inner, tinst: inner_args, .. } => {
+                        assert extra_test_ref_name(inner) == "Tuple`1"
+                        assert inner_args.len() == 1u64
+                    }
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+        let outer8 = mk_outer_compiled_tuple_ty(w, true, e8.clone())
+        match outer8 {
+            .App { tcref, tinst, .. } => {
+                assert extra_test_ref_name(tcref) == "ValueTuple`8"
+                assert tinst.len() == 8u64
+                match tinst[7u64] {
+                    .App { tcref: inner, .. } => assert extra_test_ref_name(inner) == "ValueTuple`1"
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+        let e9 = Vec.with_capacity<TType>(9u64)
+        for t in e8 { e9.push(t.clone()) }
+        e9.push(int_ty.clone())
+        let outer9 = mk_outer_compiled_tuple_ty(w, false, e9)
+        match outer9 {
+            .App { tinst, .. } => {
+                assert tinst.len() == 8u64
+                match tinst[7u64] {
+                    .Tuple { is_struct, tys } => {
+                        assert !is_struct
+                        assert tys.len() == 2u64
+                    }
+                    _ => assert false
+                }
+            }
+            _ => assert false
+        }
+    }
+}
+
+test "type erasure, stripping and decomposition helpers" {
+    provide { std.sys.Host } {
+        let w = extra_test_world()?
+        let int_ty = extra_test_app(extra_test_core_named("FSharp.Core", "int"), Vec.new<TType>(), .WithoutNull)
+        let str_ty = extra_test_app(extra_test_core_named("FSharp.Core", "string"), Vec.new<TType>(), .WithoutNull)
+        let bool_ty = extra_test_app(extra_test_core_named("FSharp.Core", "bool"), Vec.new<TType>(), .WithoutNull)
+
+        let fun_ty = TType.Fun {
+            domain: Box.new(int_ty.clone())
+            range: Box.new(str_ty.clone())
+            nullness: .WithNull
+        }
+        // Measure erasure leaves functions alone; EraseAll compiles to FSharpFunc`2.
+        let keep_fun = strip_ty_eqns_and_measure_eqns(w, fun_ty.clone())
+        assert is_fun_type(w, keep_fun.clone())
+        let erased_fun = strip_ty_eqns_and_erase(w, true, fun_ty.clone())
+        match erased_fun {
+            .App { tcref, tinst, nullness } => {
+                assert extra_test_ref_name(tcref) == "FSharpFunc`2"
+                assert tinst.len() == 2u64
+                assert nullness is .WithNull
+            }
+            _ => assert false
+        }
+        assert is_fun_type(w, strip_ty_eqns_wrt_erasure(w, .EraseNone, fun_ty.clone()))
+        assert is_fun_type(w, strip_ty_eqns_wrt_erasure(w, .EraseMeasures, fun_ty.clone()))
+        match strip_ty_eqns_wrt_erasure(w, .EraseAll, fun_ty.clone()) {
+            .App { tcref, .. } => assert extra_test_ref_name(tcref) == "FSharpFunc`2"
+            _ => assert false
+        }
+
+        // Tuples compile to .NET tuples only under EraseAll.
+        let tup = TType.Tuple { is_struct: false, tys: extra_test_vec2(int_ty.clone(), str_ty.clone()) }
+        assert is_tuple_ty(w, strip_ty_eqns_wrt_erasure(w, .EraseMeasures, tup.clone()))
+        match strip_ty_eqns_wrt_erasure(w, .EraseAll, tup.clone()) {
+            .App { tcref, tinst, .. } => {
+                assert extra_test_ref_name(tcref) == "Tuple`2"
+                assert tinst.len() == 2u64
+            }
+            _ => assert false
+        }
+
+        // Measureable representation reduction (local entity with repr int).
+        let repr = extra_test_app(extra_test_core_named("FSharp.Core", "int"), Vec.new<TType>(), .WithoutNull)
+        let me = default_entity()
+        me.logical_name = "MeasureAlias".clone()
+        me.tycon_repr = .MeasureableRepr { ty: repr.clone() }
+        let me_id = add_entity_raw(mut w, me)
+        let me_ref = EntityRef.Local { id: me_id }
+        let mapp = extra_test_app(me_ref.clone(), Vec.new<TType>(), .WithNull)
+        let reduced = strip_ty_eqns_and_erase(w, false, mapp.clone())
+        assert is_app_ty(w, reduced.clone())
+        match reduced {
+            .App { tcref, nullness, .. } => {
+                assert extra_test_ref_name(tcref) == "Int32"
+                assert nullness is .WithNull
+            }
+            _ => assert false
+        }
+
+        // nativeptr<T> erases to ilsigptr<T> only under EraseAll.
+        let nativeptr = extra_test_core_named("FSharp.Core", "nativeptr`1")
+        if w.resolve_entity_id(nativeptr.clone()).is_some() {
+            let nptr_ty = extra_test_app(nativeptr, extra_test_vec1(int_ty.clone()), .Ambivalent)
+            let kept = strip_ty_eqns_and_measure_eqns(w, nptr_ty.clone())
+            match kept {
+                .App { tcref, .. } => assert extra_test_ref_name(tcref) == "nativeptr`1"
+                _ => assert false
+            }
+            let erased = strip_ty_eqns_and_erase(w, true, nptr_ty)
+            match erased {
+                .App { tcref, tinst, nullness } => {
+                    assert extra_test_ref_name(tcref) == "ilsigptr`1"
+                    assert tinst.len() == 1u64
+                    assert nullness is .Ambivalent
+                }
+                _ => assert false
+            }
+        }
+
+        // strip_exn_eqns follows exception abbreviations.
+        let e_target = extra_test_add_entity(mut w, "TargetExn")
+        let e_src = default_entity()
+        e_src.logical_name = "AliasExn".clone()
+        e_src.exn_info = .TExnAbbrevRepr { entity: e_target.clone() }
+        let e_src_id = add_entity_raw(mut w, e_src)
+        let e_src_ref = EntityRef.Local { id: e_src_id }
+        assert remap_entity_ref_eq(strip_exn_eqns(w, e_src_ref), e_target.clone())
+        assert remap_entity_ref_eq(strip_exn_eqns(w, e_target.clone()), e_target.clone())
+
+        // App/fun/typar/anon/measure decomposition.
+        let app_ty = extra_test_app(extra_test_core_named("FSharp.Core", "list`1"), extra_test_vec1(int_ty.clone()), .WithNull)
+        match try_app_ty(w, app_ty.clone()) {
+            .Some((tcref, tinst)) => {
+                assert extra_test_ref_name(tcref) == "list`1"
+                assert tinst.len() == 1u64
+            }
+            .None => assert false
+        }
+        assert try_tcref_of_app_ty(w, app_ty.clone()).is_some()
+        assert args_of_app_ty(w, app_ty.clone()).len() == 1u64
+        assert is_app_ty(w, app_ty.clone())
+        assert !is_app_ty(w, int_ty.clone()) == false
+        match dest_app_ty(w, app_ty) {
+            .Some((_, tinst)) => assert tinst.len() == 1u64
+            .None => assert false
+        }
+        match try_dest_fun_ty(w, fun_ty.clone()) {
+            .Some((d, r)) => {
+                assert type_equiv(w, d, int_ty.clone())
+                assert type_equiv(w, r, str_ty.clone())
+            }
+            .None => assert false
+        }
+        let var_ty = TType.Var { typar: 42u32, nullness: .WithoutNull }
+        match try_dest_typar_ty(w, var_ty.clone()) {
+            .Some(id) => assert id == 42u32
+            .None => assert false
+        }
+        match try_dest_typar_ty(w, int_ty.clone()) {
+            .Some(_) => assert false
+            .None => ()
+        }
+        let m_ty = TType.Measure { measure: Measure.Const { entity: extra_test_core_named("FSharp.Core", "int") } }
+        assert is_measure_ty(w, m_ty.clone())
+        match dest_measure_ty(w, m_ty.clone()) {
+            .Some(.Const { entity }) => assert extra_test_ref_name(entity) == "int"
+            _ => assert false
+        }
+        assert try_dest_anon_rec_ty(w, int_ty.clone()).is_none()
+        let anon_id = w.model.anon_infos.len().to_u32()
+        w.model.set_anon(anon_id, AnonInfoData {
+            assembly: "System.Runtime".clone()
+            is_struct: true
+            names: Vec.new<PIdent>()
+            stamp: w.model.new_stamp()
+        })
+        let anon_ty = TType.Anon { anon_info: anon_id, tys: extra_test_vec1(int_ty.clone()) }
+        match try_dest_anon_rec_ty(w, anon_ty.clone()) {
+            .Some((id, tys)) => {
+                assert id == anon_id
+                assert tys.len() == 1u64
+            }
+            .None => assert false
+        }
+        match dest_struct_anon_rec_ty(w, anon_ty.clone()) {
+            .Some(tys) => assert tys.len() == 1u64
+            .None => assert false
+        }
+        let anon_ref_id = w.model.anon_infos.len().to_u32()
+        w.model.set_anon(anon_ref_id, AnonInfoData {
+            assembly: "System.Runtime".clone()
+            is_struct: false
+            names: Vec.new<PIdent>()
+            stamp: w.model.new_stamp()
+        })
+        let anon_ref_ty = TType.Anon { anon_info: anon_ref_id, tys: extra_test_vec1(int_ty.clone()) }
+        assert dest_struct_anon_rec_ty(w, anon_ref_ty).is_none()
+        assert is_anon_rec_ty(w, anon_ty)
+
+        // Tuple/measure/ucase predicates.
+        let ref_tup = TType.Tuple { is_struct: false, tys: extra_test_vec1(int_ty.clone()) }
+        let st_tup = TType.Tuple { is_struct: true, tys: extra_test_vec1(int_ty.clone()) }
+        assert is_ref_tuple_ty(w, ref_tup.clone())
+        assert !is_ref_tuple_ty(w, st_tup.clone())
+        assert is_struct_tuple_ty(w, st_tup)
+        let uc = TType.Ucase {
+            ucref: UnionCaseRef { tycon: extra_test_core_named("FSharp.Core", "list`1"), case_name: "x".clone() }
+            tinst: extra_test_vec1(int_ty)
+        }
+        assert is_proven_union_case_ty(uc.clone())
+        assert !is_proven_union_case_ty(str_ty)
+
+        // Entity-based predicates.
+        let union_e = extra_test_add_typed_entity(mut w, "U", .Union, 0u64)
+        let struct_union_e = extra_test_add_typed_entity(mut w, "SU", .Union, 32u64)
+        let recd_e = extra_test_add_typed_entity(mut w, "R", .Record, 0u64)
+        let struct_recd_e = extra_test_add_typed_entity(mut w, "SR", .Record, 32u64)
+        let class_e = extra_test_add_typed_entity(mut w, "C", .Class, 0u64)
+        let struct_e = extra_test_add_typed_entity(mut w, "S", .Struct, 0u64)
+        let enum_e = extra_test_add_typed_entity(mut w, "E", .Enum, 0u64)
+        let hidden_e = extra_test_add_entity(mut w, "Hidden")
+        let u_ty = extra_test_app(union_e, Vec.new<TType>(), .WithoutNull)
+        let su_ty = extra_test_app(struct_union_e, Vec.new<TType>(), .WithoutNull)
+        let r_ty = extra_test_app(recd_e, Vec.new<TType>(), .WithoutNull)
+        let sr_ty = extra_test_app(struct_recd_e, Vec.new<TType>(), .WithoutNull)
+        let c_ty = extra_test_app(class_e, Vec.new<TType>(), .WithoutNull)
+        let s_ty = extra_test_app(struct_e, Vec.new<TType>(), .WithoutNull)
+        let e_ty = extra_test_app(enum_e, Vec.new<TType>(), .WithoutNull)
+        let h_ty = extra_test_app(hidden_e, Vec.new<TType>(), .WithoutNull)
+        assert is_union_ty(w, u_ty.clone())
+        assert !is_union_ty(w, r_ty.clone())
+        assert is_struct_union_ty(w, su_ty)
+        assert !is_struct_union_ty(w, u_ty.clone())
+        assert is_recd_ty(w, r_ty.clone())
+        assert !is_recd_ty(w, u_ty.clone())
+        assert is_repr_hidden_ty(w, h_ty.clone())
+        assert !is_repr_hidden_ty(w, u_ty.clone())
+        assert is_fsharp_obj_model_ty(w, c_ty.clone())
+        assert is_fsharp_obj_model_ty(w, s_ty.clone())
+        assert is_fsharp_obj_model_ty(w, e_ty.clone())
+        assert !is_fsharp_obj_model_ty(w, r_ty.clone())
+        assert !is_fsharp_obj_model_ty(w, u_ty.clone())
+        assert is_fsharp_struct_or_enum_ty(w, sr_ty.clone())
+        assert is_fsharp_struct_or_enum_ty(w, s_ty.clone())
+        assert is_fsharp_struct_or_enum_ty(w, e_ty.clone())
+        assert !is_fsharp_struct_or_enum_ty(w, u_ty.clone())
+        assert !is_fsharp_struct_or_enum_ty(w, r_ty.clone())
+        assert !is_fsharp_struct_or_enum_ty(w, c_ty)
+        assert is_fsharp_enum_ty(w, e_ty)
+        assert !is_fsharp_enum_ty(w, s_ty)
+    }
+}
+
+test "type modifications, quoted/seq/event helpers and array decomposition" {
+    provide { std.sys.Host } {
+        let w = extra_test_world()?
+        let int_ty = extra_test_app(extra_test_core_named("FSharp.Core", "int"), Vec.new<TType>(), .WithoutNull)
+        let str_ty = extra_test_app(extra_test_core_named("FSharp.Core", "string"), Vec.new<TType>(), .WithoutNull)
+        let bool_ty = extra_test_app(extra_test_core_named("FSharp.Core", "bool"), Vec.new<TType>(), .WithoutNull)
+
+        // try_nice_entity_ref_of_ty works for App and Measure.Const.
+        let list_ref = extra_test_core_named("FSharp.Core", "list`1")
+        let list_ty = extra_test_app(list_ref.clone(), extra_test_vec1(int_ty.clone()), .Ambivalent)
+        match try_nice_entity_ref_of_ty(w, list_ty.clone()) {
+            .Some(e) => assert remap_entity_ref_eq(e, list_ref.clone())
+            .None => assert false
+        }
+        let mconst_ty = TType.Measure { measure: Measure.Const { entity: list_ref.clone() } }
+        match try_nice_entity_ref_of_ty(w, mconst_ty) {
+            .Some(e) => assert remap_entity_ref_eq(e, list_ref.clone())
+            .None => assert false
+        }
+        assert try_nice_entity_ref_of_ty(w, TType.Tuple { is_struct: false, tys: Vec.new<TType>() }).is_none()
+
+        // strip_measures_from_ty filters unit-of-measure arguments.
+        let mt = TType.Measure { measure: Measure.Var { typar: 9u32 } }
+        let app3 = extra_test_app(list_ref.clone(), extra_test_vec3(int_ty.clone(), mt.clone(), str_ty.clone()), .WithNull)
+        let stripped = strip_measures_from_ty(w, app3)
+        match stripped {
+            .App { tcref, tinst, nullness } => {
+                assert remap_entity_ref_eq(tcref, list_ref.clone())
+                assert tinst.len() == 2u64
+                assert nullness is .WithNull
+            }
+            _ => assert false
+        }
+
+        // convert_to_type_with_metadata_if_possible converts tuple/fun, leaves others.
+        let tup = TType.Tuple { is_struct: false, tys: extra_test_vec2(int_ty.clone(), str_ty.clone()) }
+        match convert_to_type_with_metadata_if_possible(w, tup) {
+            .App { tcref, .. } => assert extra_test_ref_name(tcref) == "Tuple`2"
+            _ => assert false
+        }
+        let fun_ty = TType.Fun {
+            domain: Box.new(int_ty.clone())
+            range: Box.new(str_ty.clone())
+            nullness: .WithNull
+        }
+        match convert_to_type_with_metadata_if_possible(w, fun_ty) {
+            .App { tcref, nullness, .. } => {
+                assert extra_test_ref_name(tcref) == "FSharpFunc`2"
+                assert nullness is .WithoutNull
+            }
+            _ => assert false
+        }
+        let plain = convert_to_type_with_metadata_if_possible(w, list_ty.clone())
+        assert type_equiv(w, plain, list_ty)
+
+        // mk_any_tupled_ty / mk_ref_tupled_ty.
+        let t0 = mk_any_tupled_ty(w, false, Vec.new<TType>())
+        match t0 {
+            .App { tcref, .. } => assert extra_test_ref_name(tcref) == "unit"
+            _ => assert false
+        }
+        let t1 = mk_any_tupled_ty(w, false, extra_test_vec1(int_ty.clone()))
+        assert type_equiv(w, t1, int_ty.clone())
+        let t2 = mk_ref_tupled_ty(w, extra_test_vec2(int_ty.clone(), str_ty.clone()))
+        match t2 {
+            .Tuple { is_struct, tys } => {
+                assert !is_struct
+                assert tys.len() == 2u64
+            }
+            _ => assert false
+        }
+        let t2s = mk_any_tupled_ty(w, true, extra_test_vec2(int_ty.clone(), str_ty.clone()))
+        match t2s {
+            .Tuple { is_struct, .. } => assert is_struct
+            _ => assert false
+        }
+
+        // mk_method_ty: [int] -> [string,int] -> bool, curried.
+        let groups = extra_test_vec2(extra_test_vec1(int_ty.clone()), extra_test_vec2(str_ty.clone(), int_ty.clone()))
+        let meth = mk_method_ty(w, groups, bool_ty.clone())
+        let (domains, ret) = strip_fun_ty(w, meth)
+        assert domains.len() == 2u64
+        assert type_equiv(w, domains[0u64].clone(), int_ty.clone())
+        match domains[1u64].clone() {
+            .Tuple { is_struct, tys } => {
+                assert !is_struct
+                assert tys.len() == 2u64
+                assert type_equiv(w, tys[0u64].clone(), str_ty.clone())
+                assert type_equiv(w, tys[1u64].clone(), int_ty.clone())
+            }
+            _ => assert false
+        }
+        assert type_equiv(w, ret, bool_ty.clone())
+
+        // Array constructors and byte array.
+        let arr = mk_array_type(w, int_ty.clone())
+        match arr {
+            .App { tcref, tinst, nullness } => {
+                assert extra_test_ref_name(tcref) == "[]`1"
+                assert tinst.len() == 1u64
+                assert nullness is .WithoutNull
+            }
+            _ => assert false
+        }
+        let barr = mk_byte_array_ty(w)
+        match barr {
+            .App { tinst, .. } => match tinst[0u64] {
+                .App { tcref, .. } => assert extra_test_ref_name(tcref) == "byte"
+                _ => assert false
+            }
+            _ => assert false
+        }
+
+        // Quoted expression helpers.
+        let quoted = mk_quoted_expr_ty(w, int_ty.clone())
+        assert is_quoted_expr_ty(w, quoted.clone())
+        match dest_quoted_expr_ty(w, quoted) {
+            .Some(t) => assert type_equiv(w, t, int_ty.clone())
+            .None => assert false
+        }
+        let raw_q = mk_raw_quoted_expr_ty(w)
+        assert !is_quoted_expr_ty(w, raw_q)
+        assert is_quoted_expr_ty(w, int_ty.clone()) == false
+
+        // Event/observable/seq/enumerator/IList constructors.
+        let ev = mk_i_event_type(w, int_ty.clone(), str_ty.clone())
+        match ev {
+            .App { tcref, tinst, .. } => {
+                assert extra_test_ref_name(tcref) == "IEvent`2"
+                assert tinst.len() == 2u64
+            }
+            _ => assert false
+        }
+        let obs = mk_i_observable_type(w, int_ty.clone())
+        match obs {
+            .App { tcref, .. } => assert extra_test_ref_name(tcref) == "IObservable`1"
+            _ => assert false
+        }
+        let obsv = mk_i_observer_type(w, int_ty.clone())
+        match obsv {
+            .App { tcref, .. } => assert extra_test_ref_name(tcref) == "IObserver`1"
+            _ => assert false
+        }
+        let seq_ty = mk_seq_ty(w, int_ty.clone())
+        match seq_ty {
+            .App { tcref, .. } => assert extra_test_ref_name(tcref) == "seq`1"
+            _ => assert false
+        }
+        let enumr = mk_i_enumerator_ty(w, int_ty.clone())
+        match enumr {
+            .App { tcref, .. } => assert extra_test_ref_name(tcref) == "IEnumerator`1"
+            _ => assert false
+        }
+        let ilist = mk_system_collections_generic_ilist_ty(w, int_ty.clone())
+        match ilist {
+            .App { tcref, .. } => assert extra_test_ref_name(tcref) == "IList`1"
+            _ => assert false
+        }
+
+        // Array decomposition: 1D, 2D, non-array.
+        let arr1 = mk_array_ty(w, 1u64, .Ambivalent, int_ty.clone())
+        let arr2 = mk_array_ty(w, 2u64, .WithNull, int_ty.clone())
+        assert is_array_ty(w, arr1.clone())
+        assert is_array_1d_ty(w, arr1.clone())
+        assert is_array_ty(w, arr2.clone())
+        assert !is_array_1d_ty(w, arr2.clone())
+        match try_dest_array_ty(w, arr1) {
+            .Some((rank, elem)) => {
+                assert rank == 1u64
+                assert type_equiv(w, elem, int_ty.clone())
+            }
+            .None => assert false
+        }
+        match try_dest_array_ty(w, arr2) {
+            .Some((rank, elem)) => {
+                assert rank == 2u64
+                assert type_equiv(w, elem, int_ty.clone())
+            }
+            .None => assert false
+        }
+        assert try_dest_array_ty(w, list_ty).is_none()
+        assert !is_array_ty(w, int_ty)
+    }
+}

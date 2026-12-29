@@ -1,0 +1,33 @@
+q = ([1], [2; 3; 4])
+dequeue q = 1
+dequeue q = 3
+enqueue q = ([], [5])
+Microsoft.FSharp.Core.FSharpRef`1[Microsoft.FSharp.Core.FSharpOption`1[Microsoft.FSharp.Collections.FSharpList`1[System.Int32]]]
+JoinList_ExampleA1
+1 = 1
+JoinList_ExampleA2
+true = 1
+JoinList_ExampleA3
+true = 1
+true = 1
+true = 2
+js = [0; 1; 2; 3; 4]
+jmap (+1) js = [1; 2; 3; 4; 5]
+true = True
+true = True
+zs = [(1, 1); (2, 4); (3, 9); (4, 16)]
+unzip zs = ([1; 2; 3; 4], [1; 4; 9; 16])
+[1; 5; 9; 13; 17; 21; 25; 29; 33; 37]
+residue = 7!
+residue = 7!
+residue = 7!
+residue = 7!
+x = 4!
+x = 3!
+3 = 3!
+map(3) = Three
+hearts
+Hearts suit is red
+a
+Test Passed
+TEST PASSED OK

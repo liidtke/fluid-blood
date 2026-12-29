@@ -1,0 +1,208 @@
+/// Capturing reference and candidate compile/run outcomes for one corpus case.
+namespace fsdiff
+
+pub struct Config {
+    pub dotnet: str
+    pub run_dotnet: str
+    pub fsc: str
+    pub fsharp_core: str
+    pub flags_file: str
+    pub fsharp_root: str
+    pub oracle: str
+    pub candidate: str
+}
+
+pub fn Config.default() -> Config {
+    Config {
+        dotnet: "../fsharp/.dotnet/dotnet"
+        run_dotnet: "dotnet"
+        fsc: "../fsharp/artifacts/bin/fsc/Release/net11.0/fsc.dll"
+        fsharp_core: "/home/aldo/.nuget/packages/fsharp.core/10.1.405/lib/net10.0/FSharp.Core.dll"
+        flags_file: "corpus/reference-fsc-flags.txt"
+        fsharp_root: "../fsharp"
+        oracle: "tools/oracle/bin/Release/net10.0/oracle.dll"
+        candidate: "fsb"
+    }
+}
+
+pub struct Outcome {
+    pub compile_exit: str
+    pub compile_stdout: str
+    pub compile_stderr: str
+    pub accepted: bool
+    pub ran: bool
+    pub run_exit: str
+    pub run_stdout: str
+    pub run_stderr: str
+}
+
+pub fn exit_text(e: std.sys.Exit) -> str {
+    match e {
+        .Code { code } => "$code"
+        .Signal { number } => "signal:$number"
+        .Unknown => "unknown"
+    }
+}
+
+fn load_flags(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    let out = Vec.new<str>()
+    for line in text.lines() {
+        let a = line.trim()
+        if a.is_empty() { continue }
+        if a.ends_with(".AssemblyInfo.fs") || a.ends_with(".AssemblyAttributes.fs") { continue }
+        out.push(a.clone())
+    }
+    out
+}
+
+pub fn replace_all(s: str, from: str, to: str) -> str {
+    let out = ""
+    let parts = s.split(from)
+    let first = true
+    for p in parts {
+        if !first { out.push(to) }
+        first = false
+        out.push(p)
+    }
+    out
+}
+
+fn append_sources(mut argv: Vec<str>, c: Case) {
+    for s in c.sources {
+        argv.push(s.clone())
+    }
+}
+
+fn append_case_flags(mut argv: Vec<str>, cfg: Config, c: Case, flags: Vec<str>, out_path: str, refout_path: str) {
+    for f in flags {
+        if f == "{{SOURCES}}" {
+            for extra in c.extra_flags {
+                argv.push(extra.clone())
+            }
+            append_sources(mut argv, c)
+            continue
+        }
+        let a = replace_all(f, "{{OUT}}", out_path)
+        let b = replace_all(a, "{{REFOUT}}", refout_path)
+        let d = replace_all(b, "{{FSHARP_CORE}}", cfg.fsharp_core)
+        argv.push(d)
+    }
+}
+
+fn compile_argv(cfg: Config, dotnet_path: str, c: Case, flags: Vec<str>, out_path: str, refout_path: str, candidate: bool) -> Vec<str> {
+    let argv = Vec.with_capacity<str>(flags.len() + 16)
+    if candidate {
+        argv.push(cfg.candidate.clone())
+        argv.push("fsc")
+    } else {
+        argv.push(dotnet_path.clone())
+        argv.push(cfg.fsc.clone())
+    }
+    append_case_flags(mut argv, cfg, c, flags, out_path, refout_path)
+    argv
+}
+
+fn run_cmd(argv: Vec<str>, cwd: str, timeout_ns: u64) -> Option<std.sys.Output> needs { std.sys.Process } {
+    if argv.len() == 0 { return .None }
+    let cmd = std.sys.command(argv[0].clone())
+    cmd.args = Vec.new<str>()
+    for i in 1..argv.len() {
+        cmd.args.push(argv[i].clone())
+    }
+    cmd.cwd = cwd.clone()
+    cmd.timeout_ns = timeout_ns
+    try {
+        .Some(std.sys.Process.run_status(cmd)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+fn write_runtimeconfig(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let body = "{\"runtimeOptions\":{\"tfm\":\"net10.0\",\"framework\":{\"name\":\"Microsoft.NETCore.App\",\"version\":\"10.0.0\"},\"rollForward\":\"LatestMinor\"}}\n"
+    std.sys.Fs.write(path, std.bytes.of_str(body))?
+}
+
+fn workdir_for(c: Case) -> str {
+    let out = "corpus/work/"
+    out.push(c.safe_id())
+    out
+}
+
+/// Execute one corpus case, returning captured compile/run outcomes and leaving the work
+/// directory at `corpus/work/<safe-id>`.
+pub fn run_case(cfg: Config, c: Case, candidate: bool) -> Outcome needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let flags = load_flags(cfg.flags_file)?
+    let workdir = workdir_for(c)
+    if std.sys.Fs.exists(workdir)? {
+        std.sys.Fs.remove_tree(workdir)?
+    }
+    std.sys.Fs.make_dir_all(workdir)?
+    let out_rel = "$workdir/out.dll"
+    let refout_rel = "$workdir/ref.dll"
+    let out_rt = "$workdir/out.runtimeconfig.json"
+
+    let dotnet_abs = std.path.resolve(cfg.dotnet)?
+    let argv = compile_argv(cfg, dotnet_abs, c, flags, out_rel, refout_rel, candidate)
+    let compile = run_cmd(argv, "", 120_000_000_000)
+
+    let compile_exit = "io-error"
+    let compile_stdout = ""
+    let compile_stderr = ""
+    let accepted = false
+    match compile {
+        .Some(o) => {
+            compile_exit = exit_text(o.status)
+            compile_stdout = o.stdout.clone()
+            compile_stderr = o.stderr.clone()
+            accepted = match o.status {
+                .Code { code } => code == 0
+                _ => false
+            }
+        }
+        .None => ()
+    }
+
+    if !accepted || !c.run {
+        return Outcome {
+            compile_exit
+            compile_stdout
+            compile_stderr
+            accepted
+            ran: false
+            run_exit: ""
+            run_stdout: ""
+            run_stderr: ""
+        }
+    }
+
+    write_runtimeconfig(out_rt)?
+    std.sys.Fs.copy_file(cfg.fsharp_core, "$workdir/FSharp.Core.dll")?
+    let run_argv = Vec.with_capacity<str>(2)
+    run_argv.push(cfg.run_dotnet.clone())
+    run_argv.push("out.dll")
+    let run = run_cmd(run_argv, workdir, 60_000_000_000)
+    match run {
+        .Some(o) => Outcome {
+            compile_exit
+            compile_stdout
+            compile_stderr
+            accepted: true
+            ran: true
+            run_exit: exit_text(o.status)
+            run_stdout: o.stdout.clone()
+            run_stderr: o.stderr.clone()
+        }
+        .None => Outcome {
+            compile_exit
+            compile_stdout
+            compile_stderr
+            accepted: true
+            ran: false
+            run_exit: "io-error"
+            run_stdout: ""
+            run_stderr: ""
+        }
+    }
+}

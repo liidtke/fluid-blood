@@ -1,0 +1,543 @@
+/// Type remapping and instantiation (`TypedTreeOps.Remap.fs`): substitutes type
+/// parameters, remaps type constructor references, renames forall-bound typars,
+/// remaps constraints/trait solutions, and remaps slot signatures.
+namespace typed.tt
+
+pub struct Remap {
+    pub tpinst: Vec<(u32, TType)>
+    pub tycon_ref_remap: Vec<(EntityRef, EntityRef)>
+    pub remove_trait_solutions: bool
+}
+
+pub fn Remap.empty() -> Remap {
+    Remap {
+        tpinst: Vec.new<(u32, TType)>()
+        tycon_ref_remap: Vec.new<(EntityRef, EntityRef)>()
+        remove_trait_solutions: false
+    }
+}
+
+pub fn remap_add_tycon_ref(remap: Remap, from: EntityRef, to: EntityRef) -> Remap {
+    let out = Remap {
+        tpinst: remap.tpinst.clone()
+        tycon_ref_remap: remap.tycon_ref_remap.clone()
+        remove_trait_solutions: remap.remove_trait_solutions
+    }
+    out.tycon_ref_remap.push((from.clone(), to.clone()))
+    out
+}
+
+pub fn remap_is_empty(remap: Remap) -> bool {
+    remap.tpinst.len() == 0u64 && remap.tycon_ref_remap.len() == 0u64
+}
+
+pub fn mk_inst_remap(tpinst: Vec<(u32, TType)>) -> Remap {
+    Remap {
+        tpinst: tpinst.clone()
+        tycon_ref_remap: Vec.new<(EntityRef, EntityRef)>()
+        remove_trait_solutions: false
+    }
+}
+
+fn remap_nlr_eq(a: NonLocalName, b: NonLocalName) -> bool {
+    if a.assembly != b.assembly { return false }
+    if a.path.len() != b.path.len() { return false }
+    let i = 0u64
+    while i < a.path.len() {
+        if a.path[i] != b.path[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+pub fn remap_entity_ref_eq(a: EntityRef, b: EntityRef) -> bool {
+    match (a.clone(), b.clone()) {
+        (.Local { id: x }, .Local { id: y }) => x == y
+        (.NonLocal { nlr: x }, .NonLocal { nlr: y }) => remap_nlr_eq(x.clone(), y.clone())
+        _ => false
+    }
+}
+
+fn tpinst_find(tpinst: Vec<(u32, TType)>, typar: u32) -> Option<TType> {
+    let i = 0u64
+    while i < tpinst.len() {
+        if tpinst[i].0 == typar {
+            return Option.Some(tpinst[i].1.clone())
+        }
+        i += 1u64
+    }
+    Option.None
+}
+
+pub fn remap_tycon_ref(remap: Remap, tcref: EntityRef) -> EntityRef {
+    let i = remap.tycon_ref_remap.len()
+    while i > 0u64 {
+        i -= 1u64
+        let pair = remap.tycon_ref_remap[i]
+        if remap_entity_ref_eq(pair.0.clone(), tcref.clone()) {
+            return pair.1.clone()
+        }
+    }
+    tcref.clone()
+}
+
+fn remap_union_case_ref(remap: Remap, ucref: UnionCaseRef) -> UnionCaseRef {
+    let tycon = remap_tycon_ref(remap, ucref.tycon.clone())
+    UnionCaseRef { tycon, case_name: ucref.case_name.clone() }
+}
+
+fn remap_recd_field_ref(remap: Remap, rfref: RecdFieldRef) -> RecdFieldRef {
+    let tycon = remap_tycon_ref(remap, rfref.tycon.clone())
+    RecdFieldRef { tycon, field_name: rfref.field_name.clone() }
+}
+
+// ---------------------------------------------------------------------------
+// Type remapping
+// ---------------------------------------------------------------------------
+
+fn typar_is_measure_flag(flags: u32) -> bool {
+    (flags & 0x100u32) != 0u32
+}
+
+fn typar_solution_opt(w: ImportWorld, id: u32) -> Option<TType> {
+    if id.to_u64() >= w.model.typars.len() { return Option.None }
+    w.model.typar(id).solution.clone()
+}
+
+fn generalized_typar_ty(w: ImportWorld, new_id: u32, old_flags: u32) -> TType {
+    if typar_is_measure_flag(old_flags) {
+        TType.Measure { measure: Measure.Var { typar: new_id } }
+    } else {
+        TType.Var { typar: new_id, nullness: known_without_null(w) }
+    }
+}
+
+/// Copies bound typars, extends the remap with their fresh generalized
+/// variables, and remaps each copied typar's constraints through the extended
+/// remap. `keep_attribs` mirrors `remapTypeFull` keeping/remapping attributes.
+fn copy_and_remap_and_bind_typars(
+    mut w: ImportWorld,
+    remap: Remap,
+    tps: Vec<u32>,
+    keep_attribs: bool,
+) -> (Vec<u32>, Remap) {
+    if tps.len() == 0u64 {
+        return (Vec.new<u32>(), remap.clone())
+    }
+    let new_ids = Vec.with_capacity<u32>(tps.len())
+    let old_datas = Vec.with_capacity<TyparData>(tps.len())
+    let i = 0u64
+    while i < tps.len() {
+        let old_id = tps[i]
+        let old = w.model.typar(old_id)
+        let new_id = w.model.typars.len().to_u32()
+        let copy = default_typar()
+        copy.id = old.id.clone()
+        copy.attribs = if keep_attribs { old.attribs.clone() } else { Vec.new<Attrib>() }
+        copy.flags = old.flags
+        copy.constraints = old.constraints.clone()
+        copy.xmldoc = old.xmldoc.clone()
+        copy.stamp = w.model.new_stamp()
+        copy.is_contravariant = old.is_contravariant
+        copy.solution = old.solution.clone()
+        w.model.set_typar(new_id, copy)
+        new_ids.push(new_id)
+        old_datas.push(old)
+        i += 1u64
+    }
+    let new_tpinst = Vec.with_capacity<(u32, TType)>(remap.tpinst.len() + new_ids.len())
+    let k = 0u64
+    while k < new_ids.len() {
+        let old_flags = old_datas[k].flags
+        new_tpinst.push((tps[k], generalized_typar_ty(w, new_ids[k], old_flags)))
+        k += 1u64
+    }
+    for pair in remap.tpinst {
+        new_tpinst.push((pair.0, pair.1.clone()))
+    }
+    let inner = Remap {
+        tpinst: new_tpinst
+        tycon_ref_remap: remap.tycon_ref_remap.clone()
+        remove_trait_solutions: remap.remove_trait_solutions
+    }
+    // Rebind constraints now that the fresh typars are in scope.
+    let j = 0u64
+    while j < new_ids.len() {
+        let constraints = remap_typar_constraints_aux(mut w, inner.clone(), old_datas[j].constraints.clone(), keep_attribs)
+        let new_id = new_ids[j]
+        let mut_tp = w.model.typar(new_id)
+        mut_tp.constraints = constraints
+        w.model.set_typar(new_id, mut_tp)
+        j += 1u64
+    }
+    (new_ids, inner)
+}
+
+fn remap_type_aux(
+    mut w: ImportWorld,
+    remap: Remap,
+    ty: TType,
+    keep_attribs: bool,
+) -> TType {
+    let ty = strip_typar_eqns(w, ty)
+    match move ty {
+        .Var { typar, nullness } => {
+            match tpinst_find(remap.tpinst.clone(), typar) {
+                .Some(res) => add_nullness_to_ty(w, res.clone(), nullness)
+                .None => TType.Var { typar, nullness }
+            }
+        }
+        .App { tcref, tinst, nullness } => {
+            let mapped = remap_tycon_ref(remap.clone(), tcref.clone())
+            let tinst_r = remap_types_aux(mut w, remap.clone(), tinst, keep_attribs)
+            TType.App { tcref: mapped, tinst: tinst_r, nullness }
+        }
+        .Ucase { ucref, tinst } => {
+            let ucref_r = remap_union_case_ref(remap.clone(), ucref.clone())
+            let tinst_r = remap_types_aux(mut w, remap.clone(), tinst, keep_attribs)
+            TType.Ucase { ucref: ucref_r, tinst: tinst_r }
+        }
+        .Anon { anon_info, tys } => {
+            let tys_r = remap_types_aux(mut w, remap.clone(), tys, keep_attribs)
+            TType.Anon { anon_info, tys: tys_r }
+        }
+        .Tuple { is_struct, tys } => {
+            let tys_r = remap_types_aux(mut w, remap.clone(), tys, keep_attribs)
+            TType.Tuple { is_struct, tys: tys_r }
+        }
+        .Fun { domain, range, nullness } => {
+            let dom_r = remap_type_aux(mut w, remap.clone(), domain.get().clone(), keep_attribs)
+            let rng_r = remap_type_aux(mut w, remap.clone(), range.get().clone(), keep_attribs)
+            TType.Fun { domain: Box.new(dom_r), range: Box.new(rng_r), nullness }
+        }
+        .Forall { typars, body } => {
+            let (typars_r, inner) = copy_and_remap_and_bind_typars(mut w, remap.clone(), typars.clone(), keep_attribs)
+            let body_r = remap_type_aux(mut w, inner, body.get().clone(), keep_attribs)
+            TType.Forall { typars: typars_r, body: Box.new(body_r) }
+        }
+        .Measure { measure } => {
+            let m_r = remap_measure_aux(mut w, remap.clone(), measure, keep_attribs)
+            TType.Measure { measure: m_r }
+        }
+    }
+}
+
+fn remap_types_aux(
+    mut w: ImportWorld,
+    remap: Remap,
+    tys: Vec<TType>,
+    keep_attribs: bool,
+) -> Vec<TType> {
+    let out = Vec.with_capacity<TType>(tys.len())
+    for t in tys {
+        out.push(remap_type_aux(mut w, remap.clone(), t.clone(), keep_attribs))
+    }
+    out
+}
+
+fn remap_measure_aux(
+    mut w: ImportWorld,
+    remap: Remap,
+    m: Measure,
+    keep_attribs: bool,
+) -> Measure {
+    match m.clone() {
+        .One => .One
+        .Const { entity } => {
+            let mapped = remap_tycon_ref(remap.clone(), entity)
+            Measure.Const { entity: mapped }
+        }
+        .Prod { left, right } => {
+            let l = remap_measure_aux(mut w, remap.clone(), left.get().clone(), keep_attribs)
+            let r = remap_measure_aux(mut w, remap.clone(), right.get().clone(), keep_attribs)
+            Measure.Prod { left: Box.new(l), right: Box.new(r) }
+        }
+        .Inv { arg } => {
+            let a = remap_measure_aux(mut w, remap.clone(), arg.get().clone(), keep_attribs)
+            Measure.Inv { arg: Box.new(a) }
+        }
+        .RationalPower { arg, power } => {
+            let a = remap_measure_aux(mut w, remap.clone(), arg.get().clone(), keep_attribs)
+            Measure.RationalPower { arg: Box.new(a), power }
+        }
+        .Var { typar } => {
+            match typar_solution_opt(w, typar) {
+                .Some(sol) => match sol.clone() {
+                    .Measure { measure } => remap_measure_aux(mut w, remap.clone(), measure, keep_attribs)
+                    _ => Measure.Var { typar }
+                }
+                .None => match tpinst_find(remap.tpinst.clone(), typar) {
+                    .Some(t) => match t.clone() {
+                        .Measure { measure } => remap_measure_aux(mut w, remap.clone(), measure, keep_attribs)
+                        _ => Measure.Var { typar }
+                    }
+                    .None => Measure.Var { typar }
+                }
+            }
+        }
+    }
+}
+
+pub fn remap_type(mut w: ImportWorld, remap: Remap, ty: TType) -> TType {
+    if remap_is_empty(remap) { return ty.clone() }
+    remap_type_aux(mut w, remap, ty, false)
+}
+
+pub fn remap_types(mut w: ImportWorld, remap: Remap, tys: Vec<TType>) -> Vec<TType> {
+    if remap_is_empty(remap) { return tys.clone() }
+    remap_types_aux(mut w, remap, tys, false)
+}
+
+pub fn remap_type_full(mut w: ImportWorld, remap: Remap, ty: TType) -> TType {
+    if remap_is_empty(remap) { return ty.clone() }
+    remap_type_aux(mut w, remap, ty, true)
+}
+
+// ---------------------------------------------------------------------------
+// Trait info and constraints
+// ---------------------------------------------------------------------------
+
+fn remap_option_type(mut w: ImportWorld, remap: Remap, t: Option<TType>, keep_attribs: bool) -> Option<TType> {
+    match t {
+        .None => Option.None
+        .Some(x) => Option.Some(remap_type_aux(mut w, remap, x.clone(), keep_attribs))
+    }
+}
+
+fn remap_trait_solution(
+    mut w: ImportWorld,
+    remap: Remap,
+    sol: TraitConstraintSln,
+    keep_attribs: bool,
+) -> TraitConstraintSln {
+    match sol.clone() {
+        .IlMethSln { ty, ext_opt, il_method_ref, minst, static_ty_opt } => {
+            let ty_r = remap_type_aux(mut w, remap.clone(), ty.clone(), keep_attribs)
+            let minst_r = remap_types_aux(mut w, remap.clone(), minst.clone(), keep_attribs)
+            let static_r = remap_option_type(mut w, remap.clone(), static_ty_opt.clone(), keep_attribs)
+            TraitConstraintSln.IlMethSln {
+                ty: ty_r
+                ext_opt: ext_opt.clone()
+                il_method_ref: il_method_ref.clone()
+                minst: minst_r
+                static_ty_opt: static_r
+            }
+        }
+        .FsMethSln { ty, vref, minst, static_ty_opt } => {
+            let ty_r = remap_type_aux(mut w, remap.clone(), ty.clone(), keep_attribs)
+            let minst_r = remap_types_aux(mut w, remap.clone(), minst.clone(), keep_attribs)
+            let static_r = remap_option_type(mut w, remap.clone(), static_ty_opt.clone(), keep_attribs)
+            TraitConstraintSln.FsMethSln {
+                ty: ty_r
+                vref: vref.clone()
+                minst: minst_r
+                static_ty_opt: static_r
+            }
+        }
+        .BuiltInSln => TraitConstraintSln.BuiltInSln
+        .ClosedExprSln { expr } => TraitConstraintSln.ClosedExprSln { expr: Box.new(expr.get().clone()) }
+        .FsRecdFieldSln { tinst, rfref, is_set_prop } => {
+            let tinst_r = remap_types_aux(mut w, remap.clone(), tinst.clone(), keep_attribs)
+            let rfref_r = remap_recd_field_ref(remap.clone(), rfref.clone())
+            TraitConstraintSln.FsRecdFieldSln {
+                tinst: tinst_r
+                rfref: rfref_r
+                is_set_prop
+            }
+        }
+        .FsAnonRecdFieldSln { anon_info, tinst, index } => {
+            let tinst_r = remap_types_aux(mut w, remap.clone(), tinst.clone(), keep_attribs)
+            TraitConstraintSln.FsAnonRecdFieldSln {
+                anon_info
+                tinst: tinst_r
+                index
+            }
+        }
+    }
+}
+
+pub fn remap_trait_info(
+    mut w: ImportWorld,
+    remap: Remap,
+    info: TraitConstraintInfo,
+    keep_attribs: bool,
+) -> TraitConstraintInfo {
+    let support_tys = remap_types_aux(mut w, remap.clone(), info.support_tys.clone(), keep_attribs)
+    let obj_and_arg_tys = remap_types_aux(mut w, remap.clone(), info.obj_and_arg_tys.clone(), keep_attribs)
+    let return_ty = remap_option_type(mut w, remap.clone(), info.return_ty.clone(), keep_attribs)
+    let solution: Option<TraitConstraintSln> = if remap.remove_trait_solutions {
+        Option.None
+    } else {
+        match info.solution.clone() {
+            .None => Option.None
+            .Some(sln) => Option.Some(remap_trait_solution(mut w, remap.clone(), sln, keep_attribs))
+        }
+    }
+    TraitConstraintInfo {
+        support_tys
+        member_name: info.member_name.clone()
+        member_flags: info.member_flags.clone()
+        obj_and_arg_tys
+        return_ty
+        solution
+    }
+}
+
+fn remap_typar_constraints_aux(
+    mut w: ImportWorld,
+    remap: Remap,
+    cs: Vec<TyparConstraint>,
+    keep_attribs: bool,
+) -> Vec<TyparConstraint> {
+    let out = Vec.with_capacity<TyparConstraint>(cs.len())
+    for c in cs {
+        let mapped = match c.clone() {
+            .CoercesTo { ty } => TyparConstraint.CoercesTo {
+                ty: remap_type_aux(mut w, remap.clone(), ty.clone(), keep_attribs)
+            }
+            .DefaultsTo { priority, ty } => TyparConstraint.DefaultsTo {
+                priority
+                ty: remap_type_aux(mut w, remap.clone(), ty.clone(), keep_attribs)
+            }
+            .MayResolveMember { info } => TyparConstraint.MayResolveMember {
+                info: remap_trait_info(mut w, remap.clone(), info.clone(), keep_attribs)
+            }
+            .IsEnum { ty } => TyparConstraint.IsEnum {
+                ty: remap_type_aux(mut w, remap.clone(), ty.clone(), keep_attribs)
+            }
+            .IsDelegate { aty, bty } => TyparConstraint.IsDelegate {
+                aty: remap_type_aux(mut w, remap.clone(), aty.clone(), keep_attribs)
+                bty: remap_type_aux(mut w, remap.clone(), bty.clone(), keep_attribs)
+            }
+            .SimpleChoice { tys } => TyparConstraint.SimpleChoice {
+                tys: remap_types_aux(mut w, remap.clone(), tys.clone(), keep_attribs)
+            }
+            .SupportsNull => TyparConstraint.SupportsNull
+            .NotSupportsNull => TyparConstraint.NotSupportsNull
+            .IsNonNullableStruct => TyparConstraint.IsNonNullableStruct
+            .IsReferenceType => TyparConstraint.IsReferenceType
+            .RequiresDefaultConstructor => TyparConstraint.RequiresDefaultConstructor
+            .SupportsComparison => TyparConstraint.SupportsComparison
+            .SupportsEquality => TyparConstraint.SupportsEquality
+            .IsUnmanaged => TyparConstraint.IsUnmanaged
+            .AllowsRefStruct => TyparConstraint.AllowsRefStruct
+        }
+        out.push(mapped)
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Entry points for "typar -> TType" instantiation and slot signatures
+// ---------------------------------------------------------------------------
+
+pub fn inst_type(mut w: ImportWorld, tpinst: Vec<(u32, TType)>, ty: TType) -> TType {
+    if tpinst.len() == 0u64 { return ty.clone() }
+    remap_type_aux(mut w, mk_inst_remap(tpinst), ty, false)
+}
+
+pub fn inst_types(mut w: ImportWorld, tpinst: Vec<(u32, TType)>, tys: Vec<TType>) -> Vec<TType> {
+    if tpinst.len() == 0u64 { return tys.clone() }
+    remap_types_aux(mut w, mk_inst_remap(tpinst), tys, false)
+}
+
+pub fn inst_trait(
+    mut w: ImportWorld,
+    tpinst: Vec<(u32, TType)>,
+    info: TraitConstraintInfo,
+) -> TraitConstraintInfo {
+    if tpinst.len() == 0u64 { return info.clone() }
+    remap_trait_info(mut w, mk_inst_remap(tpinst), info, false)
+}
+
+pub fn inst_typar_constraints(
+    mut w: ImportWorld,
+    tpinst: Vec<(u32, TType)>,
+    cs: Vec<TyparConstraint>,
+) -> Vec<TyparConstraint> {
+    if tpinst.len() == 0u64 { return cs.clone() }
+    remap_typar_constraints_aux(mut w, mk_inst_remap(tpinst), cs, false)
+}
+
+fn remap_param(mut w: ImportWorld, remap: Remap, p: SlotParam, keep_attribs: bool) -> SlotParam {
+    if remap_is_empty(remap) { return p.clone() }
+    SlotParam {
+        param_name: p.param_name.clone()
+        param_type: remap_type_aux(mut w, remap.clone(), p.param_type.clone(), keep_attribs)
+        is_in: p.is_in
+        is_out: p.is_out
+        is_optional: p.is_optional
+        attributes: p.attributes.clone()
+    }
+}
+
+pub fn remap_slot_sig(
+    mut w: ImportWorld,
+    remap: Remap,
+    ss: SlotSig,
+    keep_attribs: bool,
+) -> SlotSig {
+    if remap_is_empty(remap) { return ss.clone() }
+    let declaring_type = remap_type_aux(mut w, remap.clone(), ss.declaring_type.clone(), keep_attribs)
+    let (class_typars, inner1) = copy_and_remap_and_bind_typars(
+        mut w,
+        remap.clone(),
+        ss.class_typars.clone(),
+        keep_attribs
+    )
+    let (method_typars, inner2) = copy_and_remap_and_bind_typars(
+        mut w,
+        inner1,
+        ss.method_typars.clone(),
+        keep_attribs
+    )
+    let formal_params = Vec.with_capacity<Vec<SlotParam>>(ss.formal_params.len())
+    for group in ss.formal_params {
+        let g = Vec.with_capacity<SlotParam>(group.len())
+        for p in group {
+            g.push(remap_param(mut w, inner2.clone(), p.clone(), keep_attribs))
+        }
+        formal_params.push(g)
+    }
+    let formal_return: Option<TType> = match ss.formal_return.clone() {
+        .None => Option.None
+        .Some(r) => Option.Some(remap_type_aux(mut w, inner2.clone(), r, keep_attribs))
+    }
+    SlotSig {
+        method_name: ss.method_name.clone()
+        declaring_type
+        class_typars
+        method_typars
+        formal_params
+        formal_return
+    }
+}
+
+pub fn inst_slot_sig(mut w: ImportWorld, tpinst: Vec<(u32, TType)>, ss: SlotSig) -> SlotSig {
+    remap_slot_sig(mut w, mk_inst_remap(tpinst), ss, false)
+}
+
+pub fn copy_slot_sig(mut w: ImportWorld, ss: SlotSig) -> SlotSig {
+    remap_slot_sig(mut w, Remap.empty(), ss, false)
+}
+
+pub fn mk_typar_inst(typars: Vec<u32>, tyargs: Vec<TType>) -> Vec<(u32, TType)> {
+    let out = Vec.with_capacity<(u32, TType)>(typars.len())
+    let n = if typars.len() < tyargs.len() { typars.len() } else { tyargs.len() }
+    let i = 0u64
+    while i < n {
+        out.push((typars[i], tyargs[i].clone()))
+        i += 1u64
+    }
+    out
+}
+
+pub fn mk_tycon_inst(w: ImportWorld, tcref: EntityRef, tinst: Vec<TType>) -> Vec<(u32, TType)> {
+    match resolve_entity_ref_id(w, tcref, 0i64) {
+        .Some(id) => {
+            let tps = w.model.entity(id).typars
+            mk_typar_inst(tps, tinst)
+        }
+        .None => Vec.new<(u32, TType)>()
+    }
+}

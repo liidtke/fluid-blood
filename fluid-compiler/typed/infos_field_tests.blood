@@ -1,0 +1,136 @@
+/// Tests for IL field info wrappers.
+namespace typed.tt
+
+fn if_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn if_test_world() -> ImportWorld needs { std.sys.Host } fails { std.sys.IoError, PickleError, ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = unpack_signature(res)?
+    let w = ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    w
+}
+
+fn if_test_il_tref(name: str) -> il.ILTypeRef {
+    il.ILTypeRef {
+        scope: .Assembly {
+            assembly_ref: il.ILAssemblyRef {
+                name: "System.Runtime".clone()
+                hash: Option.None
+                public_key: Option.None
+                retargetable: false
+                version: Option.None
+                locale: Option.None
+            }
+        }
+        enclosing: Vec.new<str>()
+        name: name.clone()
+    }
+}
+
+fn if_test_il_type(name: str, boxed: bool) -> il.ILType {
+    let spec = il.ILTypeSpec { type_ref: if_test_il_tref(name), generic_args: Vec.new<il.ILType>() }
+    if boxed { il.ILType.Boxed { spec } } else { il.ILType.Value { spec } }
+}
+
+fn if_test_sys_ty(w: ImportWorld, name: str) -> TType fails { ImportError } {
+    let tref = import_il_type_ref(w, if_test_il_tref(name))?
+    TType.App { tcref: tref, tinst: Vec.new<TType>(), nullness: .Ambivalent }
+}
+
+fn if_test_import_il(w: ImportWorld, name: str) -> TType fails { ImportError } {
+    let scope = w.assemblies[1u64].scope
+    import_il_type_rescoped(w, scope, Vec.new<TType>(), if_test_il_type(name, false))?
+}
+
+test "IL field info lookup, flags, literal and type" {
+    provide { std.sys.Host } {
+        let w = if_test_world()?
+        let int_ty = if_test_sys_ty(w, "System.Int32")?
+        let int_imported = if_test_import_il(w, "System.Int32")?
+        let str_ty = if_test_sys_ty(w, "System.String")?
+        let str_imported = import_il_type_rescoped(
+            w,
+            w.assemblies[1u64].scope,
+            Vec.new<TType>(),
+            if_test_il_type("System.String", true)
+        )?
+
+        let all_int_fields = il_field_infos_of_type(w, int_ty.clone())?
+        assert all_int_fields.len() == 3u64
+
+        let maxv_opt = il_field_info_of_type_field(w, int_ty.clone(), "MaxValue".clone())?
+        match maxv_opt {
+            .Some(f) => {
+                assert ILFieldInfo.field_name(f.clone()) == "MaxValue"
+                assert ILFieldInfo.is_static(f.clone())
+                assert ILFieldInfo.is_literal(f.clone())
+                assert !ILFieldInfo.is_init_only(f.clone())
+                assert !ILFieldInfo.is_special_name(f.clone())
+                assert ILFieldInfo.is_value_type(f.clone())
+                match ILFieldInfo.literal_value(f.clone()) {
+                    .Some(.Int32 { value }) => assert value == 2147483647i32
+                    _ => assert false
+                }
+                match ILFieldInfo.field_type(w, f.clone())? {
+                    ft => assert type_equiv(w, ft, int_imported.clone())
+                }
+                match ILFieldInfo.apparent_enclosing_type(f.clone()) {
+                    t => assert type_equiv(w, t, int_ty.clone())
+                }
+                match ILFieldInfo.il_field_ref(w, f.clone()) {
+                    fref => {
+                        assert fref.name == "MaxValue"
+                        assert fref.declaring_type_ref.name == "System.Int32"
+                    }
+                }
+                let refs = ILFieldInfo.declaring_tycon_ref(w, f.clone())
+                match int_ty.clone() {
+                    .App { tcref, .. } => assert remap_entity_ref_eq(refs, tcref)
+                    _ => assert false
+                }
+                assert ILFieldInfo.il_type_ref(f.clone()).name == "System.Int32"
+                match ILFieldInfo.scope_ref(f.clone()) {
+                    .Assembly { assembly_ref } => assert assembly_ref.name == "System.Runtime"
+                    _ => assert false
+                }
+                assert ILFieldInfo.type_inst(w, f.clone()).len() == 0u64
+                assert il_field_info_same_definition(f.clone(), f.clone())
+                match il_field_info_of_type_field(w, int_ty.clone(), "MinValue".clone())? {
+                    .Some(other) => assert !il_field_info_same_definition(f, other)
+                    .None => assert false
+                }
+            }
+            .None => assert false
+        }
+
+        // String.Empty is a static readonly (init-only) non-literal reference field.
+        match il_field_info_of_type_field(w, str_ty.clone(), "Empty".clone())? {
+            .Some(f) => {
+                assert ILFieldInfo.is_static(f.clone())
+                assert ILFieldInfo.is_init_only(f.clone())
+                assert !ILFieldInfo.is_literal(f.clone())
+                assert ILFieldInfo.literal_value(f.clone()).is_none()
+                match ILFieldInfo.field_type(w, f.clone())? {
+                    ft => assert type_equiv(w, ft, str_imported.clone())
+                }
+                match ILFieldInfo.apparent_enclosing_type(f.clone()) {
+                    t => assert type_equiv(w, t, str_ty.clone())
+                }
+                assert !ILFieldInfo.is_value_type(f)
+            }
+            .None => assert false
+        }
+
+        // Missing field and missing metadata.
+        assert il_field_info_of_type_field(w, str_ty, "NoSuchField".clone())?.is_none()
+        assert il_field_info_of_type_field(w, TType.Var { typar: 0u32, nullness: .WithoutNull }, "X".clone())?.is_none()
+        assert il_field_infos_of_type(w, TType.Var { typar: 0u32, nullness: .WithoutNull })?.len() == 0u64
+    }
+}

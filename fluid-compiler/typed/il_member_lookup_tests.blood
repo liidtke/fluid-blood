@@ -1,0 +1,84 @@
+/// Tests for core IL type member lookup.
+namespace typed.tt
+
+fn iml_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn iml_test_il_tref(name: str) -> il.ILTypeRef {
+    il.ILTypeRef {
+        scope: .Assembly {
+            assembly_ref: il.ILAssemblyRef {
+                name: "System.Runtime".clone()
+                hash: Option.None
+                public_key: Option.None
+                retargetable: false
+                version: Option.None
+                locale: Option.None
+            }
+        }
+        enclosing: Vec.new<str>()
+        name: name.clone()
+    }
+}
+
+fn iml_test_sys_ty(w: ImportWorld, name: str) -> TType fails { ImportError } {
+    let tref = import_il_type_ref(w, iml_test_il_tref(name.clone()))?
+    TType.App { tcref: tref, tinst: Vec.new<TType>(), nullness: .Ambivalent }
+}
+
+test "IL member lookup returns methods, properties, events and fields" {
+    provide { std.sys.Host } {
+        let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+        let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+        let u = unpack_signature(res)?
+        let w = ImportWorld.from_fsharp_core(move u, res.scope)
+        let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+        let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+
+        let str_ty = iml_test_sys_ty(w, "System.String")?
+        match get_il_type_members_all(mut w, str_ty.clone())? {
+            .Some(m) => {
+                assert il_type_info_name(m.il_type_info.clone()) == "System.String"
+                assert m.methods.len() > 10u64
+                assert m.properties.len() >= 2u64
+                assert m.fields.len() == 1u64
+                assert m.fields[0u64].il_field_def.name == "Empty"
+                assert il_type_members_methods_named(m.clone(), "Substring".clone()).len() > 0u64
+                assert il_type_members_properties_named(m.clone(), "Length".clone()).len() == 1u64
+                assert il_type_members_properties_named(m.clone(), "Missing".clone()).len() == 0u64
+                assert il_type_members_fields_named(m.clone(), "Empty".clone()).len() == 1u64
+                assert il_type_members_static_methods(m.clone()).len() > 0u64
+                assert il_type_members_instance_methods(m.clone()).len() > 0u64
+                assert il_type_members_constructors(w, m.clone()).len() > 0u64
+            }
+            .None => assert false
+        }
+
+        // Name-filtered lookup restricts all member categories.
+        match get_il_type_members_named(mut w, str_ty.clone(), "Length".clone())? {
+            .Some(m) => {
+                assert m.methods.len() == 0u64
+                assert m.properties.len() == 1u64
+                assert m.properties[0u64].il_property_def.name == "Length"
+                assert m.fields.len() == 0u64 && m.events.len() == 0u64
+            }
+            .None => assert false
+        }
+
+        let exc_ty = iml_test_sys_ty(w, "System.Exception")?
+        match get_il_type_members_all(mut w, exc_ty)? {
+            .Some(m) => {
+                assert il_type_members_properties_named(m.clone(), "Message".clone()).len() == 1u64
+                assert il_type_members_events_named(m.clone(), "SerializeObjectState".clone()).len() == 1u64
+                assert il_type_members_constructors(w, m).len() >= 4u64
+            }
+            .None => assert false
+        }
+
+        // Non-IL types return None.
+        assert get_il_type_members_all(mut w, TType.Var { typar: 0u32, nullness: .WithoutNull })?.is_none()
+    }
+}

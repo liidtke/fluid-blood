@@ -1,0 +1,101 @@
+namespace project
+
+test "load .sln text solution projects and skip solution folders" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w")?
+        let sln = "Microsoft Visual Studio Solution File, Format Version 12.00\n# Visual Studio Version 17\nProject(\"{2150E333-8FDC-42A3-9474-1A3956D46DE8}\") = \"Group\", \"Group\", \"{00000000-0000-0000-0000-000000000000}\"\nEndProject\nProject(\"{F2A71F9B-5D33-465A-A702-920D77279786}\") = \"App\", \"app\\App.fsproj\", \"{11111111-1111-1111-1111-111111111111}\"\nEndProject\nProject(\"{F2A71F9B-5D33-465A-A702-920D77279786}\") = \"Lib\", \"lib\\Lib.fsproj\", \"{22222222-2222-2222-2222-222222222222}\"\nEndProject\n"
+        std.sys.write_text("/w/Test.sln", sln)?
+        let s = load_solution("/w/Test.sln")
+        assert s.errors.len() == 0u64
+        assert s.path == "/w/Test.sln"
+        assert s.dir == "/w"
+        assert s.projects.len() == 2u64
+        assert s.projects[0u64].name == "App"
+        assert s.projects[0u64].path == "/w/app/App.fsproj"
+        assert s.projects[0u64].line == 5u32
+        assert s.projects[1u64].name == "Lib"
+        assert s.projects[1u64].path == "/w/lib/Lib.fsproj"
+    }
+}
+
+test "load .slnx solution including projects inside folders" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w")?
+        let slnx = "<Solution>\n  <Folder Name=\"src\">\n    <Project Path=\"app/App.fsproj\" />\n  </Folder>\n  <Project Path=\"lib/Lib.fsproj\" />\n</Solution>\n"
+        std.sys.write_text("/w/Test.slnx", slnx)?
+        let s = load_solution("/w/Test.slnx")
+        assert s.errors.len() == 0u64
+        assert s.projects.len() == 2u64
+        assert s.projects[0u64].name == "App"
+        assert s.projects[0u64].path == "/w/app/App.fsproj"
+        assert s.projects[1u64].name == "Lib"
+        assert s.projects[1u64].path == "/w/lib/Lib.fsproj"
+    }
+}
+
+test "load_solution_projects evaluates all projects and follows ProjectReference" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/app")?
+        std.sys.Fs.make_dir_all("/w/lib")?
+        std.sys.write_text("/w/Test.sln", "Project(\"{F2A71F9B-5D33-465A-A702-920D77279786}\") = \"App\", \"app/App.fsproj\", \"{1}\"\nEndProject\nProject(\"{F2A71F9B-5D33-465A-A702-920D77279786}\") = \"Lib\", \"lib/Lib.fsproj\", \"{2}\"\nEndProject\n")?
+        std.sys.write_text("/w/lib/Lib.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><Compile Include=\"Lib.fs\" /></ItemGroup></Project>")?
+        std.sys.write_text("/w/app/App.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><Compile Include=\"Program.fs\" /><ProjectReference Include=\"../lib/Lib.fsproj\" /></ItemGroup></Project>")?
+        let se = load_solution_projects("/w/Test.sln", EvalOptions.default())
+        assert se.solution.errors.len() == 0u64
+        assert se.projects.len() == 2u64
+        assert se.projects[0u64].ok()
+        assert se.projects[1u64].ok()
+        let refs = se.project_refs(0u32)
+        assert refs == [1u32]
+        assert se.project_refs(1u32).len() == 0u64
+        let all = se.all_errors()
+        assert all.len() == 0u64
+    }
+}
+
+test "solution-level errors collect unsupported projects together" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/a")?
+        std.sys.Fs.make_dir_all("/w/b")?
+        std.sys.write_text("/w/Test.slnx", "<Solution><Project Path=\"a/A.fsproj\" /><Project Path=\"b/B.fsproj\" /></Solution>")?
+        std.sys.write_text("/w/a/A.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><Target Name=\"X\" /></Project>")?
+        std.sys.write_text("/w/b/B.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><UsingTask TaskName=\"T\" /></Project>")?
+        let se = load_solution_projects("/w/Test.slnx", EvalOptions.default())
+        assert se.projects.len() == 2u64
+        assert !se.projects[0u64].ok()
+        assert !se.projects[1u64].ok()
+        let all = se.all_errors()
+        assert all.len() == 2u64
+        assert all[0u64].element == "Target"
+        assert all[1u64].element == "UsingTask"
+    }
+}
+
+test "solution rejects non-fsproj entries and missing files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.write_text("/w/Test.slnx", "<Solution><Project Path=\"App.csproj\" /></Solution>")?
+        let s = load_solution_projects("/w/Test.slnx", EvalOptions.default())
+        assert s.solution.errors.len() == 1u64
+        assert s.solution.errors[0u64].message.contains(".fsproj")
+        std.sys.write_text("/w/Missing.slnx", "<Solution><Project Path=\"Nope.fsproj\" /></Solution>")?
+        let s2 = load_solution_projects("/w/Missing.slnx", EvalOptions.default())
+        assert s2.projects.len() == 1u64
+        assert !s2.projects[0u64].ok()
+    }
+}
+
+test "load_project_eval evaluates one project and follows its references" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/app")?
+        std.sys.Fs.make_dir_all("/w/lib")?
+        std.sys.write_text("/w/lib/Lib.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>")?
+        std.sys.write_text("/w/app/App.fsproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup><ProjectReference Include=\"../lib/Lib.fsproj\" /></ItemGroup></Project>")?
+        let se = load_project_eval("/w/app/App.fsproj", EvalOptions.default())
+        assert se.solution.errors.len() == 0u64
+        assert se.projects.len() == 2u64
+        assert se.projects[0u64].name == "App"
+        assert se.projects[1u64].name == "Lib"
+        assert se.project_refs(0u32) == [1u32]
+    }
+}

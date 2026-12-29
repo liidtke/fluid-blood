@@ -1,0 +1,1050 @@
+/// Expression-level free-variable collection over the typed-tree model.
+/// Ports the `ExprFreeVars` slice of `TypedTreeOps.Remapping.fs`
+/// (lines ~791-1342) together with the `FreeVarOptions` semantics from
+/// `TypedTreeOps.FreeVars.fs`.
+namespace typed.tt
+
+// ---------------------------------------------------------------------------
+// Options
+// ---------------------------------------------------------------------------
+
+/// Option flags corresponding to `FreeVarOptions` in the reference compiler.
+/// Stack-guard and template-replacement hooks are intentionally not modelled
+/// here (the traversal is direct and has no template substitution pass).
+pub struct ExprFreeVarOptions {
+    pub can_cache: bool
+    pub collect_in_types: bool
+    pub include_local_tycons: bool
+    pub include_typars: bool
+    pub include_local_tycon_reprs: bool
+    pub include_recd_fields: bool
+    pub include_union_cases: bool
+    pub include_locals: bool
+}
+
+pub fn ExprFreeVarOptions.collect_all_no_caching() -> ExprFreeVarOptions {
+    ExprFreeVarOptions {
+        can_cache: false
+        collect_in_types: true
+        include_local_tycons: true
+        include_typars: true
+        include_local_tycon_reprs: true
+        include_recd_fields: true
+        include_union_cases: true
+        include_locals: true
+    }
+}
+
+pub fn ExprFreeVarOptions.collect_typars_no_caching() -> ExprFreeVarOptions {
+    ExprFreeVarOptions {
+        can_cache: false
+        collect_in_types: true
+        include_local_tycons: false
+        include_typars: true
+        include_local_tycon_reprs: false
+        include_recd_fields: false
+        include_union_cases: false
+        include_locals: false
+    }
+}
+
+pub fn ExprFreeVarOptions.collect_typars_only() -> ExprFreeVarOptions {
+    ExprFreeVarOptions.collect_typars_no_caching()
+}
+
+pub fn ExprFreeVarOptions.collect_locals_no_caching() -> ExprFreeVarOptions {
+    ExprFreeVarOptions {
+        can_cache: false
+        collect_in_types: false
+        include_local_tycons: false
+        include_typars: false
+        include_local_tycon_reprs: false
+        include_recd_fields: false
+        include_union_cases: false
+        include_locals: true
+    }
+}
+
+pub fn ExprFreeVarOptions.collect_locals_only() -> ExprFreeVarOptions {
+    ExprFreeVarOptions.collect_locals_no_caching()
+}
+
+pub fn ExprFreeVarOptions.collect_typars_and_locals_no_caching() -> ExprFreeVarOptions {
+    ExprFreeVarOptions {
+        can_cache: false
+        collect_in_types: true
+        include_local_tycons: false
+        include_typars: true
+        include_local_tycon_reprs: false
+        include_recd_fields: false
+        include_union_cases: false
+        include_locals: true
+    }
+}
+
+pub fn ExprFreeVarOptions.collect_all() -> ExprFreeVarOptions {
+    ExprFreeVarOptions.collect_all_no_caching()
+}
+
+pub fn ExprFreeVarOptions.collect_typars_and_locals() -> ExprFreeVarOptions {
+    let opts = ExprFreeVarOptions.collect_typars_and_locals_no_caching()
+    opts.can_cache = true
+    opts
+}
+
+pub fn ExprFreeVarOptions.collect_typars() -> ExprFreeVarOptions {
+    ExprFreeVarOptions.collect_typars_and_locals()
+}
+
+pub fn ExprFreeVarOptions.collect_locals() -> ExprFreeVarOptions {
+    ExprFreeVarOptions.collect_locals_only()
+}
+
+// ---------------------------------------------------------------------------
+// Free variable set
+// ---------------------------------------------------------------------------
+
+pub struct ExprFreeVars {
+    pub free_tyvars: FreeTyvars
+    pub free_locals: Vec<u32>
+    pub free_trait_solutions: Vec<u32>
+    pub uses_method_local_constructs: bool
+    pub uses_unbound_rethrow: bool
+}
+
+pub fn ExprFreeVars.empty() -> ExprFreeVars {
+    ExprFreeVars {
+        free_tyvars: FreeTyvars.empty()
+        free_locals: Vec.new<u32>()
+        free_trait_solutions: Vec.new<u32>()
+        uses_method_local_constructs: false
+        uses_unbound_rethrow: false
+    }
+}
+
+pub fn ExprFreeVars.is_empty(fvs: ExprFreeVars) -> bool {
+    fvs.free_tyvars.is_empty()
+        && fvs.free_locals.len() == 0u64
+        && fvs.free_trait_solutions.len() == 0u64
+        && !fvs.uses_method_local_constructs
+        && !fvs.uses_unbound_rethrow
+}
+
+pub fn ExprFreeVars.add_local(mut fvs: ExprFreeVars, id: u32) {
+    if !fvs.free_locals.contains(id) {
+        fvs.free_locals.push(id)
+    }
+}
+
+pub fn ExprFreeVars.add_trait_solution(mut fvs: ExprFreeVars, id: u32) {
+    if !fvs.free_trait_solutions.contains(id) {
+        fvs.free_trait_solutions.push(id)
+    }
+}
+
+pub fn ExprFreeVars.union(a: ExprFreeVars, b: ExprFreeVars) -> ExprFreeVars {
+    let tyvars = a.free_tyvars.clone().union(b.free_tyvars.clone())
+    let locals = Vec.with_capacity<u32>(a.free_locals.len() + b.free_locals.len())
+    for id in a.free_locals.clone() {
+        if !locals.contains(id) {
+            locals.push(id)
+        }
+    }
+    for id in b.free_locals.clone() {
+        if !locals.contains(id) {
+            locals.push(id)
+        }
+    }
+    let trait_solutions = Vec.with_capacity<u32>(
+        a.free_trait_solutions.len() + b.free_trait_solutions.len()
+    )
+    for id in a.free_trait_solutions.clone() {
+        if !trait_solutions.contains(id) {
+            trait_solutions.push(id)
+        }
+    }
+    for id in b.free_trait_solutions.clone() {
+        if !trait_solutions.contains(id) {
+            trait_solutions.push(id)
+        }
+    }
+    ExprFreeVars {
+        free_tyvars: tyvars
+        free_locals: locals
+        free_trait_solutions: trait_solutions
+        uses_method_local_constructs: a.uses_method_local_constructs || b.uses_method_local_constructs
+        uses_unbound_rethrow: a.uses_unbound_rethrow || b.uses_unbound_rethrow
+    }
+}
+
+pub fn union_free_vars(a: ExprFreeVars, b: ExprFreeVars) -> ExprFreeVars {
+    ExprFreeVars.union(a, b)
+}
+
+pub fn expr_freevars_union(a: ExprFreeVars, b: ExprFreeVars) -> ExprFreeVars {
+    ExprFreeVars.union(a, b)
+}
+
+// ---------------------------------------------------------------------------
+// Accumulation helpers
+// ---------------------------------------------------------------------------
+
+fn expr_fv_merge_into(w: ImportWorld, mut acc: ExprFreeVars, sub: ExprFreeVars) {
+    let sub_tyvars = sub.free_tyvars
+    let sub_locals = sub.free_locals
+    let sub_trait_solutions = sub.free_trait_solutions
+    let sub_uses_mlc = sub.uses_method_local_constructs
+    let sub_uses_rethrow = sub.uses_unbound_rethrow
+    for tp in sub_tyvars.free_typars {
+        acc.free_tyvars.add_typar(tp)
+    }
+    for tc in sub_tyvars.free_tycons {
+        acc.free_tyvars.add_tycon(w, tc)
+    }
+    for id in sub_locals {
+        if !acc.free_locals.contains(id) {
+            acc.free_locals.push(id)
+        }
+    }
+    for id in sub_trait_solutions {
+        if !acc.free_trait_solutions.contains(id) {
+            acc.free_trait_solutions.push(id)
+        }
+    }
+    if sub_uses_mlc {
+        acc.uses_method_local_constructs = true
+    }
+    if sub_uses_rethrow {
+        acc.uses_unbound_rethrow = true
+    }
+}
+
+fn expr_acc_free_tyvars_filtered(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    ftyvs: FreeTyvars,
+) {
+    if !opts.collect_in_types {
+        return
+    }
+    if opts.include_typars {
+        for tp in ftyvs.free_typars {
+            acc.free_tyvars.add_typar(tp)
+        }
+    }
+    if opts.include_local_tycons {
+        for tc in ftyvs.free_tycons {
+            match tc.clone() {
+                .Local { .. } => acc.free_tyvars.add_tycon(w, tc),
+                _ => ()
+            }
+        }
+    }
+}
+
+fn expr_acc_tycon(w: ImportWorld, opts: ExprFreeVarOptions, mut acc: ExprFreeVars, tcref: EntityRef) {
+    if !opts.collect_in_types || !opts.include_local_tycons {
+        return
+    }
+    match tcref.clone() {
+        .Local { .. } => acc.free_tyvars.add_tycon(w, tcref),
+        _ => ()
+    }
+}
+
+fn expr_acc_union_case_ref(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    ucref: UnionCaseRef,
+) {
+    if !opts.include_union_cases {
+        return
+    }
+    expr_acc_tycon(w, opts, mut acc, ucref.tycon.clone())
+}
+
+fn expr_acc_recd_field_ref(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    rfref: RecdFieldRef,
+) {
+    if !opts.include_recd_fields {
+        return
+    }
+    expr_acc_tycon(w, opts, mut acc, rfref.tycon.clone())
+}
+
+// ---------------------------------------------------------------------------
+// Trait-solution local values (including those nested in types/constraints)
+// ---------------------------------------------------------------------------
+
+fn expr_acc_trait_sln_local(mut acc: ExprFreeVars, vref: ValRef) {
+    match vref {
+        .Local { id } => {
+            if !acc.free_trait_solutions.contains(id) {
+                acc.free_trait_solutions.push(id)
+            }
+        }
+        .NonLocal { .. } => ()
+    }
+}
+
+fn expr_scan_trait_sln_locals(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    sln: TraitConstraintSln,
+    mut seen: Vec<u32>,
+) {
+    match sln {
+        .IlMethSln { ty, minst, static_ty_opt, .. } => {
+            expr_scan_type_trait_locals(w, opts, mut acc, ty, mut seen)
+            for t in minst {
+                expr_scan_type_trait_locals(w, opts, mut acc, t.clone(), mut seen)
+            }
+            match static_ty_opt {
+                .Some(t) => expr_scan_type_trait_locals(w, opts, mut acc, t, mut seen),
+                .None => ()
+            }
+        }
+        .FsMethSln { ty, vref, minst, static_ty_opt } => {
+            expr_acc_trait_sln_local(mut acc, vref)
+            expr_scan_type_trait_locals(w, opts, mut acc, ty, mut seen)
+            for t in minst {
+                expr_scan_type_trait_locals(w, opts, mut acc, t.clone(), mut seen)
+            }
+            match static_ty_opt {
+                .Some(t) => expr_scan_type_trait_locals(w, opts, mut acc, t, mut seen),
+                .None => ()
+            }
+        }
+        .BuiltInSln => ()
+        .ClosedExprSln { .. } => ()
+        .FsRecdFieldSln { tinst, .. } => {
+            for t in tinst {
+                expr_scan_type_trait_locals(w, opts, mut acc, t.clone(), mut seen)
+            }
+        }
+        .FsAnonRecdFieldSln { tinst, .. } => {
+            for t in tinst {
+                expr_scan_type_trait_locals(w, opts, mut acc, t.clone(), mut seen)
+            }
+        }
+    }
+}
+
+fn expr_scan_trait_info_locals(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    info: TraitConstraintInfo,
+    mut seen: Vec<u32>,
+) {
+    for t in info.support_tys.clone() {
+        expr_scan_type_trait_locals(w, opts, mut acc, t.clone(), mut seen)
+    }
+    for t in info.obj_and_arg_tys.clone() {
+        expr_scan_type_trait_locals(w, opts, mut acc, t.clone(), mut seen)
+    }
+    match info.return_ty.clone() {
+        .Some(t) => expr_scan_type_trait_locals(w, opts, mut acc, t, mut seen),
+        .None => ()
+    }
+    match info.solution.clone() {
+        .Some(sln) => expr_scan_trait_sln_locals(w, opts, mut acc, sln, mut seen),
+        .None => ()
+    }
+}
+
+fn expr_scan_constraint_trait_locals(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    c: TyparConstraint,
+    mut seen: Vec<u32>,
+) {
+    match c {
+        .CoercesTo { ty } => expr_scan_type_trait_locals(w, opts, mut acc, ty, mut seen)
+        .DefaultsTo { ty, .. } => expr_scan_type_trait_locals(w, opts, mut acc, ty, mut seen)
+        .MayResolveMember { info } => {
+            expr_scan_trait_info_locals(w, opts, mut acc, info, mut seen)
+        }
+        .IsEnum { ty } => expr_scan_type_trait_locals(w, opts, mut acc, ty, mut seen)
+        .IsDelegate { aty, bty } => {
+            expr_scan_type_trait_locals(w, opts, mut acc, aty, mut seen)
+            expr_scan_type_trait_locals(w, opts, mut acc, bty, mut seen)
+        }
+        .SimpleChoice { tys } => {
+            for t in tys {
+                expr_scan_type_trait_locals(w, opts, mut acc, t.clone(), mut seen)
+            }
+        }
+        .SupportsNull
+        | .NotSupportsNull
+        | .IsNonNullableStruct
+        | .IsReferenceType
+        | .RequiresDefaultConstructor
+        | .SupportsComparison
+        | .SupportsEquality
+        | .IsUnmanaged
+        | .AllowsRefStruct => ()
+    }
+}
+
+fn expr_scan_type_trait_locals(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    ty: TType,
+    mut seen: Vec<u32>,
+) {
+    if !opts.collect_in_types {
+        return
+    }
+    let t = strip_typar_eqns(w, ty)
+    match t {
+        .Var { typar, .. } => {
+            if opts.include_typars && !seen.contains(typar) {
+                seen.push(typar)
+                let td = w.model.typar(typar)
+                for c in td.constraints {
+                    expr_scan_constraint_trait_locals(w, opts, mut acc, c.clone(), mut seen)
+                }
+            }
+        }
+        .App { tinst, .. } => {
+            for x in tinst {
+                expr_scan_type_trait_locals(w, opts, mut acc, x.clone(), mut seen)
+            }
+        }
+        .Ucase { tinst, .. } => {
+            for x in tinst {
+                expr_scan_type_trait_locals(w, opts, mut acc, x.clone(), mut seen)
+            }
+        }
+        .Tuple { tys, .. } => {
+            for x in tys {
+                expr_scan_type_trait_locals(w, opts, mut acc, x.clone(), mut seen)
+            }
+        }
+        .Anon { tys, .. } => {
+            for x in tys {
+                expr_scan_type_trait_locals(w, opts, mut acc, x.clone(), mut seen)
+            }
+        }
+        .Fun { domain, range, .. } => {
+            expr_scan_type_trait_locals(w, opts, mut acc, domain.get().clone(), mut seen)
+            expr_scan_type_trait_locals(w, opts, mut acc, range.get().clone(), mut seen)
+        }
+        .Forall { typars, body } => {
+            expr_scan_type_trait_locals(w, opts, mut acc, body.get().clone(), mut seen)
+            for tp in typars {
+                if !seen.contains(tp) {
+                    seen.push(tp)
+                    let td = w.model.typar(tp)
+                    for c in td.constraints {
+                        expr_scan_constraint_trait_locals(w, opts, mut acc, c.clone(), mut seen)
+                    }
+                }
+            }
+        }
+        .Measure { .. } => ()
+    }
+}
+
+fn expr_acc_type(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    ty: TType,
+) {
+    if !opts.collect_in_types {
+        return
+    }
+    let ftyvs = free_in_type(w, ty.clone())
+    expr_acc_free_tyvars_filtered(w, opts, mut acc, ftyvs)
+    let seen = Vec.new<u32>()
+    expr_scan_type_trait_locals(w, opts, mut acc, ty, mut seen)
+}
+
+fn expr_acc_trait_info(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    info: TraitConstraintInfo,
+) {
+    if !opts.collect_in_types {
+        return
+    }
+    let ftyvs = free_in_trait_info(w, info.clone())
+    expr_acc_free_tyvars_filtered(w, opts, mut acc, ftyvs)
+    let seen = Vec.new<u32>()
+    expr_scan_trait_info_locals(w, opts, mut acc, info, mut seen)
+}
+
+fn expr_acc_typar_constraints(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    tps: Vec<u32>,
+) {
+    if !opts.collect_in_types {
+        return
+    }
+    for tp in tps.clone() {
+        let td = w.model.typar(tp)
+        let cs = td.constraints.clone()
+        let cf = free_in_typar_constraints(w, cs.clone())
+        expr_acc_free_tyvars_filtered(w, opts, mut acc, cf)
+        let seen = Vec.new<u32>()
+        for c in cs {
+            expr_scan_constraint_trait_locals(w, opts, mut acc, c.clone(), mut seen)
+        }
+    }
+}
+
+fn expr_bound_typars(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut fvs: ExprFreeVars,
+    tps: Vec<u32>,
+) {
+    expr_acc_typar_constraints(w, opts, mut fvs, tps.clone())
+    if !opts.include_typars {
+        return
+    }
+    let kept = Vec.with_capacity<u32>(fvs.free_tyvars.free_typars.len())
+    for tp in fvs.free_tyvars.free_typars.clone() {
+        if !tps.contains(tp) {
+            kept.push(tp)
+        }
+    }
+    let tycons = fvs.free_tyvars.free_tycons.clone()
+    fvs.free_tyvars = FreeTyvars {
+        free_typars: kept
+        free_tycons: tycons
+    }
+}
+
+fn expr_bound_local_val(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut fvs: ExprFreeVars,
+    id: u32,
+) {
+    if !opts.include_locals {
+        return
+    }
+    if opts.collect_in_types {
+        let vd = w.model.val_(id)
+        expr_acc_type(w, opts, mut fvs, vd.ty)
+    }
+    let kept = Vec.with_capacity<u32>(fvs.free_locals.len())
+    for x in fvs.free_locals.clone() {
+        if x != id {
+            kept.push(x)
+        }
+    }
+    fvs.free_locals = kept
+}
+
+fn expr_bound_local_vals(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut fvs: ExprFreeVars,
+    ids: Vec<u32>,
+) {
+    for id in ids {
+        expr_bound_local_val(w, opts, mut fvs, id)
+    }
+}
+
+fn expr_acc_local_val(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut fvs: ExprFreeVars,
+    id: u32,
+) {
+    if !opts.include_locals {
+        return
+    }
+    if fvs.free_locals.contains(id) {
+        return
+    }
+    if opts.collect_in_types {
+        let vd = w.model.val_(id)
+        expr_acc_type(w, opts, mut fvs, vd.ty)
+    }
+    if !fvs.free_locals.contains(id) {
+        fvs.free_locals.push(id)
+    }
+}
+
+fn expr_acc_val_ref(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut fvs: ExprFreeVars,
+    vref: ValRef,
+) {
+    match vref {
+        .Local { id } => expr_acc_local_val(w, opts, mut fvs, id),
+        .NonLocal { .. } => ()
+    }
+}
+
+fn expr_acc_val_flags(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut fvs: ExprFreeVars,
+    flag: ValUseFlag,
+) {
+    match flag {
+        .PossibleConstrainedCall { ty } => expr_acc_type(w, opts, mut fvs, ty),
+        .VSlotDirectCall
+        | .CtorValUsedAsSelfInit
+        | .CtorValUsedAsSuperInit => {
+            fvs.uses_method_local_constructs = true
+        }
+        .NormalValUse => ()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Operators
+// ---------------------------------------------------------------------------
+
+fn expr_acc_op(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut fvs: ExprFreeVars,
+    op: TOp,
+) {
+    match op {
+        .UnionCase { ucref } => expr_acc_union_case_ref(w, opts, mut fvs, ucref),
+        .UnionCaseProof { ucref } => expr_acc_union_case_ref(w, opts, mut fvs, ucref),
+        .UnionCaseFieldGet { ucref, .. } => expr_acc_union_case_ref(w, opts, mut fvs, ucref),
+        .UnionCaseFieldSet { ucref, .. } => expr_acc_union_case_ref(w, opts, mut fvs, ucref),
+        .UnionCaseFieldGetAddr { ucref, .. } => expr_acc_union_case_ref(w, opts, mut fvs, ucref),
+        .ValFieldGet { rfref } => expr_acc_recd_field_ref(w, opts, mut fvs, rfref),
+        .ValFieldGetAddr { rfref } => expr_acc_recd_field_ref(w, opts, mut fvs, rfref),
+        .ValFieldSet { rfref } => expr_acc_recd_field_ref(w, opts, mut fvs, rfref),
+        .Recd { is_obj_init, tcref } => {
+            if is_obj_init {
+                fvs.uses_method_local_constructs = true
+            }
+            expr_acc_tycon(w, opts, mut fvs, tcref)
+        }
+        .ILAsm { instrs, ret_types } => {
+            for ty in ret_types {
+                expr_acc_type(w, opts, mut fvs, ty.clone())
+            }
+        }
+        .TraitCall { info } => expr_acc_trait_info(w, opts, mut fvs, info),
+        .LValueOp { op, vref } => expr_acc_val_ref(w, opts, mut fvs, vref),
+        .ILCall {
+            is_protected,
+            val_use_flag,
+            encl_type_inst,
+            meth_inst,
+            ret_types,
+            ..
+        } => {
+            for ty in encl_type_inst {
+                expr_acc_type(w, opts, mut fvs, ty.clone())
+            }
+            for ty in meth_inst {
+                expr_acc_type(w, opts, mut fvs, ty.clone())
+            }
+            for ty in ret_types {
+                expr_acc_type(w, opts, mut fvs, ty.clone())
+            }
+            expr_acc_val_flags(w, opts, mut fvs, val_use_flag)
+            if is_protected {
+                fvs.uses_method_local_constructs = true
+            }
+        }
+        .Reraise => {
+            fvs.uses_unbound_rethrow = true
+        }
+        .UnionCaseTagGet { .. }
+        | .ExnConstr { .. }
+        | .ExnFieldGet { .. }
+        | .ExnFieldSet { .. }
+        | .Tuple { .. }
+        | .TupleFieldGet { .. }
+        | .RefAddrGet
+        | .Coerce
+        | .Array
+        | .While
+        | .IntegerForLoop { .. }
+        | .Bytes { .. }
+        | .TryWith
+        | .TryFinally
+        | .UInt16s { .. }
+        | .AnonRecd { .. }
+        | .AnonRecdGet { .. } => ()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Decision trees and targets
+// ---------------------------------------------------------------------------
+
+fn expr_acc_decision_tree_test(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    discrim: DecisionTreeTest,
+) {
+    match discrim {
+        .UnionCase { ucref, tinst } => {
+            for ty in tinst {
+                expr_acc_type(w, opts, mut acc, ty.clone())
+            }
+            expr_acc_union_case_ref(w, opts, mut acc, ucref)
+        }
+        .ArrayLength { ty, .. } => expr_acc_type(w, opts, mut acc, ty),
+        .Const { .. } => (),
+        .IsNull => (),
+        .IsInst { source, target } => {
+            expr_acc_type(w, opts, mut acc, source)
+            expr_acc_type(w, opts, mut acc, target)
+        }
+    }
+}
+
+fn expr_acc_decision_tree(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    dt: DecisionTree,
+) {
+    match dt {
+        .Switch { input, cases, default_opt, .. } => {
+            expr_acc_expr(w, opts, mut acc, input)
+            for c in cases {
+                expr_acc_decision_tree_test(w, opts, mut acc, c.discriminator.clone())
+                expr_acc_decision_tree(w, opts, mut acc, c.case_tree.clone())
+            }
+            match default_opt {
+                .Some(dflt) => expr_acc_decision_tree(w, opts, mut acc, dflt.get().clone()),
+                .None => ()
+            }
+        }
+        .Success { results, .. } => {
+            for e in results {
+                expr_acc_expr(w, opts, mut acc, e.clone())
+            }
+        }
+        .Bind { binding, body } => {
+            let sub = ExprFreeVars.empty()
+            expr_acc_expr(w, opts, mut sub, binding.expr.clone())
+            expr_acc_decision_tree(w, opts, mut sub, body.get().clone())
+            expr_bound_local_val(w, opts, mut sub, binding.var)
+            expr_fv_merge_into(w, mut acc, sub)
+        }
+    }
+}
+
+fn expr_acc_decision_tree_target(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    target: DecisionTreeTarget,
+) {
+    let sub = ExprFreeVars.empty()
+    expr_acc_expr(w, opts, mut sub, target.target_expr.clone())
+    expr_bound_local_vals(w, opts, mut sub, target.bound_vals.clone())
+    expr_fv_merge_into(w, mut acc, sub)
+}
+
+// ---------------------------------------------------------------------------
+// Object-expression methods
+// ---------------------------------------------------------------------------
+
+fn expr_scan_slot_sig_trait_locals(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    ss: SlotSig,
+) {
+    let seen = Vec.new<u32>()
+    expr_scan_type_trait_locals(w, opts, mut acc, ss.declaring_type.clone(), mut seen)
+    for group in ss.formal_params.clone() {
+        for p in group {
+            expr_scan_type_trait_locals(w, opts, mut acc, p.param_type.clone(), mut seen)
+        }
+    }
+    match ss.formal_return.clone() {
+        .Some(ty) => expr_scan_type_trait_locals(w, opts, mut acc, ty, mut seen),
+        .None => ()
+    }
+}
+
+fn expr_acc_obj_expr_method(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    method: ObjExprMethod,
+) {
+    let sub = ExprFreeVars.empty()
+    expr_acc_expr(w, opts, mut sub, method.method_body.clone())
+    for group in method.method_params.clone() {
+        for v in group {
+            expr_bound_local_val(w, opts, mut sub, v)
+        }
+    }
+    expr_bound_typars(w, opts, mut sub, method.meth_typars.clone())
+    if opts.collect_in_types {
+        let ss_fvs = free_in_slot_sig(w, method.slot_sig.clone())
+        expr_acc_free_tyvars_filtered(w, opts, mut sub, ss_fvs)
+        expr_scan_slot_sig_trait_locals(w, opts, mut sub, method.slot_sig.clone())
+    }
+    expr_fv_merge_into(w, mut acc, sub)
+}
+
+// ---------------------------------------------------------------------------
+// Expressions
+// ---------------------------------------------------------------------------
+
+fn expr_acc_static_constraint(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    c: StaticOptimization,
+) {
+    match c {
+        .TTyconEqualsTycon { ty1, ty2 } => {
+            expr_acc_type(w, opts, mut acc, ty1)
+            expr_acc_type(w, opts, mut acc, ty2)
+        }
+        .TTyconIsStruct { ty } => expr_acc_type(w, opts, mut acc, ty)
+    }
+}
+
+fn expr_acc_expr(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    mut acc: ExprFreeVars,
+    expr: Expr,
+) {
+    match expr {
+        .Const { ty, .. } => {
+            expr_acc_type(w, opts, mut acc, ty)
+        }
+        .Val { val_ref, flags } => {
+            expr_acc_val_ref(w, opts, mut acc, val_ref)
+            expr_acc_val_flags(w, opts, mut acc, flags)
+        }
+        .Op { op, type_args, args } => {
+            let is_try_with = match op.clone() {
+                .TryWith => true,
+                _ => false
+            }
+            if is_try_with && args.len() == 3u64 {
+                let sub1 = ExprFreeVars.empty()
+                for ty in type_args.clone() {
+                    expr_acc_type(w, opts, mut sub1, ty)
+                }
+                expr_acc_expr(w, opts, mut sub1, args[0u64].clone())
+                expr_acc_expr(w, opts, mut sub1, args[1u64].clone())
+                let sub2 = ExprFreeVars.empty()
+                expr_acc_expr(w, opts, mut sub2, args[2u64].clone())
+                sub2.uses_unbound_rethrow = false
+                expr_fv_merge_into(w, mut acc, sub1)
+                expr_fv_merge_into(w, mut acc, sub2)
+            } else {
+                expr_acc_op(w, opts, mut acc, op)
+                for ty in type_args {
+                    expr_acc_type(w, opts, mut acc, ty.clone())
+                }
+                for a in args {
+                    expr_acc_expr(w, opts, mut acc, a.clone())
+                }
+            }
+        }
+        .Sequential { e1, e2, .. } => {
+            expr_acc_expr(w, opts, mut acc, e1)
+            expr_acc_expr(w, opts, mut acc, e2)
+        }
+        .Lambda { ctor_this, base_val, val_params, body, ty } => {
+            let sub = ExprFreeVars.empty()
+            expr_acc_expr(w, opts, mut sub, body)
+            expr_acc_type(w, opts, mut sub, ty)
+            match ctor_this {
+                .Some(v) => expr_bound_local_val(w, opts, mut sub, v),
+                .None => ()
+            }
+            match base_val {
+                .Some(v) => expr_bound_local_val(w, opts, mut sub, v),
+                .None => ()
+            }
+            expr_bound_local_vals(w, opts, mut sub, val_params)
+            expr_fv_merge_into(w, mut acc, sub)
+        }
+        .TyLambda { type_params, body, ty } => {
+            let sub = ExprFreeVars.empty()
+            expr_acc_expr(w, opts, mut sub, body)
+            expr_acc_type(w, opts, mut sub, ty)
+            expr_bound_typars(w, opts, mut sub, type_params)
+            expr_fv_merge_into(w, mut acc, sub)
+        }
+        .App { func, formal_type, type_args, args } => {
+            expr_acc_expr(w, opts, mut acc, func)
+            expr_acc_type(w, opts, mut acc, formal_type)
+            for ty in type_args {
+                expr_acc_type(w, opts, mut acc, ty.clone())
+            }
+            for a in args {
+                expr_acc_expr(w, opts, mut acc, a.clone())
+            }
+        }
+        .LetRec { bindings, body } => {
+            let sub = ExprFreeVars.empty()
+            for b in bindings.clone() {
+                expr_acc_expr(w, opts, mut sub, b.expr.clone())
+            }
+            expr_acc_expr(w, opts, mut sub, body)
+            for b in bindings {
+                expr_bound_local_val(w, opts, mut sub, b.var)
+            }
+            expr_fv_merge_into(w, mut acc, sub)
+        }
+        .Let { binding, body } => {
+            let sub = ExprFreeVars.empty()
+            expr_acc_expr(w, opts, mut sub, binding.expr.clone())
+            expr_acc_expr(w, opts, mut sub, body)
+            expr_bound_local_val(w, opts, mut sub, binding.var)
+            expr_fv_merge_into(w, mut acc, sub)
+        }
+        .Match { decision, targets, ty } => {
+            expr_acc_decision_tree(w, opts, mut acc, decision)
+            for t in targets {
+                expr_acc_decision_tree_target(w, opts, mut acc, t)
+            }
+            expr_acc_type(w, opts, mut acc, ty)
+        }
+        .Obj { ty, base_val, ctor_call, overrides, interfaces } => {
+            let sub = ExprFreeVars.empty()
+            expr_acc_type(w, opts, mut sub, ty)
+            expr_acc_expr(w, opts, mut sub, ctor_call)
+            for m in overrides {
+                expr_acc_obj_expr_method(w, opts, mut sub, m)
+            }
+            for iimpl in interfaces {
+                expr_acc_type(w, opts, mut sub, iimpl.0.clone())
+                for m in iimpl.1.clone() {
+                    expr_acc_obj_expr_method(w, opts, mut sub, m)
+                }
+            }
+            match base_val {
+                .Some(v) => expr_bound_local_val(w, opts, mut sub, v),
+                .None => ()
+            }
+            // `boundProtect`: object-local constructs do not escape the object.
+            sub.uses_method_local_constructs = false
+            expr_fv_merge_into(w, mut acc, sub)
+        }
+        .StaticOptimization { constraints, expr, alt_expr } => {
+            for c in constraints {
+                expr_acc_static_constraint(w, opts, mut acc, c)
+            }
+            expr_acc_expr(w, opts, mut acc, expr)
+            expr_acc_expr(w, opts, mut acc, alt_expr)
+        }
+        .TyChoose { type_params, body } => {
+            let sub = ExprFreeVars.empty()
+            expr_acc_expr(w, opts, mut sub, body)
+            expr_bound_typars(w, opts, mut sub, type_params)
+            expr_fv_merge_into(w, mut acc, sub)
+        }
+        .Quote { expr, ty } => {
+            expr_acc_expr(w, opts, mut acc, expr)
+            expr_acc_type(w, opts, mut acc, ty)
+        }
+        .WitnessArg { trait_info } => {
+            expr_acc_trait_info(w, opts, mut acc, trait_info)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public entry points
+// ---------------------------------------------------------------------------
+
+pub fn free_in_expr(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    expr: Expr,
+) -> ExprFreeVars {
+    let acc = ExprFreeVars.empty()
+    expr_acc_expr(w, opts, mut acc, expr)
+    acc
+}
+
+pub fn free_in_expr_default(w: ImportWorld, expr: Expr) -> ExprFreeVars {
+    free_in_expr(w, ExprFreeVarOptions.collect_all(), expr)
+}
+
+pub fn free_in_binding_rhs(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    binding: Binding,
+) -> ExprFreeVars {
+    free_in_expr(w, opts, binding.expr)
+}
+
+pub fn free_in_bindings(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    bindings: Vec<Binding>,
+) -> ExprFreeVars {
+    let acc = ExprFreeVars.empty()
+    for b in bindings {
+        expr_acc_expr(w, opts, mut acc, b.expr.clone())
+    }
+    acc
+}
+
+pub fn free_in_decision_tree(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    dt: DecisionTree,
+) -> ExprFreeVars {
+    let acc = ExprFreeVars.empty()
+    expr_acc_decision_tree(w, opts, mut acc, dt)
+    acc
+}
+
+pub fn free_in_decision_tree_test(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    discrim: DecisionTreeTest,
+) -> ExprFreeVars {
+    let acc = ExprFreeVars.empty()
+    expr_acc_decision_tree_test(w, opts, mut acc, discrim)
+    acc
+}
+
+pub fn free_in_decision_tree_target(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    target: DecisionTreeTarget,
+) -> ExprFreeVars {
+    let acc = ExprFreeVars.empty()
+    expr_acc_decision_tree_target(w, opts, mut acc, target)
+    acc
+}
+
+pub fn free_in_obj_expr_method(
+    w: ImportWorld,
+    opts: ExprFreeVarOptions,
+    method: ObjExprMethod,
+) -> ExprFreeVars {
+    let acc = ExprFreeVars.empty()
+    expr_acc_obj_expr_method(w, opts, mut acc, method)
+    acc
+}

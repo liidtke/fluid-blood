@@ -1,0 +1,670 @@
+/// Tests for type remapping and instantiation (`typed/remap.blood`).
+namespace typed.tt
+
+fn remap_test_vec1<T>(move x: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(x)
+    v
+}
+
+fn remap_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn remap_test_add_typar(mut w: ImportWorld, name: str, flags: u32, constraints: Vec<TyparConstraint>) -> u32 {
+    let id = w.model.typars.len().to_u32()
+    let tp = default_typar()
+    tp.id = PIdent { text: name.clone(), range: PRange.dummy() }
+    tp.flags = flags
+    tp.constraints = constraints.clone()
+    tp.stamp = w.model.new_stamp()
+    w.model.set_typar(id, tp)
+    id
+}
+
+fn remap_test_add_entity(mut w: ImportWorld, name: str) -> EntityRef {
+    let e = default_entity()
+    e.logical_name = name.clone()
+    let id = add_entity_raw(mut w, e)
+    EntityRef.Local { id }
+}
+
+fn remap_test_app(tcref: EntityRef, tinst: Vec<TType>, nullness: NullnessInfo) -> TType {
+    TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness }
+}
+
+fn remap_test_var(id: u32, nullness: NullnessInfo) -> TType {
+    TType.Var { typar: id, nullness }
+}
+
+fn remap_test_attr1(tcref: EntityRef) -> Attrib {
+    let expr = Expr.Const { value: Const.Int32 { value: 1i32 }, ty: remap_test_app(tcref, Vec.new<TType>(), .Ambivalent) }
+    Attrib.Attrib {
+        tycon_ref: tcref.clone()
+        kind: AttribKind.IlAttrib {
+            method: il.ILMethodRef {
+                declaring_type_ref: il.ILTypeRef { scope: .PrimaryAssembly, enclosing: Vec.new<str>(), name: "X".clone() }
+                calling_conv: il.ILCallingConv.instance()
+                name: ".ctor".clone()
+                generic_arity: 0
+                arg_types: Vec.new<il.ILType>()
+                return_type: il.ILType.Void
+            }
+        }
+        unnamed_args: Vec.new<AttribExpr>()
+        prop_val: Vec.new<AttribNamedArg>()
+        applied_to_getter_or_setter: false
+        range: PRange.dummy()
+    }
+}
+
+test "remap substitutes variables, maps tycons, and preserves nullness" {
+    let w = ImportWorld.new_empty()
+    let old_tp = remap_test_add_typar(mut w, "a", 1028u32, Vec.new<TyparConstraint>())
+    let new_tp = remap_test_add_typar(mut w, "a", 1028u32, Vec.new<TyparConstraint>())
+    let ent_a = remap_test_add_entity(mut w, "A")
+    let ent_b = remap_test_add_entity(mut w, "B")
+
+    // Var -> Var substitution, preserving/combining nullness.
+    let tpinst = remap_test_vec1((old_tp, remap_test_var(new_tp, .WithoutNull)))
+    let r1 = remap_type(mut w, mk_inst_remap(tpinst.clone()), remap_test_var(old_tp, .WithNull))
+    match r1 {
+        .Var { typar, nullness } => {
+            assert typar == new_tp
+            assert nullness is .WithNull
+        }
+        _ => assert false
+    }
+    let r_unmapped = remap_type(mut w, mk_inst_remap(tpinst.clone()), remap_test_var(old_tp + 100u32, .Ambivalent))
+    match r_unmapped {
+        .Var { typar, nullness } => {
+            assert typar == old_tp + 100u32
+            assert nullness is .Ambivalent
+        }
+        _ => assert false
+    }
+
+    // Var -> App substitution applies outer nullness to the substituted App.
+    let mapped_app = remap_test_app(ent_a.clone(), Vec.new<TType>(), .WithoutNull)
+    let r_app = remap_type(mut w, mk_inst_remap(remap_test_vec1((old_tp, mapped_app))), remap_test_var(old_tp, .WithNull))
+    match r_app {
+        .App { tcref, nullness, .. } => {
+            assert remap_entity_ref_eq(tcref, ent_a.clone())
+            assert nullness is .WithNull
+        }
+        _ => assert false
+    }
+
+    // Tycon remap applies to App, Ucase, and recursively to type arguments.
+    let tycon_remap = remap_add_tycon_ref(Remap.empty(), ent_a.clone(), ent_b.clone())
+    let app_in = remap_test_app(
+        ent_a.clone(),
+        remap_test_vec1(remap_test_var(old_tp, .WithNull)),
+        .Ambivalent
+    )
+    let r2 = remap_type(mut w, tycon_remap.clone(), app_in.clone())
+    match r2 {
+        .App { tcref, tinst, .. } => {
+            assert remap_entity_ref_eq(tcref, ent_b.clone())
+            assert tinst.len() == 1u64
+            match tinst[0u64] {
+                .Var { typar, nullness } => {
+                    assert typar == old_tp
+                    assert nullness is .WithNull
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+    let ucase_in = TType.Ucase {
+        ucref: UnionCaseRef { tycon: ent_a.clone(), case_name: "Case".clone() }
+        tinst: remap_test_vec1(remap_test_var(old_tp, .WithoutNull))
+    }
+    let r3 = remap_type(mut w, tycon_remap.clone(), ucase_in)
+    match r3 {
+        .Ucase { ucref, tinst } => {
+            assert remap_entity_ref_eq(ucref.tycon, ent_b.clone())
+            assert ucref.case_name == "Case"
+            match tinst[0u64] {
+                .Var { typar, .. } => assert typar == old_tp
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+
+    // Fun, Tuple and Anon map nested types; Anon info is preserved.
+    let fun_in = TType.Fun {
+        domain: Box.new(remap_test_var(old_tp, .Ambivalent))
+        range: Box.new(remap_test_var(old_tp, .WithNull))
+        nullness: .WithoutNull
+    }
+    let r_fun = remap_type(mut w, tycon_remap.clone(), fun_in)
+    match r_fun {
+        .Fun { domain, range, nullness } => {
+            assert nullness is .WithoutNull
+            match domain.get() {
+                .Var { typar, .. } => assert typar == old_tp
+                _ => assert false
+            }
+            match range.get() {
+                .Var { typar, .. } => assert typar == old_tp
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+    let tup_in = TType.Tuple { is_struct: true, tys: remap_test_vec1(remap_test_var(old_tp, .WithoutNull)) }
+    let r_tup = remap_type(mut w, tycon_remap.clone(), tup_in)
+    match r_tup {
+        .Tuple { is_struct, tys } => {
+            assert is_struct
+            match tys[0u64] {
+                .Var { typar, .. } => assert typar == old_tp
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+    let anon_in = TType.Anon { anon_info: 7u32, tys: remap_test_vec1(remap_test_var(old_tp, .WithNull)) }
+    let r_anon = remap_type(mut w, tycon_remap.clone(), anon_in)
+    match r_anon {
+        .Anon { anon_info, tys } => {
+            assert anon_info == 7u32
+            match tys[0u64] {
+                .Var { typar, .. } => assert typar == old_tp
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+
+    // Measures: const tycon remap, substitution, and solution following.
+    let m_const = Measure.Const { entity: ent_a.clone() }
+    let m_in = TType.Measure { measure: m_const.clone() }
+    let r_m = remap_type(mut w, tycon_remap.clone(), m_in)
+    match r_m {
+        .Measure { measure } => match measure {
+            .Const { entity } => assert remap_entity_ref_eq(entity, ent_b.clone())
+            _ => assert false
+        }
+        _ => assert false
+    }
+    let mtp = remap_test_add_typar(mut w, "'u", 1028u32 | 0x100u32, Vec.new<TyparConstraint>())
+    let msubst = remap_test_vec1((mtp, TType.Measure { measure: Measure.Const { entity: ent_a.clone() } }))
+    let r_ms = remap_type(mut w, mk_inst_remap(msubst), TType.Measure { measure: Measure.Var { typar: mtp } })
+    match r_ms {
+        .Measure { measure } => match measure {
+            .Const { entity } => assert remap_entity_ref_eq(entity, ent_a.clone())
+            _ => assert false
+        }
+        _ => assert false
+    }
+    // Typar solution set in the model is followed and remapped.
+    let sol_tp = w.model.typar(mtp)
+    sol_tp.solution = Option.Some(TType.Measure { measure: Measure.Const { entity: ent_a.clone() } })
+    w.model.set_typar(mtp, sol_tp)
+    let r_msol = remap_type(mut w, tycon_remap.clone(), TType.Measure { measure: Measure.Var { typar: mtp } })
+    match r_msol {
+        .Measure { measure } => match measure {
+            .Const { entity } => assert remap_entity_ref_eq(entity, ent_b.clone())
+            _ => assert false
+        }
+        _ => assert false
+    }
+
+    // Empty remap is a no-op.
+    let r_empty = remap_type(mut w, Remap.empty(), app_in.clone())
+    assert type_equiv(w, app_in, r_empty)
+}
+
+test "remap forall copies typars, constraints and measure typars" {
+    let w = ImportWorld.new_empty()
+    let ent_a = remap_test_add_entity(mut w, "A")
+    let ent_b = remap_test_add_entity(mut w, "B")
+    let old_tp = remap_test_add_typar(mut w, "'T", 1028u32, Vec.new<TyparConstraint>())
+    let tycon_remap = remap_add_tycon_ref(Remap.empty(), ent_a.clone(), ent_b.clone())
+
+    // Build rich constraints referencing the old typar and mapped tycon.
+    let old_var = remap_test_var(old_tp, .WithoutNull)
+    let app_a = remap_test_app(ent_a.clone(), Vec.new<TType>(), .Ambivalent)
+    let trait_info = TraitConstraintInfo {
+        support_tys: remap_test_vec1(old_var.clone())
+        member_name: "M".clone()
+        member_flags: SynMemberFlags {
+            is_instance: true
+            is_dispatch_slot: false
+            is_override_or_explicit_impl: false
+            is_final: false
+            member_kind: .Member
+        }
+        obj_and_arg_tys: remap_test_vec1(app_a.clone())
+        return_ty: Option.Some(old_var.clone())
+        solution: Option.Some(TraitConstraintSln.IlMethSln {
+            ty: app_a.clone()
+            ext_opt: Option.None
+            il_method_ref: il.ILMethodRef {
+                declaring_type_ref: il.ILTypeRef { scope: .PrimaryAssembly, enclosing: Vec.new<str>(), name: "X".clone() }
+                calling_conv: il.ILCallingConv.instance()
+                name: "M".clone()
+                generic_arity: 0
+                arg_types: Vec.new<il.ILType>()
+                return_type: il.ILType.Void
+            }
+            minst: remap_test_vec1(old_var.clone())
+            static_ty_opt: Option.Some(app_a.clone())
+        })
+    }
+    let cs = Vec.with_capacity<TyparConstraint>(8u64)
+    cs.push(.CoercesTo { ty: old_var.clone() })
+    cs.push(.DefaultsTo { priority: 3i64, ty: app_a.clone() })
+    cs.push(.MayResolveMember { info: trait_info.clone() })
+    cs.push(.IsEnum { ty: app_a.clone() })
+    cs.push(.IsDelegate { aty: app_a.clone(), bty: old_var.clone() })
+    cs.push(.SimpleChoice { tys: remap_test_vec2(old_var.clone(), app_a.clone()) })
+    cs.push(.NotSupportsNull)
+    cs.push(.AllowsRefStruct)
+    let old_tp_obj = w.model.typar(old_tp)
+    old_tp_obj.id = PIdent { text: "'U".clone(), range: PRange.dummy() }
+    old_tp_obj.constraints = cs
+    let old_tp2_stamp = old_tp_obj.stamp
+    w.model.set_typar(old_tp, old_tp_obj)
+    let old_tp2 = old_tp
+    let old_tp_obj = w.model.typar(old_tp2)
+
+    let forall_ty = TType.Forall {
+        typars: remap_test_vec1(old_tp2)
+        body: Box.new(TType.Var { typar: old_tp2, nullness: .WithoutNull })
+    }
+    let remapped = remap_type(mut w, tycon_remap.clone(), forall_ty)
+    match remapped {
+        .Forall { typars, body } => {
+            assert typars.len() == 1u64
+            let new_tp = typars[0u64]
+            assert new_tp != old_tp2
+            let new_data = w.model.typar(new_tp)
+            assert new_data.id.text == "'U"
+            assert new_data.flags == old_tp_obj.flags
+            assert new_data.stamp != old_tp2_stamp
+            assert new_data.attribs.len() == 0u64
+            assert new_data.constraints.len() == 8u64
+            // CoercesTo Var old -> Var new
+            match new_data.constraints[0u64] {
+                .CoercesTo { ty } => match ty {
+                    .Var { typar, .. } => assert typar == new_tp
+                    _ => assert false
+                }
+                _ => assert false
+            }
+            // DefaultsTo App A -> App B
+            match new_data.constraints[1u64] {
+                .DefaultsTo { priority, ty } => {
+                    assert priority == 3i64
+                    match ty {
+                        .App { tcref, .. } => assert remap_entity_ref_eq(tcref, ent_b.clone())
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+            // MayResolveMember remaps support/obj/return/solution.
+            match new_data.constraints[2u64] {
+                .MayResolveMember { info } => {
+                    match info.support_tys[0u64] {
+                        .Var { typar, .. } => assert typar == new_tp
+                        _ => assert false
+                    }
+                    match info.obj_and_arg_tys[0u64] {
+                        .App { tcref, .. } => assert remap_entity_ref_eq(tcref, ent_b.clone())
+                        _ => assert false
+                    }
+                    match info.return_ty {
+                        .Some(.Var { typar, .. }) => assert typar == new_tp
+                        _ => assert false
+                    }
+                    match info.solution {
+                        .Some(.IlMethSln { ty, minst, static_ty_opt, .. }) => {
+                            match ty {
+                                .App { tcref, .. } => assert remap_entity_ref_eq(tcref, ent_b.clone())
+                                _ => assert false
+                            }
+                            match minst[0u64] {
+                                .Var { typar, .. } => assert typar == new_tp
+                                _ => assert false
+                            }
+                            match static_ty_opt {
+                                .Some(.App { tcref, .. }) => assert remap_entity_ref_eq(tcref, ent_b.clone())
+                                _ => assert false
+                            }
+                        }
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+            match new_data.constraints[3u64] {
+                .IsEnum { ty } => match ty {
+                    .App { tcref, .. } => assert remap_entity_ref_eq(tcref, ent_b.clone())
+                    _ => assert false
+                }
+                _ => assert false
+            }
+            match new_data.constraints[4u64] {
+                .IsDelegate { aty, bty } => {
+                    match aty {
+                        .App { tcref, .. } => assert remap_entity_ref_eq(tcref, ent_b.clone())
+                        _ => assert false
+                    }
+                    match bty {
+                        .Var { typar, .. } => assert typar == new_tp
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+            match new_data.constraints[5u64] {
+                .SimpleChoice { tys } => {
+                    assert tys.len() == 2u64
+                    match tys[0u64] {
+                        .Var { typar, .. } => assert typar == new_tp
+                        _ => assert false
+                    }
+                    match tys[1u64] {
+                        .App { tcref, .. } => assert remap_entity_ref_eq(tcref, ent_b.clone())
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+            assert new_data.constraints[6u64] is .NotSupportsNull
+            assert new_data.constraints[7u64] is .AllowsRefStruct
+            match body.get() {
+                .Var { typar, nullness } => {
+                    assert typar == new_tp
+                    assert nullness is .WithoutNull
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+    // Original typar constraints remain unchanged.
+    let old_after = w.model.typar(old_tp2)
+    match old_after.constraints[0u64] {
+        .CoercesTo { ty } => match ty {
+            .Var { typar, .. } => assert typar == old_tp2
+            _ => assert false
+        }
+        _ => assert false
+    }
+    assert old_after.stamp == old_tp2_stamp
+
+    // Measure typar binders remap to Measure.Var of the fresh typar.
+    let measure_tp = remap_test_add_typar(mut w, "'u", 1028u32 | 0x100u32, Vec.new<TyparConstraint>())
+    let m_forall = TType.Forall {
+        typars: remap_test_vec1(measure_tp)
+        body: Box.new(TType.Measure { measure: Measure.Var { typar: measure_tp } })
+    }
+    let r_mf = remap_type(mut w, tycon_remap.clone(), m_forall)
+    match r_mf {
+        .Forall { typars, body } => {
+            let new_m = typars[0u64]
+            assert new_m != measure_tp
+            match body.get() {
+                .Measure { measure } => match measure {
+                    .Var { typar } => assert typar == new_m
+                    _ => assert false
+                }
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+
+    // Nested forall copies both binders independently.
+    let a = remap_test_add_typar(mut w, "'a", 1028u32, Vec.new<TyparConstraint>())
+    let b = remap_test_add_typar(mut w, "'b", 1028u32, Vec.new<TyparConstraint>())
+    let nested = TType.Forall {
+        typars: remap_test_vec1(a)
+        body: Box.new(TType.Forall {
+            typars: remap_test_vec1(b)
+            body: Box.new(TType.Tuple {
+                is_struct: false
+                tys: remap_test_vec2(
+                    TType.Var { typar: a, nullness: .WithoutNull },
+                    TType.Var { typar: b, nullness: .WithoutNull }
+                )
+            })
+        })
+    }
+    let r_nested = remap_type(mut w, tycon_remap.clone(), nested)
+    match r_nested {
+        .Forall { typars: outer_tps, body: outer_body } => match outer_body.get() {
+            .Forall { typars: inner_tps, body: inner_body } => match inner_body.get() {
+                .Tuple { tys, .. } => {
+                    let new_a = outer_tps[0u64]
+                    let new_b = inner_tps[0u64]
+                    assert new_a != a && new_b != b && new_a != new_b
+                    match tys[0u64] {
+                        .Var { typar, .. } => assert typar == new_a
+                        _ => assert false
+                    }
+                    match tys[1u64] {
+                        .Var { typar, .. } => assert typar == new_b
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+            _ => assert false
+        }
+        _ => assert false
+    }
+
+    // remap_type_full preserves typar attributes (identity remap slice).
+    let attr_tp = remap_test_add_typar(mut w, "'withAttr", 1028u32, Vec.new<TyparConstraint>())
+    let attr_data = w.model.typar(attr_tp)
+    attr_data.attribs = remap_test_vec1(remap_test_attr1(ent_a.clone()))
+    w.model.set_typar(attr_tp, attr_data)
+    let attr_forall = TType.Forall {
+        typars: remap_test_vec1(attr_tp)
+        body: Box.new(TType.Var { typar: attr_tp, nullness: .WithoutNull })
+    }
+    let r_attr = remap_type_full(mut w, tycon_remap, attr_forall)
+    match r_attr {
+        .Forall { typars, .. } => {
+            let new_attr_tp = typars[0u64]
+            assert new_attr_tp != attr_tp
+            assert w.model.typar(new_attr_tp).attribs.len() == 1u64
+        }
+        _ => assert false
+    }
+}
+
+test "remap slot signatures, traits and instantiation entry points" {
+    let w = ImportWorld.new_empty()
+    let ent_a = remap_test_add_entity(mut w, "A")
+    let ent_b = remap_test_add_entity(mut w, "B")
+    let old_tp = remap_test_add_typar(mut w, "T", 1028u32, Vec.new<TyparConstraint>())
+    let tycon_remap = remap_add_tycon_ref(Remap.empty(), ent_a.clone(), ent_b.clone())
+
+    // Slot signature: declaring type remapped, class/method typars copied.
+    let c_tp = remap_test_add_typar(mut w, "C", 1028u32, Vec.new<TyparConstraint>())
+    let m_tp = remap_test_add_typar(mut w, "M", 1028u32, Vec.new<TyparConstraint>())
+    let param = SlotParam {
+        param_name: Option.Some("p".clone())
+        param_type: TType.Var { typar: c_tp, nullness: .WithNull }
+        is_in: false
+        is_out: false
+        is_optional: false
+        attributes: Vec.new<Attrib>()
+    }
+    let ss = SlotSig {
+        method_name: "Invoke".clone()
+        declaring_type: remap_test_app(ent_a.clone(), Vec.new<TType>(), .Ambivalent)
+        class_typars: remap_test_vec1(c_tp)
+        method_typars: remap_test_vec1(m_tp)
+        formal_params: remap_test_vec1(remap_test_vec1(param))
+        formal_return: Option.Some(TType.Var { typar: m_tp, nullness: .WithoutNull })
+    }
+    let rss = remap_slot_sig(mut w, tycon_remap.clone(), ss, false)
+    assert rss.method_name == "Invoke"
+    match rss.declaring_type {
+        .App { tcref, .. } => assert remap_entity_ref_eq(tcref, ent_b.clone())
+        _ => assert false
+    }
+    assert rss.class_typars.len() == 1u64 && rss.class_typars[0u64] != c_tp
+    assert rss.method_typars.len() == 1u64 && rss.method_typars[0u64] != m_tp
+    let new_c = rss.class_typars[0u64]
+    let new_m = rss.method_typars[0u64]
+    match rss.formal_params[0u64][0u64].param_type {
+        .Var { typar, nullness } => {
+            assert typar == new_c
+            assert nullness is .WithNull
+        }
+        _ => assert false
+    }
+    match rss.formal_return {
+        .Some(.Var { typar, .. }) => assert typar == new_m
+        _ => assert false
+    }
+
+    // inst_type substitutes and inst_types maps a list.
+    let inst = remap_test_vec1((old_tp, remap_test_app(ent_b.clone(), Vec.new<TType>(), .WithoutNull)))
+    let r_inst = inst_type(mut w, inst.clone(), TType.Var { typar: old_tp, nullness: .WithNull })
+    match r_inst {
+        .App { tcref, nullness, .. } => {
+            assert remap_entity_ref_eq(tcref, ent_b.clone())
+            assert nullness is .WithNull
+        }
+        _ => assert false
+    }
+    let list_in = remap_test_vec2(
+        TType.Var { typar: old_tp, nullness: .Ambivalent },
+        TType.Forall { typars: remap_test_vec1(old_tp), body: Box.new(TType.Var { typar: old_tp, nullness: .WithoutNull }) }
+    )
+    let list_out = inst_types(mut w, inst.clone(), list_in)
+    assert list_out.len() == 2u64
+    match list_out[1u64] {
+        .Forall { typars, body } => {
+            assert typars[0u64] != old_tp
+            match body.get() {
+                .Var { typar, .. } => assert typar == typars[0u64]
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+
+    // inst_trait remaps support types, minst, and return type.
+    let info = TraitConstraintInfo {
+        support_tys: remap_test_vec1(TType.Var { typar: old_tp, nullness: .WithoutNull })
+        member_name: "M".clone()
+        member_flags: SynMemberFlags {
+            is_instance: true
+            is_dispatch_slot: false
+            is_override_or_explicit_impl: false
+            is_final: false
+            member_kind: .Member
+        }
+        obj_and_arg_tys: remap_test_vec1(TType.Var { typar: old_tp, nullness: .Ambivalent })
+        return_ty: Option.Some(TType.Var { typar: old_tp, nullness: .WithNull })
+        solution: Option.Some(TraitConstraintSln.IlMethSln {
+            ty: TType.Var { typar: old_tp, nullness: .WithoutNull }
+            ext_opt: Option.None
+            il_method_ref: il.ILMethodRef {
+                declaring_type_ref: il.ILTypeRef { scope: .PrimaryAssembly, enclosing: Vec.new<str>(), name: "X".clone() }
+                calling_conv: il.ILCallingConv.instance()
+                name: "M".clone()
+                generic_arity: 0
+                arg_types: Vec.new<il.ILType>()
+                return_type: il.ILType.Void
+            }
+            minst: remap_test_vec1(TType.Var { typar: old_tp, nullness: .WithoutNull })
+            static_ty_opt: Option.None
+        })
+    }
+    let info_r = inst_trait(mut w, inst.clone(), info.clone())
+    match info_r.support_tys[0u64] {
+        .App { tcref, .. } => assert remap_entity_ref_eq(tcref, ent_b.clone())
+        _ => assert false
+    }
+    match info_r.return_ty {
+        .Some(.App { tcref, nullness }) => {
+            assert remap_entity_ref_eq(tcref, ent_b.clone())
+            assert nullness is .WithNull
+        }
+        _ => assert false
+    }
+    match info_r.solution {
+        .Some(.IlMethSln { ty, minst, .. }) => {
+            match ty {
+                .App { tcref, .. } => assert remap_entity_ref_eq(tcref, ent_b.clone())
+                _ => assert false
+            }
+            match minst[0u64] {
+                .App { tcref, .. } => assert remap_entity_ref_eq(tcref, ent_b.clone())
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+    // removeTraitSolutions drops the solution while still remapping types.
+    let mut_rm = remap_add_tycon_ref(Remap.empty(), ent_a.clone(), ent_b.clone())
+    mut_rm.remove_trait_solutions = true
+    let info_tycon = info.clone()
+    info_tycon.support_tys = remap_test_vec1(remap_test_app(ent_a.clone(), Vec.new<TType>(), .Ambivalent))
+    let info_drop = remap_trait_info(mut w, mut_rm, info_tycon, false)
+    match info_drop.solution {
+        .None => ()
+        .Some(_) => assert false
+    }
+    match info_drop.support_tys[0u64] {
+        .App { tcref, .. } => assert remap_entity_ref_eq(tcref, ent_b.clone())
+        _ => assert false
+    }
+
+    // inst_typar_constraints remaps each constraint payload.
+    let cs = Vec.with_capacity<TyparConstraint>(3u64)
+    cs.push(.CoercesTo { ty: TType.Var { typar: old_tp, nullness: .WithoutNull } })
+    cs.push(.IsEnum { ty: TType.Var { typar: old_tp, nullness: .Ambivalent } })
+    cs.push(.SupportsEquality)
+    let cs_r = inst_typar_constraints(mut w, inst.clone(), cs)
+    assert cs_r.len() == 3u64
+    match cs_r[0u64] {
+        .CoercesTo { ty } => match ty {
+            .App { tcref, .. } => assert remap_entity_ref_eq(tcref, ent_b.clone())
+            _ => assert false
+        }
+        _ => assert false
+    }
+    assert cs_r[2u64] is .SupportsEquality
+
+    // mk_tycon_inst / mk_typar_inst zip typars with arguments.
+    let e = default_entity()
+    e.logical_name = "Pair".clone()
+    let tp1 = remap_test_add_typar(mut w, "A", 1028u32, Vec.new<TyparConstraint>())
+    let tp2 = remap_test_add_typar(mut w, "B", 1028u32, Vec.new<TyparConstraint>())
+    let tps = remap_test_vec2(tp1, tp2)
+    e.typars = tps.clone()
+    let eid = add_entity_raw(mut w, e)
+    let arg1 = remap_test_app(ent_a.clone(), Vec.new<TType>(), .Ambivalent)
+    let arg2 = remap_test_app(ent_b.clone(), Vec.new<TType>(), .Ambivalent)
+    let zipped = mk_tycon_inst(w, EntityRef.Local { id: eid }, remap_test_vec2(arg1.clone(), arg2.clone()))
+    assert zipped.len() == 2u64
+    assert zipped[0u64].0 == tp1
+    assert zipped[1u64].0 == tp2
+    match zipped[1u64].1.clone() {
+        .App { tcref, .. } => assert remap_entity_ref_eq(tcref, ent_b.clone())
+        _ => assert false
+    }
+    let direct_inst = mk_typar_inst(tps, remap_test_vec1(arg1.clone()))
+    assert direct_inst.len() == 1u64
+    // copy_slot_sig with an empty remap is the reference no-op shortcut.
+    let copied = copy_slot_sig(mut w, ss)
+    assert type_equiv(w, copied.declaring_type, remap_test_app(ent_a.clone(), Vec.new<TType>(), .Ambivalent))
+}

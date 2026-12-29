@@ -1,0 +1,185 @@
+/// Minimal PE/CLI resource-table patcher used by M4 differential tests.
+/// Rewrites embedded ManifestResource payloads by appending a new CLI resources
+/// section, updating the CLI header and ManifestResource.Offset columns.
+namespace il
+
+pub struct ILResourceEdit {
+    pub metadata_index: u32
+    pub bytes: Vec<u8>
+}
+
+fn align_up_u64(n: u64, align: u64) -> u64 {
+    if align <= 1u64 { return n }
+    ((n + align - 1u64) / align) * align
+}
+
+fn put_u32_at(mut data: Vec<u8>, at: u64, v: u32) {
+    data[at] = (v & 0xFFu32).to_u8()
+    data[at + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    data[at + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    data[at + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+
+fn get_u16(data: [u8], at: u64) -> u16 fails { std.Malformed } {
+    if at + 2u64 > data.len { fail std.Malformed { at } }
+    data[at].to_u16() | (data[at + 1u64].to_u16() << 8u16)
+}
+
+fn get_i32(data: [u8], at: u64) -> i32 fails { std.Malformed } {
+    if at + 4u64 > data.len { fail std.Malformed { at } }
+    let b0 = data[at].to_u32()
+    let b1 = data[at + 1u64].to_u32()
+    let b2 = data[at + 2u64].to_u32()
+    let b3 = data[at + 3u64].to_u32()
+    (b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)).to_i32()
+}
+
+fn add_i32_at(mut data: Vec<u8>, at: u64, delta: u32) {
+    let cur = get_i32(data, at) ?? 0
+    // Recompute bytes directly from the current bytes.
+    let b0 = data[at].to_u32()
+    let b1 = data[at + 1u64].to_u32()
+    let b2 = data[at + 2u64].to_u32()
+    let b3 = data[at + 3u64].to_u32()
+    let v = (b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)) + delta
+    put_u32_at(mut data, at, v)
+}
+
+/// Ensure PE headers have room for one more 40-byte section header.
+/// If not, insert padding between the header table and the first section's raw data,
+/// update SizeOfHeaders and all physical file pointers.
+fn make_room_for_section(move bytes: Vec<u8>) -> Vec<u8> fails { std.Malformed } {
+    let data = bytes.view_of()
+    let pe_sig = get_i32(data, 0x3cu64)?.to_u64()
+    let pe_fh = pe_sig + 4u64
+    let pe_oh = pe_fh + 20u64
+    let num_sections = get_u16(data, pe_fh + 2u64)?.to_u32()
+    let opt_size = get_u16(data, pe_fh + 16u64)?.to_u32()
+    let magic = get_u16(data, pe_oh)?.to_u32()
+    let headers_start = pe_oh + opt_size.to_u64()
+    let first_raw = 0xFFFFFFFFu64
+    let i = 0u32
+    while i < num_sections {
+        let sh = headers_start + i.to_u64() * 40u64
+        let rp = get_i32(data, sh + 20u64)?.to_u64()
+        if rp != 0u64 && rp < first_raw { first_raw = rp }
+        i += 1u32
+    }
+    if first_raw == 0xFFFFFFFFu64 { first_raw = 0x200u64 }
+    let need_end = headers_start + (num_sections + 1u32).to_u64() * 40u64
+    if need_end <= first_raw { return bytes }
+    let file_align = get_i32(data, pe_oh + 36u64)?.to_u64()
+    let align = if file_align == 0u64 { 0x200u64 } else { file_align }
+    let new_headers = align_up_u64(need_end, align)
+    let delta64 = new_headers - first_raw
+    let delta = delta64.to_u32()
+    let out = Vec.with_capacity<u8>(bytes.len() + delta64)
+    out.push_bytes(bytes[0u64..first_raw])
+    let z = 0u64
+    while z < delta64 { out.push(0u8); z += 1u64 }
+    out.push_bytes(bytes[first_raw..bytes.len()])
+    put_u32_at(mut out, pe_oh + 60u64, new_headers.to_u32())
+    let j = 0u32
+    while j < num_sections {
+        let sh = headers_start + j.to_u64() * 40u64
+        let rp = get_i32(out, sh + 20u64)?.to_u64()
+        if rp != 0u64 { add_i32_at(mut out, sh + 20u64, delta) }
+        let pr = get_i32(out, sh + 24u64)?.to_u64()
+        if pr != 0u64 { add_i32_at(mut out, sh + 24u64, delta) }
+        let pl = get_i32(out, sh + 28u64)?.to_u64()
+        if pl != 0u64 { add_i32_at(mut out, sh + 28u64, delta) }
+        j += 1u32
+    }
+    let sym_ptr = get_i32(out, pe_fh + 8u64)?.to_u64()
+    if sym_ptr != 0u64 { add_i32_at(mut out, pe_fh + 8u64, delta) }
+    let dd_off = if magic == 0x20bu32 { pe_oh + 112u64 } else { pe_oh + 96u64 }
+    // Certificate Table data directory (index 4) uses a file offset, not an RVA.
+    let cert_off = dd_off + 4u64 * 8u64
+    let cert_size = get_i32(out, cert_off + 4u64)?.to_u64()
+    if cert_size != 0u64 { add_i32_at(mut out, cert_off, delta) }
+    out
+}
+
+fn edit_bytes_for(edits: Vec<ILResourceEdit>, idx: u32) -> Option<Vec<u8>> {
+    for e in edits {
+        if e.metadata_index == idx {
+            return .Some(e.bytes.clone())
+        }
+    }
+    .None
+}
+
+pub fn replace_manifest_resources(move bytes: Vec<u8>, edits: Vec<ILResourceEdit>) -> Vec<u8> fails { std.Malformed } {
+    let prepared = make_room_for_section(move bytes)?
+    let reader = make_reader(move prepared, "")?
+    let resources = read_resources(reader)?
+    // Build the new CLI resources blob in ManifestResource row order.
+    let blob = Vec.with_capacity<u8>(1024u64)
+    let offsets = Vec.new<(u32, u32)>()
+    for r in resources {
+        match r.location {
+            .Local { bytes: old_bytes } => {
+                let row_new = edit_bytes_for(edits, r.metadata_index.to_u32())
+                let payload = row_new ?? old_bytes.clone()
+                let off = blob.len().to_u32()
+                blob.push_u32_le(payload.len().to_u32())
+                blob.push_bytes(payload)
+                offsets.push((r.metadata_index.to_u32(), off))
+            }
+            _ => ()
+        }
+    }
+    let out = std.mem.replace(mut reader.data, Vec.new<u8>())
+    // Update ManifestResource.Offset for each local resource.
+    for p in offsets {
+        let at = row_addr(reader, TAB_MANIFESTRESOURCE, p.0)
+        put_u32_at(mut out, at, p.1)
+    }
+    let sec_align = if reader.virtual_alignment <= 0i32 { 0x2000u64 } else { reader.virtual_alignment.to_u64() }
+    let file_align = if reader.physical_alignment <= 0i32 { 0x200u64 } else { reader.physical_alignment.to_u64() }
+    // Find highest RVA and highest raw offset occupied by existing sections.
+    let max_rva = 0u64
+    let max_raw_end = out.len()
+    for sec in reader.sections {
+        let va_end = sec.virt_addr.to_u64() + align_up_u64(sec.virt_size.to_u64(), sec_align)
+        if va_end > max_rva { max_rva = va_end }
+        let raw_end = sec.phys_loc.to_u64() + sec.phys_size.to_u64()
+        if raw_end > max_raw_end { max_raw_end = raw_end }
+    }
+    let new_rva = align_up_u64(max_rva, sec_align)
+    let new_raw = align_up_u64(max_raw_end, file_align)
+    let new_hdr_at = reader.section_headers_start + reader.num_sections.to_u64() * 0x28u64
+    if new_hdr_at + 0x28u64 > new_raw {
+        fail std.Malformed { at: new_hdr_at }
+    }
+    let raw_size = align_up_u64(blob.len(), file_align)
+    // Ensure the output vector reaches the new raw pointer.
+    while out.len() < new_raw { out.push(0u8) }
+    // Section header.
+    // Name ".fres\0\0\0"
+    out[new_hdr_at] = 46u8
+    out[new_hdr_at + 1u64] = 102u8
+    out[new_hdr_at + 2u64] = 114u8
+    out[new_hdr_at + 3u64] = 101u8
+    out[new_hdr_at + 4u64] = 115u8
+    put_u32_at(mut out, new_hdr_at + 8u64, blob.len().to_u32())
+    put_u32_at(mut out, new_hdr_at + 12u64, new_rva.to_u32())
+    put_u32_at(mut out, new_hdr_at + 16u64, raw_size.to_u32())
+    put_u32_at(mut out, new_hdr_at + 20u64, new_raw.to_u32())
+    put_u32_at(mut out, new_hdr_at + 36u64, 0x40000040u32)
+    // Append blob + zero padding.
+    out.push_bytes(blob)
+    while out.len() < new_raw + raw_size { out.push(0u8) }
+    // Update PE/COFF headers.
+    let num_sections = reader.num_sections + 1u32
+    let at_num = reader.pe_fh + 2u64
+    out[at_num] = (num_sections & 0xFFu32).to_u8()
+    out[at_num + 1u64] = ((num_sections >> 8u32) & 0xFFu32).to_u8()
+    let image_size = new_rva + align_up_u64(blob.len(), sec_align)
+    put_u32_at(mut out, reader.pe_oh + 56u64, image_size.to_u32())
+    // Update CLI header resources directory (RVA, size).
+    put_u32_at(mut out, reader.cli_phys + 24u64, new_rva.to_u32())
+    put_u32_at(mut out, reader.cli_phys + 28u64, blob.len().to_u32())
+    out
+}

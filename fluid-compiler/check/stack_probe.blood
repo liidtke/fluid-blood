@@ -1,0 +1,86 @@
+/// Deep-recursion stack probe for the M0.5 spike.
+///
+/// Builds a recursive `TType` chain of run-time depth `n` and unifies two copies.
+/// The checker/codegen stages recurse over syntax/type trees; this measures how deep
+/// a solver walk can go on default and pool worker stacks before overflowing.
+namespace check
+
+pub fn deep_fun(n: u64) -> typed.TType {
+    let leaf = typed.TType.App(
+        typed.EntityRef { scope: typed.ScopeId { raw: 9 }, id: typed.EntityId { raw: 1 } },
+        Vec.new<typed.TType>(),
+    )
+    loop (i: u64 = 0, t: typed.TType = leaf.clone()) {
+        if i == n {
+            break t
+        } else {
+            continue(i + 1, typed.TType.Fun(t, leaf.clone()))
+        }
+    }
+}
+
+pub fn probe_deep(n: u64) -> bool fails { typed.Stop } {
+    let s = Solver.new()
+    let r = typed.Range.make(typed.FileId { raw: 0 }, 1, 0, 1, 1)
+    let a = deep_fun(n)
+    let b = a.clone()
+    let res = s.attempt_unify(move a, move b, r, .NoContext)?
+    res.is_none()
+}
+
+pub fn probe_deep_iter(n: u64) -> bool fails { typed.Stop } {
+    let s = Solver.new()
+    let r = typed.Range.make(typed.FileId { raw: 0 }, 1, 0, 1, 1)
+    let a = deep_fun(n)
+    let b = a.clone()
+    try {
+        s.unify_types_iter(move a, move b, r, .NoContext)?
+        true
+    } catch {
+        typed.CompileError { .. } => false,
+        _ => ?
+    }
+}
+
+/// Exit code: 0 when the probe succeeds, 1 on a recoverable error. Takes the depth as
+/// argument (default 10000). Used by the M0.5 stack benchmark.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let depth: u64 = if args.len() > 0 {
+        std.num.parse_u64(args[0]) ?? 10000
+    } else {
+        10000
+    }
+    if args.len() > 1 && args[1].eq("build") {
+        let _t = deep_fun(depth)
+        std.sys.Stdio.write_out("ok build $depth\n") ?? ()
+        return 0
+    }
+    if args.len() > 1 && args[1].eq("clone") {
+        let t = deep_fun(depth)
+        let _u = t.clone()
+        std.sys.Stdio.write_out("ok clone $depth\n") ?? ()
+        return 0
+    }
+    if args.len() > 1 && args[1].eq("strip") {
+        let s = Solver.new()
+        let t = deep_fun(depth)
+        let _r = strip_ty_eqns(s, move t)
+        std.sys.Stdio.write_out("ok strip $depth\n") ?? ()
+        return 0
+    }
+    let recursive = args.len() > 1 && args[1].eq("rec")
+    let ok = if recursive {
+        probe_deep(depth) ?? false
+    } else {
+        probe_deep_iter(depth) ?? false
+    }
+    let mode = if recursive { "rec" } else { "iter" }
+    if ok {
+        std.sys.Stdio.write_out("ok $mode $depth\n") ?? ()
+        0
+    } else {
+        std.sys.Stdio.write_out("failed $mode $depth\n") ?? ()
+        1
+    }
+}

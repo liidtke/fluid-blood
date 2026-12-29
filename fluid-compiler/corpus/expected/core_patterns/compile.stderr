@@ -1,0 +1,112 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(1115,11): warning FS0042: This construct is deprecated: it is only for use in the F# library
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(1120,11): warning FS0042: This construct is deprecated: it is only for use in the F# library
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(40,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value '0' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(41,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value '(_,_,0)' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(42,6): warning FS0025: Incomplete pattern matches on this expression. For example, the value '(_,_,0)' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(43,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value '[_]' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(44,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value '[_;_]' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(45,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value '[_;_;_]' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(46,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value 'Some (_)' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(47,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value 'Some (0)' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(49,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value 'XInt (0)' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(50,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value 'XBool (false)' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(58,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value '[_;_]' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(59,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value '[_;_;_]' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(60,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value 'None' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(62,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value '``some-other-subtype``' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(63,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value '``some-other-subtype``' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(64,44): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(64,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value '(_,[_;_])' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(82,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value '(None,_,_,_)' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(91,23): info FS3886: This list expression contains a single tuple element. Did you mean to use ';' instead of ',' to separate list elements?
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(91,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value '[_;_]' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(92,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value '([_;_],_,_,_)' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(95,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value '[_;_]' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(96,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value '[_;_]' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(669,23): warning FS0025: Incomplete pattern matches on this expression.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(785,50): warning FS0025: Incomplete pattern matches on this expression.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(914,17): warning FS0025: Incomplete pattern matches on this expression. For example, the value 'B' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(915,17): warning FS0025: Incomplete pattern matches on this expression. For example, the value '[_]' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(935,42): warning FS0026: This rule will never be matched
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(960,23): warning FS3548: Pattern discard is not allowed for union case that takes no data.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(961,23): warning FS3548: Pattern discard is not allowed for union case that takes no data.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(962,27): warning FS3548: Pattern discard is not allowed for union case that takes no data.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(976,23): warning FS3548: Pattern discard is not allowed for union case that takes no data.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(977,23): warning FS3548: Pattern discard is not allowed for union case that takes no data.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(978,27): warning FS3548: Pattern discard is not allowed for union case that takes no data.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(1100,74): warning FS0025: Incomplete pattern matches on this expression. For example, the value '"a"' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(1105,74): warning FS0025: Incomplete pattern matches on this expression. For example, the value '"a"' may indicate a case not covered by the pattern(s).
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(1316,9): warning FS0020: The result of this expression has type 'Async<unit>' and is implicitly ignored. Consider using 'ignore' to discard this value explicitly, e.g. 'expr |> ignore', or 'let' to bind the result to a name, e.g. 'let result = expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(1334,9): warning FS0020: The result of this expression has type 'Async<unit>' and is implicitly ignored. Consider using 'ignore' to discard this value explicitly, e.g. 'expr |> ignore', or 'let' to bind the result to a name, e.g. 'let result = expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(1424,10): warning FS0343: The type 'B2' implements 'System.IComparable' explicitly but provides no corresponding override for 'Object.Equals'. An implementation of 'Object.Equals' has been automatically provided, implemented via 'System.IComparable'. Consider implementing the override 'Object.Equals' explicitly
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(1435,10): warning FS0343: The type 'C2' implements 'System.IComparable' explicitly but provides no corresponding override for 'Object.Equals'. An implementation of 'Object.Equals' has been automatically provided, implemented via 'System.IComparable'. Consider implementing the override 'Object.Equals' explicitly
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(1441,10): warning FS0343: The type 'D' implements 'System.IComparable' explicitly but provides no corresponding override for 'Object.Equals'. An implementation of 'Object.Equals' has been automatically provided, implemented via 'System.IComparable'. Consider implementing the override 'Object.Equals' explicitly
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(18,14): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(18,17): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(182,57): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(183,32): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(183,101): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(184,32): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(184,101): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(185,26): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(185,95): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(801,51): info FS3370: The use of 'incr' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'incr cell' to 'cell.Value <- cell.Value + 1'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(801,67): info FS3370: The use of 'decr' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'decr cell' to 'cell.Value <- cell.Value - 1'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(802,46): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/patterns/test.fsx(1733,9): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.

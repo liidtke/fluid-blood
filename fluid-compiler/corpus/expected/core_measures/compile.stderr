@@ -1,0 +1,64 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(109,19): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(110,19): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(111,19): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(112,19): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(113,18): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(114,19): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(115,18): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(116,20): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(117,18): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(118,20): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(119,13): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(119,23): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(120,19): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(121,20): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(122,18): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(123,19): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(124,18): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(125,19): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(194,13): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(194,22): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(195,13): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(195,22): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(196,17): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(197,13): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(197,22): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(198,13): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(198,22): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(199,13): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(199,22): warning FS0464: This code is less generic than indicated by its annotations. A unit-of-measure specified using '_' has been determined to be '1', i.e. dimensionless. Consider making the code generic, or removing the use of '_'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(12,14): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(12,17): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/measures/test.fsx(612,9): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.

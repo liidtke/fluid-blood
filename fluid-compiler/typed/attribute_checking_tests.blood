@@ -1,0 +1,733 @@
+/// Tests for attribute inspection findings and unseen-item visibility.
+namespace typed.tt
+
+fn ac_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn ac_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn ac_test_vec3<T>(move a: T, move b: T, move c: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(3u64)
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v
+}
+
+fn ac_test_vec4<T>(move a: T, move b: T, move c: T, move d: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(4u64)
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v.push(d)
+    v
+}
+
+// ---------------------------------------------------------------------------
+// IL attribute builders
+// ---------------------------------------------------------------------------
+
+fn ac_test_il_method(attr_name: str) -> il.ILMethodSpec {
+    let tref = il.ILTypeRef {
+        scope: .PrimaryAssembly
+        enclosing: Vec.new<str>()
+        name: attr_name.clone()
+    }
+    let mref = il.ILMethodRef {
+        declaring_type_ref: tref.clone()
+        calling_conv: il.ILCallingConv.instance()
+        name: ".ctor".clone()
+        generic_arity: 0
+        arg_types: Vec.new<il.ILType>()
+        return_type: il.ILType.Void
+    }
+    il.ILMethodSpec {
+        declaring_type: il.ILType.Boxed {
+            spec: il.ILTypeSpec { type_ref: tref, generic_args: Vec.new<il.ILType>() }
+        }
+        method_ref: mref
+        generic_args: Vec.new<il.ILType>()
+    }
+}
+
+fn ac_test_il_attr(
+    attr_name: str,
+    fixed_args: Vec<il.ILAttribElem>,
+    named_args: Vec<il.ILAttributeNamedArg>,
+) -> il.ILAttribute {
+    il.ILAttribute.Decoded {
+        method: ac_test_il_method(attr_name)
+        fixed_args: fixed_args.clone()
+        named_args: named_args.clone()
+    }
+}
+
+fn ac_test_il_encoded_attr(attr_name: str, data: Vec<u8>) -> il.ILAttribute {
+    il.ILAttribute.Encoded {
+        method: ac_test_il_method(attr_name)
+        data: data.clone()
+        elements: Vec.new<il.ILAttribElem>()
+    }
+}
+
+fn ac_test_il_string(s: str) -> il.ILAttribElem {
+    il.ILAttribElem.String { value: Option.Some(s.clone()) }
+}
+
+fn ac_test_il_string_null() -> il.ILAttribElem {
+    il.ILAttribElem.String { value: Option.None }
+}
+
+fn ac_test_il_bool(v: bool) -> il.ILAttribElem {
+    il.ILAttribElem.Bool { value: v }
+}
+
+fn ac_test_il_int32(v: i32) -> il.ILAttribElem {
+    il.ILAttribElem.Int32 { value: v }
+}
+
+fn ac_test_il_named_string(name: str, value: str) -> il.ILAttributeNamedArg {
+    il.ILAttributeNamedArg {
+        name: name.clone()
+        ty: il.il_attr_elem_prim("System.String", true)
+        is_property: true
+        value: ac_test_il_string(value)
+    }
+}
+
+fn ac_test_il_named_int32(name: str, value: i32) -> il.ILAttributeNamedArg {
+    il.ILAttributeNamedArg {
+        name: name.clone()
+        ty: il.il_attr_elem_prim("System.Int32", false)
+        is_property: true
+        value: ac_test_il_int32(value)
+    }
+}
+
+fn ac_test_il_named_bool(name: str, value: bool) -> il.ILAttributeNamedArg {
+    il.ILAttributeNamedArg {
+        name: name.clone()
+        ty: il.il_attr_elem_prim("System.Boolean", false)
+        is_property: true
+        value: ac_test_il_bool(value)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// F# attribute builders
+// ---------------------------------------------------------------------------
+
+fn ac_test_path2(a: str, b: str) -> Vec<str> {
+    let v = Vec.with_capacity<str>(2u64)
+    v.push(a.clone())
+    v.push(b.clone())
+    v
+}
+
+fn ac_test_path3(a: str, b: str, c: str) -> Vec<str> {
+    let v = Vec.with_capacity<str>(3u64)
+    v.push(a.clone())
+    v.push(b.clone())
+    v.push(c.clone())
+    v
+}
+
+fn ac_test_path4(a: str, b: str, c: str, d: str) -> Vec<str> {
+    let v = Vec.with_capacity<str>(4u64)
+    v.push(a.clone())
+    v.push(b.clone())
+    v.push(c.clone())
+    v.push(d.clone())
+    v
+}
+
+fn ac_test_const_arg(c: Const) -> AttribExpr {
+    let dummy_ty = TType.Measure { measure: Measure.One }
+    let e = Expr.Const { value: c.clone(), ty: dummy_ty.clone() }
+    AttribExpr.AttribExpr { source: e.clone(), evaluated: e }
+}
+
+fn ac_test_string_arg(s: str) -> AttribExpr {
+    ac_test_const_arg(.String { value: s.clone() })
+}
+
+fn ac_test_bool_arg(v: bool) -> AttribExpr {
+    ac_test_const_arg(.Bool { value: v })
+}
+
+fn ac_test_int32_arg(v: i32) -> AttribExpr {
+    ac_test_const_arg(.Int32 { value: v })
+}
+
+fn ac_test_named_arg(name: str, value: AttribExpr) -> AttribNamedArg {
+    AttribNamedArg {
+        name: name.clone()
+        ty: TType.Measure { measure: Measure.One }
+        is_field: false
+        value: value.clone()
+    }
+}
+
+fn ac_test_attrib(
+    asm: str,
+    path: Vec<str>,
+    unnamed_args: Vec<AttribExpr>,
+    prop_val: Vec<AttribNamedArg>,
+) -> Attrib {
+    Attrib.Attrib {
+        tycon_ref: EntityRef.NonLocal {
+            nlr: NonLocalName { assembly: asm.clone(), path: path.clone() }
+        }
+        kind: AttribKind.FsAttrib { vref: ValRef.Local { id: 0u32 } }
+        unnamed_args: unnamed_args.clone()
+        prop_val: prop_val.clone()
+        applied_to_getter_or_setter: false
+        range: PRange.dummy()
+    }
+}
+
+fn ac_test_noargs_attrib(asm: str, path: Vec<str>) -> Attrib {
+    ac_test_attrib(asm, path, Vec.new<AttribExpr>(), Vec.new<AttribNamedArg>())
+}
+
+fn ac_test_sys_attr(name: str, args: Vec<AttribExpr>) -> Attrib {
+    ac_test_attrib("System.Runtime".clone(), ac_test_path2("System".clone(), name), args, Vec.new<AttribNamedArg>())
+}
+
+fn ac_test_sys_attr_named(
+    name: str,
+    args: Vec<AttribExpr>,
+    named: Vec<AttribNamedArg>,
+) -> Attrib {
+    ac_test_attrib("System.Runtime".clone(), ac_test_path2("System".clone(), name), args, named)
+}
+
+fn ac_test_fs_attr(name: str, args: Vec<AttribExpr>) -> Attrib {
+    ac_test_attrib(
+        "FSharp.Core".clone(),
+        ac_test_path4("Microsoft".clone(), "FSharp".clone(), "Core".clone(), name),
+        args,
+        Vec.new<AttribNamedArg>()
+    )
+}
+
+fn ac_test_fs_attr_named(
+    name: str,
+    args: Vec<AttribExpr>,
+    named: Vec<AttribNamedArg>,
+) -> Attrib {
+    ac_test_attrib(
+        "FSharp.Core".clone(),
+        ac_test_path4("Microsoft".clone(), "FSharp".clone(), "Core".clone(), name),
+        args,
+        named
+    )
+}
+
+fn ac_test_editor_browsable_attr(state: i32) -> Attrib {
+    ac_test_attrib(
+        "System.Runtime".clone(),
+        ac_test_path3("System".clone(), "ComponentModel".clone(), "EditorBrowsableAttribute".clone()),
+        ac_test_vec1(ac_test_int32_arg(state)),
+        Vec.new<AttribNamedArg>()
+    )
+}
+
+fn ac_test_is_byref_like_attr() -> Attrib {
+    ac_test_attrib(
+        "System.Runtime".clone(),
+        ac_test_path4("System".clone(), "Runtime".clone(), "CompilerServices".clone(), "IsByRefLikeAttribute".clone()),
+        Vec.new<AttribExpr>(),
+        Vec.new<AttribNamedArg>()
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Assertion helpers
+// ---------------------------------------------------------------------------
+
+fn ac_test_assert_simple_obsolete(info: ObsoleteDiagnosticInfo, has_msg: bool, expected: str) {
+    match info.kind {
+        .SimpleObsolete { message } => match message {
+            .Some(m) => {
+                assert has_msg
+                assert m == expected
+            }
+            .None => assert !has_msg
+        }
+        _ => assert false
+    }
+}
+
+fn ac_test_assert_diagnostic_message(info: ObsoleteDiagnosticInfo, expected_is_error: bool, expected: str) {
+    match info.kind {
+        .DiagnosticMessage { is_error, message } => {
+            assert is_error == expected_is_error
+            assert message == expected
+        }
+        _ => assert false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+test "IL obsolete attribute decoding" {
+    let w = ImportWorld.new_empty()
+    let obsolete_name = "System.ObsoleteAttribute".clone()
+
+    let empty_attrs = Vec.new<il.ILAttribute>()
+    assert (try_get_il_obsolete_info(w, false, empty_attrs.clone())?).is_none()
+
+    let simple_none = ac_test_il_attr(
+        obsolete_name.clone(),
+        Vec.new<il.ILAttribElem>(),
+        Vec.new<il.ILAttributeNamedArg>()
+    )
+    match (try_get_il_obsolete_info(w, false, ac_test_vec1(simple_none.clone()))?).clone() {
+        .Some(info) => ac_test_assert_simple_obsolete(info, false, "".clone())
+        .None => assert false
+    }
+
+    let with_msg = ac_test_il_attr(
+        obsolete_name.clone(),
+        ac_test_vec1(ac_test_il_string("use something else".clone())),
+        Vec.new<il.ILAttributeNamedArg>()
+    )
+    match (try_get_il_obsolete_info(w, false, ac_test_vec1(with_msg.clone()))?).clone() {
+        .Some(info) => ac_test_assert_simple_obsolete(info, true, "use something else".clone())
+        .None => assert false
+    }
+
+    let with_null_msg = ac_test_il_attr(
+        obsolete_name.clone(),
+        ac_test_vec1(ac_test_il_string_null()),
+        Vec.new<il.ILAttributeNamedArg>()
+    )
+    match (try_get_il_obsolete_info(w, false, ac_test_vec1(with_null_msg))?).clone() {
+        .Some(info) => ac_test_assert_simple_obsolete(info, false, "".clone())
+        .None => assert false
+    }
+
+    let error_pair = ac_test_il_attr(
+        obsolete_name.clone(),
+        ac_test_vec2(ac_test_il_string("gone".clone()), ac_test_il_bool(true)),
+        Vec.new<il.ILAttributeNamedArg>()
+    )
+    match (try_get_il_obsolete_info(w, false, ac_test_vec1(error_pair.clone()))?).clone() {
+        .Some(info) => ac_test_assert_diagnostic_message(info, true, "gone".clone())
+        .None => assert false
+    }
+
+    let warn_pair = ac_test_il_attr(
+        obsolete_name.clone(),
+        ac_test_vec2(ac_test_il_string("prefer new".clone()), ac_test_il_bool(false)),
+        ac_test_vec1(ac_test_il_named_string("DiagnosticId".clone(), "FS9999".clone()))
+    )
+    match (try_get_il_obsolete_info(w, false, ac_test_vec1(warn_pair.clone()))?).clone() {
+        .Some(info) => ac_test_assert_diagnostic_message(info, false, "prefer new".clone())
+        .None => assert false
+    }
+
+    // Byref-like types exclude obsolete info entirely.
+    assert (try_get_il_obsolete_info(w, true, ac_test_vec1(error_pair.clone()))?).is_none()
+
+    // CompilerFeatureRequired("RequiredMembers") suppresses obsolete findings.
+    let cfr_required = ac_test_il_attr(
+        "System.Runtime.CompilerServices.CompilerFeatureRequiredAttribute".clone(),
+        ac_test_vec1(ac_test_il_string("RequiredMembers".clone())),
+        Vec.new<il.ILAttributeNamedArg>()
+    )
+    assert has_compiler_feature_required_attribute(ac_test_vec1(cfr_required.clone()))?
+    let both = ac_test_vec2(cfr_required.clone(), error_pair.clone())
+    let findings = check_il_obsolete_attributes(w, false, both)? 
+    assert findings.len() == 0u64
+
+    // Other feature names do not suppress the obsolete diagnostic.
+    let cfr_other = ac_test_il_attr(
+        "System.Runtime.CompilerServices.CompilerFeatureRequiredAttribute".clone(),
+        ac_test_vec1(ac_test_il_string("SomethingElse".clone())),
+        Vec.new<il.ILAttributeNamedArg>()
+    )
+    assert !has_compiler_feature_required_attribute(ac_test_vec1(cfr_other.clone()))?
+    let findings2 = check_il_obsolete_attributes(w, false, ac_test_vec2(cfr_other, error_pair.clone()))?
+    assert findings2.len() == 1u64
+    match findings2[0u64].clone() {
+        .Obsolete { info } => ac_test_assert_diagnostic_message(info, true, "gone".clone())
+        _ => assert false
+    }
+
+    // Byref-like suppresses obsolete check as well.
+    assert check_il_obsolete_attributes(w, true, ac_test_vec1(error_pair))?.len() == 0u64
+
+    // Strict malformed decoding fails with std.Malformed.
+    let bad = ac_test_il_encoded_attr("System.ObsoleteAttribute".clone(), ac_test_vec2(0u8, 0u8))
+    let caught = false
+    try {
+        let _ = try_get_il_obsolete_info(w, false, ac_test_vec1(bad))? 
+        ()
+    } catch {
+        std.Malformed { .. } => { caught = true }
+    }
+    assert caught
+}
+
+test "IL experimental attributes" {
+    let w = ImportWorld.new_empty()
+    let exp_name = "System.Diagnostics.CodeAnalysis.ExperimentalAttribute".clone()
+
+    let no_attrs = Vec.new<il.ILAttribute>()
+    assert (try_get_il_experimental_info(w, no_attrs.clone())?).is_none()
+    assert check_il_experimental_attributes(w, no_attrs)?.len() == 0u64
+
+    // [Experimental("DiagId")] falls back to the diagnostic id as message.
+    let diag_only = ac_test_il_attr(
+        exp_name.clone(),
+        ac_test_vec1(ac_test_il_string("DiagId".clone())),
+        Vec.new<il.ILAttributeNamedArg>()
+    )
+    match (try_get_il_experimental_info(w, ac_test_vec1(diag_only.clone()))?).clone() {
+        .Some(.Experimental { message }) => assert message == "DiagId"
+        _ => assert false
+    }
+
+    // Named Message property wins when present.
+    let with_message = ac_test_il_attr(
+        exp_name.clone(),
+        ac_test_vec1(ac_test_il_string("DiagId".clone())),
+        ac_test_vec1(ac_test_il_named_string("Message".clone(), "try the new API".clone()))
+    )
+    match (try_get_il_experimental_info(w, ac_test_vec1(with_message.clone()))?).clone() {
+        .Some(.Experimental { message }) => assert message == "try the new API"
+        _ => assert false
+    }
+
+    // Missing/extra fixed args are ignored (empty constructor is not allowed).
+    let empty_ctor = ac_test_il_attr(
+        exp_name.clone(),
+        Vec.new<il.ILAttribElem>(),
+        ac_test_vec1(ac_test_il_named_string("UrlFormat".clone(), "https://example".clone()))
+    )
+    assert (try_get_il_experimental_info(w, ac_test_vec1(empty_ctor))?).is_none()
+
+    // Combined checks emit obsolete then experimental findings.
+    let obsolete = ac_test_il_attr(
+        "System.ObsoleteAttribute".clone(),
+        ac_test_vec1(ac_test_il_string("old".clone())),
+        Vec.new<il.ILAttributeNamedArg>()
+    )
+    let all_attrs = ac_test_vec2(with_message, obsolete.clone())
+    let findings = check_il_attributes(w, false, all_attrs.clone())?
+    assert findings.len() == 2u64
+    match findings[0u64].clone() {
+        .Obsolete { info } => ac_test_assert_simple_obsolete(info, true, "old".clone())
+        _ => assert false
+    }
+    match findings[1u64].clone() {
+        .Experimental { message } => assert message == "try the new API"
+        _ => assert false
+    }
+
+    // Byref-like skips obsolete but still reports experimental.
+    let byref_findings = check_il_attributes(w, true, all_attrs)?
+    assert byref_findings.len() == 1u64
+    match byref_findings[0u64].clone() {
+        .Experimental { .. } => ()
+        _ => assert false
+    }
+}
+
+test "IL and generic unseen items" {
+    assert UnseenItems.empty().flags == 0u64
+    assert UnseenItems.all().flags == UNSEEN_ITEMS_ALL
+    assert UnseenItems.of_bool(true, UnseenItems.single(UNSEEN_ITEMS_OBSOLETE)).flags == UNSEEN_ITEMS_OBSOLETE
+    assert UnseenItems.of_bool(false, UnseenItems.single(UNSEEN_ITEMS_OBSOLETE)).flags == 0u64
+
+    let both = UnseenItems.union(
+        UnseenItems.single(UNSEEN_ITEMS_OBSOLETE),
+        UnseenItems.single(UNSEEN_ITEMS_EDITOR_BROWSABLE_NEVER)
+    )
+    assert both.flags == (UNSEEN_ITEMS_OBSOLETE | UNSEEN_ITEMS_EDITOR_BROWSABLE_NEVER)
+
+    assert is_unseen(UnseenItems.empty(), both.clone())
+    assert !is_unseen(both.clone(), both.clone())
+    assert !is_unseen(UnseenItems.all(), both.clone())
+    assert is_unseen(UnseenItems.single(UNSEEN_ITEMS_OBSOLETE), both.clone())
+    assert !is_unseen(UnseenItems.union(
+        UnseenItems.single(UNSEEN_ITEMS_OBSOLETE),
+        UnseenItems.single(UNSEEN_ITEMS_EDITOR_BROWSABLE_NEVER)
+    ), both)
+
+    // Well-known IL flags mapping.
+    let none = il_well_known_flags_unseen_items(WK_IL_NONE)
+    assert none.flags == 0u64
+
+    let obsolete = il_well_known_flags_unseen_items(WK_IL_OBSOLETE)
+    assert obsolete.flags == UNSEEN_ITEMS_OBSOLETE
+
+    // Obsolete on a byref-like type is not marked unseen.
+    let obsolete_byref = il_well_known_flags_unseen_items(WK_IL_OBSOLETE | WK_IL_IS_BYREFLIKE)
+    assert obsolete_byref.flags == 0u64
+
+    let never = il_well_known_flags_unseen_items(WK_IL_EDITOR_BROWSABLE_NEVER)
+    assert never.flags == UNSEEN_ITEMS_EDITOR_BROWSABLE_NEVER
+    let advanced = il_well_known_flags_unseen_items(WK_IL_EDITOR_BROWSABLE_ADVANCED)
+    assert advanced.flags == UNSEEN_ITEMS_EDITOR_BROWSABLE_ADVANCED
+
+    let combo_flags = il_well_known_flags_unseen_items(
+        WK_IL_OBSOLETE | WK_IL_EDITOR_BROWSABLE_NEVER | WK_IL_EDITOR_BROWSABLE_ADVANCED
+    )
+    assert combo_flags.flags == (UNSEEN_ITEMS_OBSOLETE | UNSEEN_ITEMS_EDITOR_BROWSABLE_NEVER | UNSEEN_ITEMS_EDITOR_BROWSABLE_ADVANCED)
+
+    // IL attributes unseen computation via decoded attributes.
+    let obsolete_attr = ac_test_il_attr(
+        "System.ObsoleteAttribute".clone(),
+        Vec.new<il.ILAttribElem>(),
+        Vec.new<il.ILAttributeNamedArg>()
+    )
+    let never_attr = ac_test_il_attr(
+        "System.ComponentModel.EditorBrowsableAttribute".clone(),
+        ac_test_vec1(ac_test_il_int32(1)),
+        Vec.new<il.ILAttributeNamedArg>()
+    )
+    let advanced_attr = ac_test_il_attr(
+        "System.ComponentModel.EditorBrowsableAttribute".clone(),
+        ac_test_vec1(ac_test_il_int32(2)),
+        Vec.new<il.ILAttributeNamedArg>()
+    )
+    let byref_attr = ac_test_il_attr(
+        "System.Runtime.CompilerServices.IsByRefLikeAttribute".clone(),
+        Vec.new<il.ILAttribElem>(),
+        Vec.new<il.ILAttributeNamedArg>()
+    )
+
+    assert il_attributes_unseen_items(ac_test_vec1(obsolete_attr.clone())).flags == UNSEEN_ITEMS_OBSOLETE
+    assert il_attributes_unseen_items(ac_test_vec2(obsolete_attr.clone(), byref_attr)).flags == 0u64
+    assert il_attributes_unseen_items(ac_test_vec1(never_attr.clone())).flags == UNSEEN_ITEMS_EDITOR_BROWSABLE_NEVER
+    assert il_attributes_unseen_items(ac_test_vec1(advanced_attr.clone())).flags == UNSEEN_ITEMS_EDITOR_BROWSABLE_ADVANCED
+    let combo_attrs = ac_test_vec3(obsolete_attr.clone(), never_attr, advanced_attr)
+    assert il_attributes_unseen_items(combo_attrs).flags ==
+        (UNSEEN_ITEMS_OBSOLETE | UNSEEN_ITEMS_EDITOR_BROWSABLE_NEVER | UNSEEN_ITEMS_EDITOR_BROWSABLE_ADVANCED)
+}
+
+test "F# obsolete attribute decoding" {
+    let w = ImportWorld.new_empty()
+
+    let plain = ac_test_sys_attr("ObsoleteAttribute".clone(), Vec.new<AttribExpr>())
+    match extract_obsolete_attribute_info(w, plain.clone()) {
+        .Some(info) => ac_test_assert_simple_obsolete(info, false, "".clone())
+        .None => assert false
+    }
+
+    let with_msg = ac_test_sys_attr(
+        "ObsoleteAttribute".clone(),
+        ac_test_vec1(ac_test_string_arg("old API".clone()))
+    )
+    match extract_obsolete_attribute_info(w, with_msg.clone()) {
+        .Some(info) => ac_test_assert_simple_obsolete(info, true, "old API".clone())
+        .None => assert false
+    }
+
+    let with_error_true = ac_test_sys_attr(
+        "ObsoleteAttribute".clone(),
+        ac_test_vec2(ac_test_string_arg("removed".clone()), ac_test_bool_arg(true))
+    )
+    match extract_obsolete_attribute_info(w, with_error_true.clone()) {
+        .Some(info) => ac_test_assert_diagnostic_message(info, true, "removed".clone())
+        .None => assert false
+    }
+
+    let with_error_false = ac_test_sys_attr(
+        "ObsoleteAttribute".clone(),
+        ac_test_vec2(ac_test_string_arg("deprecated".clone()), ac_test_bool_arg(false))
+    )
+    match extract_obsolete_attribute_info(w, with_error_false.clone()) {
+        .Some(info) => ac_test_assert_diagnostic_message(info, false, "deprecated".clone())
+        .None => assert false
+    }
+
+    // Non-obsolete attributes yield no obsolete info.
+    let not_obsolete = ac_test_fs_attr("CLIMutableAttribute".clone(), Vec.new<AttribExpr>())
+    assert extract_obsolete_attribute_info(w, not_obsolete.clone()).is_none()
+
+    // Find among mixed attributes and produce a finding.
+    let attrs = ac_test_vec2(not_obsolete.clone(), with_msg.clone())
+    match try_get_fsharp_obsolete_info(w, attrs.clone()) {
+        .Some(info) => ac_test_assert_simple_obsolete(info, true, "old API".clone())
+        .None => assert false
+    }
+    assert try_get_fsharp_obsolete_info(w, ac_test_vec1(not_obsolete)).is_none()
+
+    let findings = check_fsharp_attributes(w, ac_test_vec1(with_error_true))
+    assert findings.len() == 1u64
+    match findings[0u64].clone() {
+        .Obsolete { info } => ac_test_assert_diagnostic_message(info, true, "removed".clone())
+        _ => assert false
+    }
+    assert check_fsharp_attributes(w, Vec.new<Attrib>()).len() == 0u64
+}
+
+test "F# compiler message, experimental and unverifiable attributes" {
+    let w = ImportWorld.new_empty()
+
+    // CompilerMessage("msg", 1203, IsError = true, IsHidden = true)
+    let cm = ac_test_fs_attr_named(
+        "CompilerMessageAttribute".clone(),
+        ac_test_vec2(ac_test_string_arg("custom message".clone()), ac_test_int32_arg(1203i32)),
+        ac_test_vec2(
+            ac_test_named_arg("IsError".clone(), ac_test_bool_arg(true)),
+            ac_test_named_arg("IsHidden".clone(), ac_test_bool_arg(true))
+        )
+    )
+    let findings = check_fsharp_attributes(w, ac_test_vec1(cm.clone()))
+    assert findings.len() == 1u64
+    match findings[0u64].clone() {
+        .CompilerMessage { message, is_error, is_hidden } => {
+            assert message == "custom message"
+            assert is_error
+            assert is_hidden
+        }
+        _ => assert false
+    }
+    assert check_fsharp_attributes_for_compiler_message_hidden(w, ac_test_vec1(cm.clone()))
+
+    // Visible compiler message defaults IsError/IsHidden to false.
+    let cm_visible = ac_test_fs_attr(
+        "CompilerMessageAttribute".clone(),
+        ac_test_vec2(ac_test_string_arg("note".clone()), ac_test_int32_arg(1204i32))
+    )
+    let findings2 = check_fsharp_attributes(w, ac_test_vec1(cm_visible.clone()))
+    assert findings2.len() == 1u64
+    match findings2[0u64].clone() {
+        .CompilerMessage { message, is_error, is_hidden } => {
+            assert message == "note"
+            assert !is_error
+            assert !is_hidden
+        }
+        _ => assert false
+    }
+    assert !check_fsharp_attributes_for_compiler_message_hidden(w, ac_test_vec1(cm_visible.clone()))
+
+    // Level 3501 is suppressed by reference CheckCompilerMessageAttribute.
+    let cm_3501 = ac_test_fs_attr(
+        "CompilerMessageAttribute".clone(),
+        ac_test_vec2(ac_test_string_arg("nameof".clone()), ac_test_int32_arg(3501i32))
+    )
+    assert check_fsharp_attributes(w, ac_test_vec1(cm_3501)).len() == 0u64
+
+    // Experimental only when it has a single string argument.
+    let exp = ac_test_fs_attr(
+        "ExperimentalAttribute".clone(),
+        ac_test_vec1(ac_test_string_arg("new feature".clone()))
+    )
+    let exp_findings = check_fsharp_attributes(w, ac_test_vec1(exp.clone()))
+    assert exp_findings.len() == 1u64
+    match exp_findings[0u64].clone() {
+        .Experimental { message } => assert message == "new feature"
+        _ => assert false
+    }
+    let exp_empty = ac_test_fs_attr("ExperimentalAttribute".clone(), Vec.new<AttribExpr>())
+    assert check_fsharp_attributes(w, ac_test_vec1(exp_empty)).len() == 0u64
+
+    // Unverifiable.
+    let unverifiable = ac_test_fs_attr("UnverifiableAttribute".clone(), Vec.new<AttribExpr>())
+    let uv_findings = check_fsharp_attributes(w, ac_test_vec1(unverifiable))
+    assert uv_findings.len() == 1u64
+    match uv_findings[0u64].clone() {
+        .Unverifiable => ()
+        _ => assert false
+    }
+
+    // Combined findings preserve reference order.
+    let combined = ac_test_vec2(cm_visible, exp.clone())
+    let all = check_fsharp_attributes(w, combined)
+    assert all.len() == 2u64
+    match all[0u64].clone() {
+        .CompilerMessage { .. } => ()
+        _ => assert false
+    }
+    match all[1u64].clone() {
+        .Experimental { .. } => ()
+        _ => assert false
+    }
+}
+
+test "F# attributes unseen items and flags integration" {
+    let w = ImportWorld.new_empty()
+
+    let obsolete = ac_test_sys_attr("ObsoleteAttribute".clone(), Vec.new<AttribExpr>())
+    let byref = ac_test_is_byref_like_attr()
+
+    assert check_fsharp_attributes_for_obsolete(w, ac_test_vec1(obsolete.clone()))
+    assert !check_fsharp_attributes_for_obsolete(w, ac_test_vec2(obsolete.clone(), byref.clone()))
+    assert !check_fsharp_attributes_for_obsolete(w, Vec.new<Attrib>())
+
+    // EditorBrowsable Never (1) and Advanced (2).
+    let never = ac_test_editor_browsable_attr(1i32)
+    let advanced = ac_test_editor_browsable_attr(2i32)
+    let invalid = ac_test_editor_browsable_attr(9i32)
+    assert fsharp_editor_browsable_unseen_items(w, ac_test_vec1(never.clone())).flags == UNSEEN_ITEMS_EDITOR_BROWSABLE_NEVER
+    assert fsharp_editor_browsable_unseen_items(w, ac_test_vec1(advanced.clone())).flags == UNSEEN_ITEMS_EDITOR_BROWSABLE_ADVANCED
+    assert fsharp_editor_browsable_unseen_items(w, ac_test_vec1(invalid)).flags == 0u64
+    assert fsharp_editor_browsable_unseen_items(w, Vec.new<Attrib>()).flags == 0u64
+
+    // FSharpAttributesUnseenItems combinations.
+    assert fsharp_attributes_unseen_items(w, Vec.new<Attrib>()).flags == 0u64
+    assert fsharp_attributes_unseen_items(w, ac_test_vec1(obsolete.clone())).flags == UNSEEN_ITEMS_OBSOLETE
+    assert fsharp_attributes_unseen_items(w, ac_test_vec2(obsolete.clone(), byref.clone())).flags == 0u64
+    assert fsharp_attributes_unseen_items(w, ac_test_vec1(never.clone())).flags == UNSEEN_ITEMS_EDITOR_BROWSABLE_NEVER
+    assert fsharp_attributes_unseen_items(w, ac_test_vec1(advanced.clone())).flags == UNSEEN_ITEMS_EDITOR_BROWSABLE_ADVANCED
+
+    let hidden_cm = ac_test_fs_attr_named(
+        "CompilerMessageAttribute".clone(),
+        ac_test_vec2(ac_test_string_arg("hidden".clone()), ac_test_int32_arg(1203i32)),
+        ac_test_vec1(ac_test_named_arg("IsHidden".clone(), ac_test_bool_arg(true)))
+    )
+    assert fsharp_attributes_unseen_items(w, ac_test_vec1(hidden_cm.clone())).flags == UNSEEN_ITEMS_COMPILER_MESSAGE_HIDDEN
+
+    let visible_cm = ac_test_fs_attr(
+        "CompilerMessageAttribute".clone(),
+        ac_test_vec2(ac_test_string_arg("visible".clone()), ac_test_int32_arg(1203i32))
+    )
+    assert fsharp_attributes_unseen_items(w, ac_test_vec1(visible_cm)).flags == 0u64
+
+    // Combined flags union from distinct attribute sources.
+    let combined = ac_test_vec3(obsolete.clone(), never.clone(), hidden_cm.clone())
+    let expected = UNSEEN_ITEMS_OBSOLETE | UNSEEN_ITEMS_EDITOR_BROWSABLE_NEVER |
+        UNSEEN_ITEMS_COMPILER_MESSAGE_HIDDEN
+    assert fsharp_attributes_unseen_items(w, combined.clone()).flags == expected
+
+    let combined_advanced = ac_test_vec3(obsolete.clone(), advanced.clone(), hidden_cm.clone())
+    let expected_advanced = UNSEEN_ITEMS_OBSOLETE | UNSEEN_ITEMS_EDITOR_BROWSABLE_ADVANCED |
+        UNSEEN_ITEMS_COMPILER_MESSAGE_HIDDEN
+    assert fsharp_attributes_unseen_items(w, combined_advanced.clone()).flags == expected_advanced
+
+    // Allow flags filter is_unseen.
+    let allow_none = UnseenItems.empty()
+    let allow_obsolete = UnseenItems.single(UNSEEN_ITEMS_OBSOLETE)
+    assert check_fsharp_attributes_for_unseen(w, ac_test_vec1(obsolete.clone()), allow_none)
+    assert !check_fsharp_attributes_for_unseen(w, ac_test_vec1(obsolete.clone()), allow_obsolete)
+    assert check_fsharp_attributes_for_unseen(w, ac_test_vec1(never.clone()), allow_obsolete)
+    assert check_fsharp_attributes_for_unseen(w, ac_test_vec1(never.clone()), UnseenItems.empty())
+
+    // Hidden allow-set is Obsolete | EditorBrowsableAdvanced.
+    assert !check_fsharp_attributes_for_hidden(w, ac_test_vec1(obsolete.clone()))
+    assert !check_fsharp_attributes_for_hidden(w, ac_test_vec1(advanced.clone()))
+    assert check_fsharp_attributes_for_hidden(w, ac_test_vec1(never.clone()))
+    assert check_fsharp_attributes_for_hidden(w, ac_test_vec1(hidden_cm.clone()))
+    assert check_fsharp_attributes_for_hidden(w, combined.clone())
+    let obsolete_plus_advanced = ac_test_vec2(obsolete.clone(), advanced.clone())
+    assert !check_fsharp_attributes_for_hidden(w, obsolete_plus_advanced)
+    // Obsolete + hidden compiler message is not covered by the hidden allow-set.
+    let obsolete_hidden = ac_test_vec2(obsolete.clone(), hidden_cm.clone())
+    assert check_fsharp_attributes_for_hidden(w, obsolete_hidden)
+}

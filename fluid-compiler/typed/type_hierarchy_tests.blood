@@ -1,0 +1,524 @@
+/// Tests for type hierarchy metadata over imported assemblies.
+namespace typed.tt
+
+fn th_test_vec1<T>(move x: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(x)
+    v
+}
+
+fn th_test_ref_name(e: EntityRef) -> str {
+    match e {
+        .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone()
+        .Local { id } => "local:$id".clone()
+    }
+}
+
+fn th_test_il_tref(asm: str, name: str) -> il.ILTypeRef {
+    il.ILTypeRef {
+        scope: il.ILScopeRef.Assembly {
+            assembly_ref: il.ILAssemblyRef {
+                name: asm.clone()
+                hash: Option.None
+                public_key: Option.None
+                retargetable: false
+                version: Option.None
+                locale: Option.None
+            }
+        }
+        enclosing: Vec.new<str>()
+        name: name.clone()
+    }
+}
+
+fn th_test_world() -> ImportWorld needs { std.sys.Host } fails { std.sys.IoError, PickleError, ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = unpack_signature(res)?
+    let w = ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    w
+}
+
+fn th_test_sys_ty(w: ImportWorld, name: str, nullness: NullnessInfo) -> TType fails { ImportError } {
+    let tref = import_il_type_ref(w, th_test_il_tref("System.Runtime", name.clone()))?
+    TType.App { tcref: tref, tinst: Vec.new<TType>(), nullness }
+}
+
+fn th_test_core_ref(w: ImportWorld, name: str) -> EntityRef {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: "FSharp.Core".clone(), path } }
+}
+
+fn th_test_core_ty(w: ImportWorld, name: str, nullness: NullnessInfo) -> TType {
+    TType.App { tcref: th_test_core_ref(w, name.clone()), tinst: Vec.new<TType>(), nullness }
+}
+
+fn th_test_add_typar(mut w: ImportWorld, name: str) -> u32 {
+    let id = w.model.typars.len().to_u32()
+    let tp = default_typar()
+    tp.id = PIdent { text: name.clone(), range: PRange.dummy() }
+    tp.flags = 1028u32
+    tp.stamp = w.model.new_stamp()
+    w.model.set_typar(id, tp)
+    id
+}
+
+test "get_super_type_of_type for IL metadata, arrays, tuples and anon records" {
+    provide { std.sys.Host } {
+        let w = th_test_world()?
+        let scope = w.assemblies[1u64].scope
+
+        // IL class hierarchy: String/Exception/ValueType/Array -> obj; Int32/Enum -> ValueType; Object -> None.
+        let str_ty = th_test_sys_ty(w, "System.String", .Ambivalent)?
+        match get_super_type_of_type(w, str_ty)? {
+            .Some(sup) => match sup {
+                .App { tcref, nullness, .. } => {
+                    assert th_test_ref_name(tcref) == "obj"
+                    assert nullness is .Ambivalent
+                }
+                _ => assert false
+            }
+            .None => assert false
+        }
+        // Nullness propagates to the returned super type.
+        let str_null = th_test_sys_ty(w, "System.String", .WithNull)?
+        match get_super_type_of_type(w, str_null)? {
+            .Some(sup) => match sup {
+                .App { tcref, nullness, .. } => {
+                    assert th_test_ref_name(tcref) == "obj"
+                    assert nullness is .WithNull
+                }
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let exc_ty = th_test_sys_ty(w, "System.Exception", .Ambivalent)?
+        match get_super_type_of_type(w, exc_ty)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "obj"
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let obj_ty = th_test_sys_ty(w, "System.Object", .Ambivalent)?
+        match get_super_type_of_type(w, obj_ty)? {
+            .None => ()
+            .Some(_) => assert false
+        }
+        let int_ty = th_test_sys_ty(w, "System.Int32", .Ambivalent)?
+        match get_super_type_of_type(w, int_ty.clone())? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "ValueType"
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let enum_ty = th_test_sys_ty(w, "System.Enum", .Ambivalent)?
+        match get_super_type_of_type(w, enum_ty)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "ValueType"
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let array_ty = th_test_sys_ty(w, "System.Array", .Ambivalent)?
+        match get_super_type_of_type(w, array_ty)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "obj"
+                _ => assert false
+            }
+            .None => assert false
+        }
+
+        // F# array/non-IL types map to System.Array / Object / ValueType.
+        let f_arr1 = mk_array_ty(w, 1u64, .WithNull, int_ty.clone())
+        match get_super_type_of_type(w, f_arr1)? {
+            .Some(sup) => match sup {
+                .App { tcref, nullness, .. } => {
+                    assert th_test_ref_name(tcref) == "Array"
+                    assert nullness is .WithNull
+                }
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let f_arr2 = mk_array_ty(w, 2u64, .Ambivalent, int_ty.clone())
+        match get_super_type_of_type(w, f_arr2)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "Array"
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let ref_tup = TType.Tuple { is_struct: false, tys: th_test_vec1(int_ty.clone()) }
+        match get_super_type_of_type(w, ref_tup)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "obj"
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let st_tup = TType.Tuple { is_struct: true, tys: th_test_vec1(int_ty.clone()) }
+        match get_super_type_of_type(w, st_tup)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "ValueType"
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let fun_ty = TType.Fun { domain: Box.new(int_ty.clone()), range: Box.new(int_ty.clone()), nullness: .Ambivalent }
+        match get_super_type_of_type(w, fun_ty)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "obj"
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let uc = TType.Ucase {
+            ucref: UnionCaseRef { tycon: th_test_core_ref(w, "list`1"), case_name: "x".clone() }
+            tinst: th_test_vec1(int_ty.clone())
+        }
+        match get_super_type_of_type(w, uc)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "obj"
+                _ => assert false
+            }
+            .None => assert false
+        }
+
+        // Anonymous records: struct -> ValueType, reference -> obj.
+        let st_anon_id = w.model.anon_infos.len().to_u32()
+        w.model.set_anon(st_anon_id, AnonInfoData {
+            assembly: "System.Runtime".clone()
+            is_struct: true
+            names: Vec.new<PIdent>()
+            stamp: w.model.new_stamp()
+        })
+        let st_anon = TType.Anon { anon_info: st_anon_id, tys: th_test_vec1(int_ty.clone()) }
+        match get_super_type_of_type(w, st_anon)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "ValueType"
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let ref_anon_id = w.model.anon_infos.len().to_u32()
+        w.model.set_anon(ref_anon_id, AnonInfoData {
+            assembly: "System.Runtime".clone()
+            is_struct: false
+            names: Vec.new<PIdent>()
+            stamp: w.model.new_stamp()
+        })
+        let ref_anon = TType.Anon { anon_info: ref_anon_id, tys: th_test_vec1(int_ty.clone()) }
+        match get_super_type_of_type(w, ref_anon)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "obj"
+                _ => assert false
+            }
+            .None => assert false
+        }
+
+        // Vars/measures/foralls have no base type.
+        assert get_super_type_of_type(w, TType.Var { typar: 0u32, nullness: .Ambivalent })?.is_none()
+        assert get_super_type_of_type(w, TType.Measure { measure: Measure.One })?.is_none()
+        assert get_super_type_of_type(w, TType.Forall {
+            typars: Vec.new<u32>()
+            body: Box.new(int_ty.clone())
+        })?.is_none()
+    }
+}
+
+test "get_super_type_of_type for F# entities and explicit supertypes" {
+    provide { std.sys.Host } {
+        let w = th_test_world()?
+        let int_ty = th_test_core_ty(w, "int", .WithoutNull)
+        let str_ty = th_test_core_ty(w, "string", .WithoutNull)
+
+        // F# record/union -> obj; struct record/union -> ValueType; struct -> ValueType; enum -> Enum.
+        let e_union = default_entity()
+        e_union.logical_name = "DU".clone()
+        e_union.tycon_repr = .FSharp { kind: .Union, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+        let u_ref = EntityRef.Local { id: add_entity_raw(mut w, e_union) }
+        let u_ty = TType.App { tcref: u_ref, tinst: Vec.new<TType>(), nullness: .Ambivalent }
+        match get_super_type_of_type(w, u_ty)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "obj"
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let e_sunion = default_entity()
+        e_sunion.logical_name = "SDU".clone()
+        e_sunion.flags = 32u64
+        e_sunion.tycon_repr = .FSharp { kind: .Union, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+        let su_ref = EntityRef.Local { id: add_entity_raw(mut w, e_sunion) }
+        let su_ty = TType.App { tcref: su_ref, tinst: Vec.new<TType>(), nullness: .Ambivalent }
+        match get_super_type_of_type(w, su_ty)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "ValueType"
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let e_srecd = default_entity()
+        e_srecd.logical_name = "SR".clone()
+        e_srecd.flags = 32u64
+        e_srecd.tycon_repr = .FSharp { kind: .Record, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+        let sr_ref = EntityRef.Local { id: add_entity_raw(mut w, e_srecd) }
+        let sr_ty = TType.App { tcref: sr_ref, tinst: Vec.new<TType>(), nullness: .Ambivalent }
+        match get_super_type_of_type(w, sr_ty)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "ValueType"
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let e_struct = default_entity()
+        e_struct.logical_name = "S".clone()
+        e_struct.tycon_repr = .FSharp { kind: .Struct, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+        let s_ref = EntityRef.Local { id: add_entity_raw(mut w, e_struct) }
+        let s_ty = TType.App { tcref: s_ref, tinst: Vec.new<TType>(), nullness: .Ambivalent }
+        match get_super_type_of_type(w, s_ty)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "ValueType"
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let e_enum = default_entity()
+        e_enum.logical_name = "E".clone()
+        e_enum.tycon_repr = .FSharp { kind: .Enum, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+        let e_ref = EntityRef.Local { id: add_entity_raw(mut w, e_enum) }
+        let e_ty = TType.App { tcref: e_ref, tinst: Vec.new<TType>(), nullness: .Ambivalent }
+        match get_super_type_of_type(w, e_ty)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "Enum"
+                _ => assert false
+            }
+            .None => assert false
+        }
+
+        // F# class without explicit super defaults to obj; with generic explicit super instantiates.
+        let e_plain = default_entity()
+        e_plain.logical_name = "Plain".clone()
+        e_plain.tycon_repr = .FSharp { kind: .Class, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+        let plain_ref = EntityRef.Local { id: add_entity_raw(mut w, e_plain) }
+        let plain_ty = TType.App { tcref: plain_ref, tinst: Vec.new<TType>(), nullness: .Ambivalent }
+        match get_super_type_of_type(w, plain_ty)? {
+            .Some(sup) => match sup {
+                .App { tcref, .. } => assert th_test_ref_name(tcref) == "obj"
+                _ => assert false
+            }
+            .None => assert false
+        }
+        let tp = th_test_add_typar(mut w, "'T")
+        let e_gen = default_entity()
+        e_gen.logical_name = "Gen".clone()
+        e_gen.typars = th_test_vec1(tp)
+        e_gen.tcaug.super = .Some(TType.Var { typar: tp, nullness: .WithoutNull })
+        e_gen.tycon_repr = .FSharp { kind: .Class, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+        let gen_ref = EntityRef.Local { id: add_entity_raw(mut w, e_gen) }
+        let gen_ty = TType.App { tcref: gen_ref.clone(), tinst: th_test_vec1(str_ty.clone()), nullness: .Ambivalent }
+        match get_super_type_of_type(w, gen_ty)? {
+            .Some(sup) => assert type_equiv(w, sup, str_ty)
+            .None => assert false
+        }
+        let gen_ty2 = TType.App {
+            tcref: gen_ref
+            tinst: th_test_vec1(int_ty.clone())
+            nullness: .WithNull
+        }
+        match get_super_type_of_type(w, gen_ty2)? {
+            .Some(sup) => {
+                assert type_equiv(w, sup.clone(), int_ty.clone())
+                match sup {
+                    .App { nullness, .. } => assert nullness is .WithNull
+                    _ => assert false
+                }
+            }
+            .None => assert false
+        }
+    }
+}
+
+fn th_test_has_name(ifs: Vec<TType>, name: str) -> bool {
+    let i = 0u64
+    while i < ifs.len() {
+        match ifs[i].clone() {
+            .App { tcref, .. } => if th_test_ref_name(tcref) == name { return true }
+            _ => ()
+        }
+        i += 1u64
+    }
+    false
+}
+
+test "immediate interfaces for IL, F# and array types" {
+    provide { std.sys.Host } {
+        let w = th_test_world()?
+        let int_ty = th_test_sys_ty(w, "System.Int32", .Ambivalent)?
+        let str_ty = th_test_sys_ty(w, "System.String", .Ambivalent)?
+
+        // IL type interfaces (skip unresolved assemblies).
+        let int_ifs = get_immediate_interfaces_of_type(w, .Yes, int_ty.clone())?
+        assert int_ifs.len() >= 5u64
+        assert th_test_has_name(int_ifs.clone(), "IComparable")
+        assert th_test_has_name(int_ifs.clone(), "IComparable`1")
+        assert th_test_has_name(int_ifs.clone(), "IEquatable`1")
+        assert th_test_has_name(int_ifs.clone(), "IConvertible")
+        let str_ifs = get_immediate_interfaces_of_type(w, .Yes, str_ty.clone())?
+        assert th_test_has_name(str_ifs.clone(), "seq`1")
+        assert th_test_has_name(str_ifs.clone(), "ICloneable")
+
+        // Interface detection.
+        let iasync = th_test_sys_ty(w, "System.Runtime.CompilerServices.IAsyncStateMachine", .Ambivalent)?
+        assert is_interface_ty(w, iasync)
+        assert !is_interface_ty(w, str_ty.clone())
+        assert !is_interface_ty(w, int_ty.clone())
+
+        // F# interfaces come from tcaug.interfaces, instantiated by class typars.
+        let tp = th_test_add_typar(mut w, "'T")
+        let iface_e = default_entity()
+        iface_e.logical_name = "MyIface".clone()
+        iface_e.tycon_repr = .FSharp { kind: .Interface, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+        let iface_ref = EntityRef.Local { id: add_entity_raw(mut w, iface_e) }
+        let iface_ty = TType.App { tcref: iface_ref.clone(), tinst: Vec.new<TType>(), nullness: .Ambivalent }
+        assert is_interface_ty(w, iface_ty.clone())
+
+        let e_impl = default_entity()
+        e_impl.logical_name = "Impl".clone()
+        e_impl.typars = th_test_vec1(tp)
+        e_impl.tycon_repr = .FSharp { kind: .Class, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+        let ifs = Vec.with_capacity<(TType, bool)>(1u64)
+        ifs.push((TType.Var { typar: tp, nullness: .WithoutNull }, false))
+        e_impl.tcaug.interfaces = ifs
+        let impl_ref = EntityRef.Local { id: add_entity_raw(mut w, e_impl) }
+        let impl_ty = TType.App { tcref: impl_ref, tinst: th_test_vec1(str_ty.clone()), nullness: .Ambivalent }
+        let impl_ifs = get_immediate_interfaces_of_type(w, .Yes, impl_ty)?
+        assert impl_ifs.len() == 1u64
+        assert type_equiv(w, impl_ifs[0u64].clone(), str_ty.clone())
+
+        // Compiled tuple interfaces come from System.Tuple`2 metadata.
+        let ref_tup = TType.Tuple { is_struct: false, tys: th_test_vec1(int_ty.clone()) }
+        let tup_ifs = get_immediate_interfaces_of_type(w, .Yes, ref_tup)?
+        assert th_test_has_name(tup_ifs.clone(), "ITuple")
+        assert th_test_has_name(tup_ifs, "IStructuralComparable")
+
+        // 1-D arrays implement IList<T>; 2-D arrays do not add that interface.
+        let arr1 = mk_array_ty(w, 1u64, .Ambivalent, int_ty.clone())
+        let a1_ifs = get_immediate_interfaces_of_type(w, .Yes, arr1)?
+        assert th_test_has_name(a1_ifs, "IList`1")
+        let arr2 = mk_array_ty(w, 2u64, .Ambivalent, int_ty.clone())
+        let a2_ifs = get_immediate_interfaces_of_type(w, .Yes, arr2)?
+        assert !th_test_has_name(a2_ifs, "IList`1")
+    }
+}
+
+test "measure-annotated interfaces and interface hierarchy queries" {
+    provide { std.sys.Host } {
+        let w = th_test_world()?
+        let int_ty = th_test_sys_ty(w, "System.Int32", .Ambivalent)?
+        let str_ty = th_test_sys_ty(w, "System.String", .Ambivalent)?
+
+        // Build local interfaces: numeric in System.Numerics, cloneable, and derived.
+        let clone_ref = import_il_type_ref(w, th_test_il_tref("System.Runtime", "System.ICloneable"))?
+        let clone_ty = TType.App { tcref: clone_ref.clone(), tinst: Vec.new<TType>(), nullness: .WithoutNull }
+
+        let num_e = default_entity()
+        num_e.logical_name = "INumber`1".clone()
+        let access = Vec.with_capacity<(str, ModuleOrNamespaceKind)>(2u64)
+        access.push(("System".clone(), .Namespace))
+        access.push(("Numerics".clone(), .Namespace))
+        num_e.cpath = Option.Some(CompilationPath { scope: il.ILScopeRef.PrimaryAssembly, access })
+        num_e.tycon_repr = .FSharp { kind: .Interface, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+        let num_ref = EntityRef.Local { id: add_entity_raw(mut w, num_e) }
+        let num_ty = TType.App { tcref: num_ref.clone(), tinst: Vec.new<TType>(), nullness: .WithoutNull }
+
+        let comp_ref = import_il_type_ref(w, th_test_il_tref("System.Runtime", "System.IComparable`1"))?
+        let comp_ty = TType.App { tcref: comp_ref.clone(), tinst: th_test_vec1(int_ty.clone()), nullness: .WithoutNull }
+
+        // Interface Base has ICloneable; interface Derived has Base.
+        let base_e = default_entity()
+        base_e.logical_name = "BaseIface".clone()
+        base_e.tycon_repr = .FSharp { kind: .Interface, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+        let base_ifs = Vec.with_capacity<(TType, bool)>(1u64)
+        base_ifs.push((clone_ty.clone(), false))
+        base_e.tcaug.interfaces = base_ifs
+        let base_ref = EntityRef.Local { id: add_entity_raw(mut w, base_e) }
+        let base_ty = TType.App { tcref: base_ref.clone(), tinst: Vec.new<TType>(), nullness: .WithoutNull }
+
+        let der_e = default_entity()
+        der_e.logical_name = "DerivedIface".clone()
+        der_e.tycon_repr = .FSharp { kind: .Interface, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+        let der_ifs = Vec.with_capacity<(TType, bool)>(2u64)
+        der_ifs.push((base_ty.clone(), false))
+        der_ifs.push((num_ty.clone(), false))
+        der_e.tcaug.interfaces = der_ifs
+        let der_ref = EntityRef.Local { id: add_entity_raw(mut w, der_e) }
+        let der_ty = TType.App { tcref: der_ref, tinst: Vec.new<TType>(), nullness: .WithoutNull }
+
+        // Direct and transitive interface hierarchy membership.
+        assert exists_head_type_in_interface_hierarchy(w, .Yes, clone_ref.clone(), clone_ty.clone(), 0i64)?
+        assert exists_head_type_in_interface_hierarchy(w, .Yes, clone_ref.clone(), base_ty.clone(), 0i64)?
+        assert exists_head_type_in_interface_hierarchy(w, .Yes, clone_ref.clone(), der_ty.clone(), 0i64)?
+        assert !exists_head_type_in_interface_hierarchy(w, .Yes, comp_ref.clone(), der_ty.clone(), 0i64)?
+        assert exists_system_numerics_type_in_interface_hierarchy(w, .Yes, der_ty.clone(), 0i64)?
+        assert !exists_system_numerics_type_in_interface_hierarchy(w, .Yes, clone_ty.clone(), 0i64)?
+        // Real metadata hierarchy: String implements IComparable`1.
+        assert exists_head_type_in_interface_hierarchy(w, .Yes, comp_ref.clone(), str_ty.clone(), 0i64)?
+        assert !exists_head_type_in_interface_hierarchy(w, .Yes, clone_ref.clone(), int_ty.clone(), 0i64)?
+
+        // Measure-annotated type keeps non-comparable/non-numeric interfaces and
+        // appends IComparable<ty>/IEquatable<ty>.
+        let repr_e = default_entity()
+        repr_e.logical_name = "Repr".clone()
+        repr_e.tycon_repr = .FSharp { kind: .Class, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields: Vec.new<RecdField>() }
+        let repr_ifs = Vec.with_capacity<(TType, bool)>(3u64)
+        repr_ifs.push((comp_ty.clone(), false))
+        repr_ifs.push((num_ty.clone(), false))
+        repr_ifs.push((clone_ty.clone(), false))
+        repr_e.tcaug.interfaces = repr_ifs
+        let repr_ref = EntityRef.Local { id: add_entity_raw(mut w, repr_e) }
+        let repr_ty = TType.App { tcref: repr_ref, tinst: Vec.new<TType>(), nullness: .WithoutNull }
+
+        let m_tp = th_test_add_typar(mut w, "'u")
+        let meas_e = default_entity()
+        meas_e.logical_name = "Meas".clone()
+        meas_e.typars = th_test_vec1(m_tp)
+        meas_e.tycon_repr = .MeasureableRepr { ty: repr_ty.clone() }
+        let meas_ref = EntityRef.Local { id: add_entity_raw(mut w, meas_e) }
+        let meas_ty = TType.App {
+            tcref: meas_ref
+            tinst: th_test_vec1(TType.Measure { measure: Measure.Var { typar: m_tp } })
+            nullness: .Ambivalent
+        }
+
+        let m_ifs = get_immediate_interfaces_of_type(w, .Yes, meas_ty.clone())?
+        assert m_ifs.len() == 3u64
+        assert th_test_has_name(m_ifs.clone(), "ICloneable")
+        assert th_test_has_name(m_ifs.clone(), "IComparable`1")
+        assert th_test_has_name(m_ifs.clone(), "IEquatable`1")
+        assert !th_test_has_name(m_ifs.clone(), "INumber`1")
+        // The appended IComparable/IEquatable are instantiated at the measure-annotated type.
+        let mi = 0u64
+        while mi < m_ifs.len() {
+            match m_ifs[mi].clone() {
+                .App { tcref, tinst, .. } => {
+                    let nm = th_test_ref_name(tcref)
+                    if nm == "IComparable`1" || nm == "IEquatable`1" {
+                        assert tinst.len() == 1u64
+                        assert type_equiv(w, tinst[0u64].clone(), meas_ty.clone())
+                    }
+                }
+                _ => ()
+            }
+            mi += 1u64
+        }
+    }
+}

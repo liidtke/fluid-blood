@@ -1,0 +1,662 @@
+/// IL property/event metadata wrappers (`ILPropInfo`, `ILEventInfo`) and
+/// `PropInfo` / `EventInfo` basic shapes.
+/// Port slice of `Checking/infos.fs` (`ILPropInfo`, `PropInfo`, `ILEventInfo`,
+/// `EventInfo`, `HasExternalInit`) plus `AbstractIL/il.fs`
+/// `resolveILMethodRef`.
+namespace typed.tt
+
+// ---------------------------------------------------------------------------
+// IL method reference resolution and HasExternalInit
+// ---------------------------------------------------------------------------
+
+fn imp_il_this_conv_equal(a: il.ILThisConvention, b: il.ILThisConvention) -> bool {
+    match (a, b) {
+        (.Instance, .Instance) => true
+        (.InstanceExplicit, .InstanceExplicit) => true
+        (.Static, .Static) => true
+        _ => false
+    }
+}
+
+fn imp_il_arg_conv_equal(a: il.ILArgConvention, b: il.ILArgConvention) -> bool {
+    match (a, b) {
+        (.Default, .Default) => true
+        (.CDecl, .CDecl) => true
+        (.StdCall, .StdCall) => true
+        (.ThisCall, .ThisCall) => true
+        (.FastCall, .FastCall) => true
+        (.VarArg, .VarArg) => true
+        _ => false
+    }
+}
+
+fn imp_il_calling_conv_equal(a: il.ILCallingConv, b: il.ILCallingConv) -> bool {
+    imp_il_this_conv_equal(a.this_conv.clone(), b.this_conv.clone()) &&
+    imp_il_arg_conv_equal(a.arg_conv.clone(), b.arg_conv.clone())
+}
+
+fn imp_il_scope_equal(a: il.ILScopeRef, b: il.ILScopeRef) -> bool {
+    match (a.clone(), b.clone()) {
+        (.Local, .Local) => true
+        (.PrimaryAssembly, .PrimaryAssembly) => true
+        (.Assembly { assembly_ref: ar1 }, .Assembly { assembly_ref: ar2 }) => {
+            ar1.name == ar2.name
+        }
+        (.Module { module_ref: m1 }, .Module { module_ref: m2 }) => {
+            m1.name == m2.name
+        }
+        _ => false
+    }
+}
+
+fn imp_il_type_ref_equal(a: il.ILTypeRef, b: il.ILTypeRef) -> bool {
+    if a.name != b.name { return false; }
+    if a.enclosing.len() != b.enclosing.len() { return false; }
+    let i = 0u64
+    while i < a.enclosing.len() {
+        if a.enclosing[i] != b.enclosing[i] { return false; }
+        i += 1u64;
+    }
+    imp_il_scope_equal(a.scope.clone(), b.scope.clone())
+}
+
+fn imp_opt_i32_equal(a: Option<i32>, b: Option<i32>) -> bool {
+    match (a.clone(), b.clone()) {
+        (.Some(x), .Some(y)) => x == y
+        (.None, .None) => true
+        _ => false
+    }
+}
+
+fn imp_il_array_shape_equal(a: il.ILArrayShape, b: il.ILArrayShape) -> bool {
+    if a.bounds.len() != b.bounds.len() { return false; }
+    let i = 0u64
+    while i < a.bounds.len() {
+        let ba = a.bounds[i].clone()
+        let bb = b.bounds[i].clone()
+        if !imp_opt_i32_equal(ba.lower.clone(), bb.lower.clone()) { return false; }
+        if !imp_opt_i32_equal(ba.size.clone(), bb.size.clone()) { return false; }
+        i += 1u64;
+    }
+    true
+}
+
+fn imp_il_type_spec_equal(a: il.ILTypeSpec, b: il.ILTypeSpec) -> bool {
+    if !imp_il_type_ref_equal(a.type_ref.clone(), b.type_ref.clone()) { return false; }
+    if a.generic_args.len() != b.generic_args.len() { return false; }
+    let i = 0u64
+    while i < a.generic_args.len() {
+        if !imp_il_type_equal(a.generic_args[i].clone(), b.generic_args[i].clone()) {
+            return false;
+        }
+        i += 1u64;
+    }
+    true
+}
+
+fn imp_il_calling_sig_equal(a: il.ILCallingSignature, b: il.ILCallingSignature) -> bool {
+    if !imp_il_calling_conv_equal(a.calling_conv.clone(), b.calling_conv.clone()) {
+        return false;
+    }
+    if a.arg_types.len() != b.arg_types.len() { return false; }
+    let i = 0u64
+    while i < a.arg_types.len() {
+        if !imp_il_type_equal(a.arg_types[i].clone(), b.arg_types[i].clone()) {
+            return false;
+        }
+        i += 1u64;
+    }
+    imp_il_type_equal(a.return_type.clone(), b.return_type.clone())
+}
+
+fn imp_il_type_equal(a: il.ILType, b: il.ILType) -> bool {
+    match (a.clone(), b.clone()) {
+        (.Void, .Void) => true
+        (.Array { shape: s1, elem: e1 }, .Array { shape: s2, elem: e2 }) => {
+            imp_il_array_shape_equal(s1.clone(), s2.clone()) &&
+            imp_il_type_equal(e1.clone(), e2.clone())
+        }
+        (.Value { spec: s1 }, .Value { spec: s2 }) => {
+            imp_il_type_spec_equal(s1.clone(), s2.clone())
+        }
+        (.Boxed { spec: s1 }, .Boxed { spec: s2 }) => {
+            imp_il_type_spec_equal(s1.clone(), s2.clone())
+        }
+        (.Ptr { ty: t1 }, .Ptr { ty: t2 }) => imp_il_type_equal(t1.clone(), t2.clone())
+        (.Byref { ty: t1 }, .Byref { ty: t2 }) => imp_il_type_equal(t1.clone(), t2.clone())
+        (.FunctionPointer { sig: g1 }, .FunctionPointer { sig: g2 }) => {
+            imp_il_calling_sig_equal(g1.clone(), g2.clone())
+        }
+        (.TypeVar { index: i1 }, .TypeVar { index: i2 }) => i1 == i2
+        (
+            .Modified { required: r1, modifier: m1, ty: t1 },
+            .Modified { required: r2, modifier: m2, ty: t2 }
+        ) => {
+            r1 == r2 &&
+            imp_il_type_ref_equal(m1.clone(), m2.clone()) &&
+            imp_il_type_equal(t1.clone(), t2.clone())
+        }
+        _ => false
+    }
+}
+
+/// Resolve an `ILMethodRef` against the methods of a type definition by name,
+/// argument count/types, calling convention, generic arity and return type.
+/// Returns `None` when there is no match or the match is ambiguous.
+pub fn resolve_il_method_ref(
+    tdef: il.ILTypeDef,
+    mref: il.ILMethodRef,
+) -> Option<il.ILMethodDef> {
+    let found: Option<il.ILMethodDef> = Option.None
+    let i = 0u64
+    while i < tdef.methods.len() {
+        let m = tdef.methods[i].clone()
+        if imp_il_method_matches(m.clone(), mref.clone()) {
+            match found {
+                .Some(_) => return Option.None
+                .None => found = Option.Some(m.clone())
+            }
+        }
+        i += 1u64;
+    }
+    found
+}
+
+fn imp_il_method_matches(m: il.ILMethodDef, mref: il.ILMethodRef) -> bool {
+    if m.name != mref.name { return false; }
+    if m.parameters.len() != mref.arg_types.len() { return false; }
+    if m.generic_params.len().to_i32() != mref.generic_arity { return false; }
+    if !imp_il_calling_conv_equal(m.calling_conv.clone(), mref.calling_conv.clone()) {
+        return false;
+    }
+    if !imp_il_type_equal(m.return_.ty.clone(), mref.return_type.clone()) {
+        return false;
+    }
+    let i = 0u64
+    while i < m.parameters.len() {
+        if !imp_il_type_equal(
+            m.parameters[i].ty.clone(),
+            mref.arg_types[i].clone()
+        ) {
+            return false;
+        }
+        i += 1u64;
+    }
+    true
+}
+
+fn imp_il_type_ref_full_name(tref: il.ILTypeRef) -> str {
+    if tref.enclosing.len() == 0u64 {
+        return tref.name.clone();
+    }
+    let out = ""
+    let i = 0u64
+    while i < tref.enclosing.len() {
+        if out.len() > 0u64 { out.push(".") }
+        out.push(tref.enclosing[i].clone())
+        i += 1u64;
+    }
+    out.push(".")
+    out.push(tref.name.clone())
+    out
+}
+
+/// True when the method reference's return type carries the
+/// `System.Runtime.CompilerServices.IsExternalInit` custom modifier
+/// (an init-only setter).
+pub fn has_external_init(mref: il.ILMethodRef) -> bool {
+    match mref.return_type.clone() {
+        .Modified { modifier, .. } => {
+            imp_il_type_ref_full_name(modifier) ==
+            "System.Runtime.CompilerServices.IsExternalInit"
+        }
+        _ => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Nullability / metadata import helpers for properties
+// ---------------------------------------------------------------------------
+
+fn imp_try_nullable(attrs: Vec<il.ILAttribute>) -> Option<Vec<u8>> fails { ImportError } {
+    try {
+        try_get_nullable_flags(attrs)?
+    } catch {
+        std.Malformed { .. } => fail ImportError { message: "invalid nullable attribute payload" }
+    }
+}
+
+fn imp_try_nullable_context(attrs: Vec<il.ILAttribute>) -> Option<Vec<u8>> fails { ImportError } {
+    try {
+        try_get_nullable_context_flags(attrs)?
+    } catch {
+        std.Malformed { .. } => fail ImportError { message: "invalid nullable context attribute payload" }
+    }
+}
+
+fn imp_nullable_context_or_default(attrs: Vec<il.ILAttribute>) -> Vec<u8> fails { ImportError } {
+    match imp_try_nullable_context(attrs)? {
+        .Some(flags) => flags
+        .None => {
+            let out = Vec.with_capacity<u8>(1u64)
+            out.push(0u8)
+            out
+        }
+    }
+}
+
+fn imp_property_nullable_flags(
+    direct_attrs: Vec<il.ILAttribute>,
+    class_attrs: Vec<il.ILAttribute>,
+) -> Vec<u8> fails { ImportError } {
+    match imp_try_nullable(direct_attrs)? {
+        .Some(flags) => flags
+        .None => imp_nullable_context_or_default(class_attrs)?
+    }
+}
+
+fn imp_concat_types(a: Vec<TType>, b: Vec<TType>) -> Vec<TType> {
+    let out = Vec.with_capacity<TType>(a.len() + b.len())
+    for t in a { out.push(t.clone()) }
+    for t in b { out.push(t.clone()) }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// ILPropInfo
+// ---------------------------------------------------------------------------
+
+/// Describes an F# use of a property backed by Abstract IL metadata.
+pub struct ILPropInfo {
+    pub il_type_info: ILTypeInfo
+    pub il_property_def: il.ILPropertyDef
+}
+
+pub fn il_prop_info_il_type_info(info: ILPropInfo) -> ILTypeInfo {
+    info.il_type_info.clone()
+}
+
+pub fn il_prop_info_apparent_enclosing_type(info: ILPropInfo) -> TType {
+    info.il_type_info.ty.clone()
+}
+
+pub fn il_prop_info_apparent_enclosing_app_type(
+    w: ImportWorld,
+    info: ILPropInfo,
+) -> TType {
+    convert_to_type_with_metadata_if_possible(w, il_prop_info_apparent_enclosing_type(info))
+}
+
+pub fn il_prop_info_raw_metadata(info: ILPropInfo) -> il.ILPropertyDef {
+    info.il_property_def.clone()
+}
+
+pub fn il_prop_info_property_name(info: ILPropInfo) -> str {
+    info.il_property_def.name.clone()
+}
+
+pub fn il_prop_info_has_getter(info: ILPropInfo) -> bool {
+    match info.il_property_def.get_method {
+        .Some(_) => true
+        .None => false
+    }
+}
+
+pub fn il_prop_info_has_setter(info: ILPropInfo) -> bool {
+    match info.il_property_def.set_method {
+        .Some(_) => true
+        .None => false
+    }
+}
+
+pub fn il_prop_info_getter_method_ref(info: ILPropInfo) -> Option<il.ILMethodRef> {
+    match info.il_property_def.get_method.clone() {
+        .Some(mref) => Option.Some(mref.clone())
+        .None => Option.None
+    }
+}
+
+pub fn il_prop_info_setter_method_ref(info: ILPropInfo) -> Option<il.ILMethodRef> {
+    match info.il_property_def.set_method.clone() {
+        .Some(mref) => Option.Some(mref.clone())
+        .None => Option.None
+    }
+}
+
+fn imp_make_prop_meth_info(
+    tinfo: ILTypeInfo,
+    mdef: il.ILMethodDef,
+) -> ILMethInfo {
+    ILMethInfo {
+        parent: ILMethParentTypeInfo.IlType { info: tinfo.clone() }
+        method_def: mdef.clone()
+        generic_method_tyargs: Vec.new<u32>()
+    }
+}
+
+/// Resolve the property's getter method to an `ILMethInfo`, if present and resolvable.
+pub fn il_prop_info_getter_method(info: ILPropInfo) -> Option<ILMethInfo> {
+    match info.il_property_def.get_method.clone() {
+        .Some(mref) => {
+            match resolve_il_method_ref(info.il_type_info.il_type_def.clone(), mref.clone()) {
+                .Some(mdef) => Option.Some(imp_make_prop_meth_info(
+                    info.il_type_info.clone(),
+                    mdef
+                ))
+                .None => Option.None
+            }
+        }
+        .None => Option.None
+    }
+}
+
+/// Resolve the property's setter method to an `ILMethInfo`, if present and resolvable.
+pub fn il_prop_info_setter_method(info: ILPropInfo) -> Option<ILMethInfo> {
+    match info.il_property_def.set_method.clone() {
+        .Some(mref) => {
+            match resolve_il_method_ref(info.il_type_info.il_type_def.clone(), mref.clone()) {
+                .Some(mdef) => Option.Some(imp_make_prop_meth_info(
+                    info.il_type_info.clone(),
+                    mdef
+                ))
+                .None => Option.None
+            }
+        }
+        .None => Option.None
+    }
+}
+
+pub fn il_prop_info_is_setter_init_only(info: ILPropInfo) -> bool {
+    match il_prop_info_setter_method_ref(info) {
+        .Some(mref) => has_external_init(mref)
+        .None => false
+    }
+}
+
+pub fn il_prop_info_is_static(info: ILPropInfo) -> bool {
+    match info.il_property_def.calling_conv {
+        .Static => true
+        _ => false
+    }
+}
+
+pub fn il_prop_info_is_virtual(info: ILPropInfo) -> bool {
+    let getter_virtual = match il_prop_info_getter_method(info.clone()) {
+        .Some(mi) => il_meth_info_is_virtual(mi)
+        .None => false
+    }
+    if getter_virtual { return true; }
+    match il_prop_info_setter_method(info) {
+        .Some(mi) => il_meth_info_is_virtual(mi)
+        .None => false
+    }
+}
+
+pub fn il_prop_info_is_new_slot(info: ILPropInfo) -> bool {
+    let getter_new_slot = match il_prop_info_getter_method(info.clone()) {
+        .Some(mi) => il_meth_info_is_new_slot(mi)
+        .None => false
+    }
+    if getter_new_slot { return true; }
+    match il_prop_info_setter_method(info) {
+        .Some(mi) => il_meth_info_is_new_slot(mi)
+        .None => false
+    }
+}
+
+pub fn il_prop_info_is_required(info: ILPropInfo) -> bool {
+    il_attrs_have_flag(info.il_property_def.custom_attrs.clone(), WK_IL_REQUIRED_MEMBER)
+}
+
+fn imp_prop_fallback_param_names_and_types(
+    w: ImportWorld,
+    info: ILPropInfo,
+) -> Vec<ParamNameAndType> fails { ImportError } {
+    let scope = info.il_type_info.il_type_ref.scope.clone()
+    let tinst = il_type_info_type_inst(w, info.il_type_info.clone())
+    let minst = Vec.new<TType>()
+    let out = Vec.with_capacity<ParamNameAndType>(info.il_property_def.args.len())
+    for arg_ty in info.il_property_def.args.clone() {
+        let ty = import_il_type_from_metadata_skip_nullness(
+            w,
+            scope.clone(),
+            tinst.clone(),
+            minst.clone(),
+            arg_ty.clone()
+        )?
+        out.push(ParamNameAndType { name: Option.None, ty })
+    }
+    out
+}
+
+fn imp_prop_fallback_param_types(
+    w: ImportWorld,
+    info: ILPropInfo,
+) -> Vec<TType> fails { ImportError } {
+    let scope = info.il_type_info.il_type_ref.scope.clone()
+    let tinst = il_type_info_type_inst(w, info.il_type_info.clone())
+    let minst = Vec.new<TType>()
+    let out = Vec.with_capacity<TType>(info.il_property_def.args.len())
+    for arg_ty in info.il_property_def.args.clone() {
+        out.push(import_il_type_from_metadata_skip_nullness(
+            w,
+            scope.clone(),
+            tinst.clone(),
+            minst.clone(),
+            arg_ty.clone()
+        )?)
+    }
+    out
+}
+
+/// Get the names and types of indexer arguments of the IL property.
+pub fn il_prop_info_get_param_names_and_types(
+    w: ImportWorld,
+    info: ILPropInfo,
+) -> Vec<ParamNameAndType> fails { ImportError } {
+    let tinst = il_type_info_type_inst(w, info.il_type_info.clone())
+    match il_prop_info_getter_method(info.clone()) {
+        .Some(mi) => {
+            il_meth_info_param_names_and_types(w, mi, tinst)?
+        }
+        .None => {
+            match il_prop_info_setter_method(info.clone()) {
+                .Some(mi) => {
+                    il_meth_info_param_names_and_types(w, mi, tinst)?
+                }
+                .None => {
+                    imp_prop_fallback_param_names_and_types(w, info)?
+                }
+            }
+        }
+    }
+}
+
+/// Get the types of indexer arguments of the IL property.
+pub fn il_prop_info_get_param_types(
+    w: ImportWorld,
+    info: ILPropInfo,
+) -> Vec<TType> fails { ImportError } {
+    let tinst = il_type_info_type_inst(w, info.il_type_info.clone())
+    match il_prop_info_getter_method(info.clone()) {
+        .Some(mi) => {
+            il_meth_info_param_types(w, mi, tinst)?
+        }
+        .None => {
+            match il_prop_info_setter_method(info.clone()) {
+                .Some(mi) => {
+                    il_meth_info_param_types(w, mi, tinst)?
+                }
+                .None => {
+                    imp_prop_fallback_param_types(w, info)?
+                }
+            }
+        }
+    }
+}
+
+/// Get the return/property type of the IL property, applying nullability
+/// metadata from the property attributes and its declaring type.
+pub fn il_prop_info_get_property_type(
+    w: ImportWorld,
+    info: ILPropInfo,
+) -> TType fails { ImportError } {
+    let tinfo = info.il_type_info.clone()
+    let pdef = info.il_property_def.clone()
+    let scope = tinfo.il_type_ref.scope.clone()
+    let tinst = il_type_info_type_inst(w, tinfo.clone())
+    let class_attrs = tinfo.il_type_def.custom_attrs.clone()
+    let scoped = rescope_il_type(scope, pdef.property_type.clone())
+    if w.lang_feature_nullness && w.check_nullness {
+        let flags = imp_property_nullable_flags(pdef.custom_attrs.clone(), class_attrs)?
+        let combined = imp_concat_types(tinst, Vec.new<TType>())
+        let pair = import_il_type_with_nullness(
+            w,
+            combined,
+            NullableFlags.with_data(flags),
+            scoped
+        )?
+        let (ty, _) = pair
+        ty
+    } else {
+        import_il_type(w, tinst, scoped)?
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ILEventInfo
+// ---------------------------------------------------------------------------
+
+/// Describes an F# use of an event backed by Abstract IL metadata.
+pub struct ILEventInfo {
+    pub il_type_info: ILTypeInfo
+    pub il_event_def: il.ILEventDef
+}
+
+pub fn il_event_info_apparent_enclosing_type(info: ILEventInfo) -> TType {
+    info.il_type_info.ty.clone()
+}
+
+pub fn il_event_info_apparent_enclosing_app_type(info: ILEventInfo) -> TType {
+    // Events are always associated with nominal types.
+    info.il_type_info.ty.clone()
+}
+
+pub fn il_event_info_declaring_tycon_ref(
+    w: ImportWorld,
+    info: ILEventInfo,
+) -> EntityRef {
+    let app = il_event_info_apparent_enclosing_app_type(info)
+    match try_tcref_of_app_ty(w, app) {
+        .Some(tcref) => tcref
+        .None => {
+            assert false
+            EntityRef.Local { id: 0u32 }
+        }
+    }
+}
+
+pub fn il_event_info_il_type_info(info: ILEventInfo) -> ILTypeInfo {
+    info.il_type_info.clone()
+}
+
+pub fn il_event_info_raw_metadata(info: ILEventInfo) -> il.ILEventDef {
+    info.il_event_def.clone()
+}
+
+pub fn il_event_info_type_ref(info: ILEventInfo) -> il.ILTypeRef {
+    info.il_type_info.il_type_ref.clone()
+}
+
+pub fn il_event_info_event_name(info: ILEventInfo) -> str {
+    info.il_event_def.name.clone()
+}
+
+pub fn il_event_info_add_method(info: ILEventInfo) -> Option<ILMethInfo> {
+    let mref = info.il_event_def.add_method.clone()
+    match resolve_il_method_ref(info.il_type_info.il_type_def.clone(), mref.clone()) {
+        .Some(mdef) => Option.Some(imp_make_prop_meth_info(
+            info.il_type_info.clone(),
+            mdef
+        ))
+        .None => Option.None
+    }
+}
+
+pub fn il_event_info_remove_method(info: ILEventInfo) -> Option<ILMethInfo> {
+    let mref = info.il_event_def.remove_method.clone()
+    match resolve_il_method_ref(info.il_type_info.il_type_def.clone(), mref.clone()) {
+        .Some(mdef) => Option.Some(imp_make_prop_meth_info(
+            info.il_type_info.clone(),
+            mdef
+        ))
+        .None => Option.None
+    }
+}
+
+pub fn il_event_info_is_static(info: ILEventInfo) -> bool {
+    match il_event_info_add_method(info.clone()) {
+        .Some(mi) => il_meth_info_is_static(mi)
+        .None => match info.il_event_def.add_method.calling_conv.this_conv {
+            .Static => true
+            _ => false
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PropInfo / EventInfo basic shapes
+// ---------------------------------------------------------------------------
+
+/// Describes an F# use of a property.
+pub enum PropInfo {
+    FSProp { apparent_encl_ty: TType, getter: Option<ValRef>, setter: Option<ValRef> }
+    ILProp { il_prop_info: ILPropInfo }
+}
+
+pub fn prop_info_apparent_enclosing_type(info: PropInfo) -> TType {
+    match info {
+        .ILProp { il_prop_info } => il_prop_info_apparent_enclosing_type(il_prop_info)
+        .FSProp { apparent_encl_ty, .. } => apparent_encl_ty.clone()
+    }
+}
+
+pub fn prop_info_has_getter(info: PropInfo) -> bool {
+    match info {
+        .ILProp { il_prop_info } => il_prop_info_has_getter(il_prop_info)
+        .FSProp { getter, .. } => match getter {
+            .Some(_) => true
+            .None => false
+        }
+    }
+}
+
+pub fn prop_info_has_setter(info: PropInfo) -> bool {
+    match info {
+        .ILProp { il_prop_info } => il_prop_info_has_setter(il_prop_info)
+        .FSProp { setter, .. } => match setter {
+            .Some(_) => true
+            .None => false
+        }
+    }
+}
+
+/// Describes an F# use of an event.
+pub enum EventInfo {
+    FSEvent { prop_info: PropInfo, add_method: ValRef, remove_method: ValRef }
+    ILEvent { il_event_info: ILEventInfo }
+}
+
+pub fn event_info_apparent_enclosing_type(info: EventInfo) -> TType {
+    match info {
+        .ILEvent { il_event_info } => il_event_info_apparent_enclosing_type(il_event_info)
+        .FSEvent { prop_info, .. } => prop_info_apparent_enclosing_type(prop_info)
+    }
+}
+
+pub fn event_info_is_event(info: EventInfo) -> bool {
+    match info {
+        .ILEvent { il_event_info } => il_event_info_event_name(il_event_info).len() > 0u64
+        .FSEvent { .. } => true
+    }
+}

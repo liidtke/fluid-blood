@@ -1,0 +1,65 @@
+/// Fresh typar constraint fixup for copied/generic method typars (port of
+/// `FixupNewTypars` / `mkTyparToTyparRenaming` from TypeHierarchy.fs / Remap.fs).
+namespace typed.tt
+
+fn fx_generalized_typar_ty(w: ImportWorld, id: u32) -> TType {
+    let tp = w.model.typar(id)
+    if (tp.flags & 0x100u32) != 0u32 {
+        TType.Measure { measure: Measure.Var { typar: id } }
+    } else {
+        TType.Var { typar: id, nullness: known_without_null(w) }
+    }
+}
+
+pub fn mk_typar_to_typar_renaming(
+    w: ImportWorld,
+    tps_orig: Vec<u32>,
+    tps_new: Vec<u32>,
+) -> (Vec<(u32, TType)>, Vec<TType>) {
+    let renaming = Vec.with_capacity<(u32, TType)>(tps_orig.len())
+    let tptys = Vec.with_capacity<TType>(tps_orig.len())
+    let n = if tps_orig.len() < tps_new.len() { tps_orig.len() } else { tps_new.len() }
+    let i = 0u64
+    while i < n {
+        let ty = fx_generalized_typar_ty(w, tps_new[i])
+        renaming.push((tps_orig[i], ty.clone()))
+        tptys.push(ty)
+        i += 1u64
+    }
+    (renaming, tptys)
+}
+
+/// Copies constraints from `tps_orig` to `tps_new`, instantiating formal enclosing
+/// typars with `tinst` and old typars with the new generalized typars. Returns
+/// None on count mismatch.
+pub fn fixup_new_typars(
+    mut w: ImportWorld,
+    formal_enclosing_tps: Vec<u32>,
+    tinst: Vec<TType>,
+    tps_orig: Vec<u32>,
+    tps_new: Vec<u32>,
+) -> Option<(Vec<(u32, TType)>, Vec<TType>)> {
+    if formal_enclosing_tps.len() != tinst.len() { return Option.None }
+    if tps_orig.len() != tps_new.len() { return Option.None }
+
+    let (renaming, tptys) = mk_typar_to_typar_renaming(w, tps_orig.clone(), tps_new.clone())
+    let tpref_inst = Vec.with_capacity<(u32, TType)>(formal_enclosing_tps.len() + renaming.len())
+    for p in mk_typar_inst(formal_enclosing_tps, tinst) {
+        tpref_inst.push(p.clone())
+    }
+    for p in renaming.clone() {
+        tpref_inst.push(p.clone())
+    }
+
+    let i = 0u64
+    while i < tps_orig.len() {
+        let old = w.model.typar(tps_orig[i])
+        let new_cs = copy_typar_constraints(mut w, tpref_inst.clone(), old.constraints.clone())
+        let new_id = tps_new[i]
+        let ntp = w.model.typar(new_id)
+        ntp.constraints = new_cs
+        w.model.set_typar(new_id, ntp)
+        i += 1u64
+    }
+    Option.Some((renaming, tptys))
+}

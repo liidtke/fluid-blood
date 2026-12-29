@@ -1,0 +1,7 @@
+Package {
+    name: "typedroundtrip"
+    entry: "typedroundtrip.main"
+    deps: [
+        Dep { name: "typed" }
+    ]
+}

@@ -1,0 +1,149 @@
+/// IL field info wrapper over imported metadata (port slice of
+/// `Checking/infos.fs`: ILFieldInfo).
+namespace typed.tt
+
+pub struct ILFieldInfo {
+    pub il_type_info: ILTypeInfo
+    pub il_field_def: il.ILFieldDef
+}
+
+pub fn ILFieldInfo.apparent_enclosing_type(info: ILFieldInfo) -> TType {
+    info.il_type_info.ty.clone()
+}
+
+pub fn ILFieldInfo.apparent_enclosing_app_type(w: ImportWorld, info: ILFieldInfo) -> TType {
+    convert_to_type_with_metadata_if_possible(w, info.il_type_info.ty.clone())
+}
+
+pub fn ILFieldInfo.declaring_tycon_ref(w: ImportWorld, info: ILFieldInfo) -> EntityRef {
+    il_type_info_tycon_ref(w, info.il_type_info.clone())
+}
+
+pub fn ILFieldInfo.il_type_ref(info: ILFieldInfo) -> il.ILTypeRef {
+    info.il_type_info.il_type_ref.clone()
+}
+
+pub fn ILFieldInfo.scope_ref(info: ILFieldInfo) -> il.ILScopeRef {
+    il_type_info_il_scope_ref(info.il_type_info.clone())
+}
+
+pub fn ILFieldInfo.type_inst(w: ImportWorld, info: ILFieldInfo) -> Vec<TType> {
+    il_type_info_type_inst(w, info.il_type_info.clone())
+}
+
+pub fn ILFieldInfo.field_name(info: ILFieldInfo) -> str {
+    info.il_field_def.name.clone()
+}
+
+pub fn ILFieldInfo.is_init_only(info: ILFieldInfo) -> bool {
+    (info.il_field_def.attributes & 0x20u32) != 0u32
+}
+
+pub fn ILFieldInfo.is_value_type(info: ILFieldInfo) -> bool {
+    il_type_info_is_value_type(info.il_type_info.clone())
+}
+
+pub fn ILFieldInfo.is_static(info: ILFieldInfo) -> bool {
+    (info.il_field_def.attributes & 0x10u32) != 0u32
+}
+
+pub fn ILFieldInfo.is_special_name(info: ILFieldInfo) -> bool {
+    (info.il_field_def.attributes & 0x200u32) != 0u32
+}
+
+pub fn ILFieldInfo.is_literal(info: ILFieldInfo) -> bool {
+    (info.il_field_def.attributes & 0x40u32) != 0u32
+}
+
+pub fn ILFieldInfo.literal_value(info: ILFieldInfo) -> Option<il.ILFieldInit> {
+    if (info.il_field_def.attributes & 0x40u32) != 0u32 {
+        info.il_field_def.literal_value.clone()
+    } else {
+        Option.None
+    }
+}
+
+pub fn ILFieldInfo.il_field_type(info: ILFieldInfo) -> il.ILType {
+    info.il_field_def.field_type.clone()
+}
+
+pub fn ILFieldInfo.field_type(w: ImportWorld, info: ILFieldInfo) -> TType fails { ImportError } {
+    let tinfo = info.il_type_info.clone()
+    let scope = il_type_info_il_scope_ref(tinfo.clone())
+    let tinst = il_type_info_type_inst(w, tinfo.clone())
+    let flags = try {
+        get_nullable_flags_or_context(
+            info.il_field_def.custom_attrs.clone(),
+            tinfo.il_type_def.custom_attrs.clone()
+        )?
+    } catch {
+        std.Malformed { .. } => {
+            let v = Vec.with_capacity<u8>(1u64)
+            v.push(0u8)
+            v
+        }
+    }
+    let scoped = rescope_il_type(scope, info.il_field_def.field_type.clone())
+    let pair = import_il_type_with_nullness(w, tinst, NullableFlags.with_data(flags), scoped)?
+    (pair.0, pair.1).0
+}
+
+pub fn ILFieldInfo.il_field_ref(w: ImportWorld, info: ILFieldInfo) -> il.ILFieldRef {
+    let scope = il_type_info_il_scope_ref(info.il_type_info.clone())
+    il.ILFieldRef {
+        declaring_type_ref: info.il_type_info.il_type_ref.clone()
+        name: info.il_field_def.name.clone()
+        ty: rescope_il_type(scope, info.il_field_def.field_type.clone())
+    }
+}
+
+pub fn il_field_info_same_definition(a: ILFieldInfo, b: ILFieldInfo) -> bool {
+    a.il_field_def.metadata_index == b.il_field_def.metadata_index &&
+    a.il_field_def.name == b.il_field_def.name &&
+    a.il_type_info.il_type_ref.name == b.il_type_info.il_type_ref.name &&
+    res_scope_same(a.il_type_info.il_type_ref.scope, b.il_type_info.il_type_ref.scope)
+}
+
+fn res_scope_same(a: il.ILScopeRef, b: il.ILScopeRef) -> bool {
+    match (a.clone(), b.clone()) {
+        (.PrimaryAssembly, .PrimaryAssembly) => true,
+        (.Local, .Local) => true,
+        (.Assembly { assembly_ref: x }, .Assembly { assembly_ref: y }) => x.name == y.name,
+        (.Module { module_ref: x }, .Module { module_ref: y }) => x.name == y.name,
+        _ => false
+    }
+}
+
+pub fn il_field_info_of_type_field(
+    w: ImportWorld,
+    ty: TType,
+    field_name: str,
+) -> Option<ILFieldInfo> fails { ImportError } {
+    match il_type_info_from_type(w, ty)? {
+        .Some(tinfo) => {
+            for f in tinfo.il_type_def.fields.clone() {
+                if f.name == field_name {
+                    return Option.Some(ILFieldInfo { il_type_info: tinfo.clone(), il_field_def: f.clone() })
+                }
+            }
+            Option.None
+        }
+        .None => Option.None
+    }
+}
+
+pub fn il_field_infos_of_type(
+    w: ImportWorld,
+    ty: TType,
+) -> Vec<ILFieldInfo> fails { ImportError } {
+    let out = Vec.new<ILFieldInfo>()
+    match il_type_info_from_type(w, ty)? {
+        .Some(tinfo) => {
+            for f in tinfo.il_type_def.fields.clone() {
+                out.push(ILFieldInfo { il_type_info: tinfo.clone(), il_field_def: f.clone() })
+            }
+        }
+        .None => ()
+    }
+    out
+}

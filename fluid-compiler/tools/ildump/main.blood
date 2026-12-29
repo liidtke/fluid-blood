@@ -1,0 +1,26 @@
+namespace ildump
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let argv = std.os.args()
+    if argv.len() < 1u64 {
+        std.sys.Stdio.eprintln("usage: ildump FILE.dll")
+        return 2u8
+    }
+    let path = argv[0u64].clone()
+    let bytes = std.sys.Fs.read_regular_bounded(path.clone(), std.u64.MAX)?
+    let v = std.bytes.Bytes.into_vec(move bytes)
+    let res = il.read_il_module_from_bytes(move v, path.clone())?
+    let out = il.dump_il_module(move res.module, move res.assembly_refs)
+    std.sys.Stdio.write_out(out)?
+    std.sys.Stdio.write_out("\n")?
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        run()?
+    } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("ildump: io error"); 1u8 }
+        std.Malformed { at } => { std.sys.Stdio.eprintln("ildump: malformed at ${at}"); 3u8 }
+    }
+}

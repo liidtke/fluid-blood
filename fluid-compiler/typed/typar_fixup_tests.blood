@@ -1,0 +1,150 @@
+/// Tests for typar renaming and constraint fixup.
+namespace typed.tt
+
+fn fx_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn fx_test_add_typar(mut w: ImportWorld, name: str, flags: u32) -> u32 {
+    let id = w.model.typars.len().to_u32()
+    let tp = default_typar()
+    tp.id = PIdent { text: name.clone(), range: PRange.dummy() }
+    tp.flags = flags
+    tp.stamp = w.model.new_stamp()
+    w.model.set_typar(id, tp)
+    id
+}
+
+fn fx_test_core_ty(w: ImportWorld, name: str) -> TType {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    TType.App {
+        tcref: EntityRef.NonLocal { nlr: NonLocalName { assembly: "FSharp.Core".clone(), path } }
+        tinst: Vec.new<TType>()
+        nullness: known_without_null(w)
+    }
+}
+
+test "typar renaming and fixup copies and instantiates constraints" {
+    let w = ImportWorld.new_empty()
+    let int_ty = fx_test_core_ty(w, "int")
+    let formal = fx_test_add_typar(mut w, "'F", 1028u32)
+    let old_tp = fx_test_add_typar(mut w, "'A", 1028u32)
+    let new_tp = fx_test_add_typar(mut w, "'A", 1028u32)
+    let new_measure = fx_test_add_typar(mut w, "'u", 1028u32 | 0x100u32)
+
+    // Renaming maps old to generalized new var/measure.
+    let (ren, tptys) = mk_typar_to_typar_renaming(w, fx_test_vec1(old_tp), fx_test_vec1(new_tp))
+    assert ren.len() == 1u64 && ren[0u64].0 == old_tp
+    match ren[0u64].1.clone() {
+        .Var { typar, nullness } => {
+            assert typar == new_tp
+            assert nullness is .WithoutNull
+        }
+        _ => assert false
+    }
+    assert tptys.len() == 1u64
+    let (ren_m, tptys_m) = mk_typar_to_typar_renaming(w, fx_test_vec1(old_tp), fx_test_vec1(new_measure))
+    assert ren_m.len() == 1u64
+    match ren_m[0u64].1.clone() {
+        .Measure { measure } => match measure {
+            .Var { typar } => assert typar == new_measure
+            _ => assert false
+        }
+        _ => assert false
+    }
+    assert tptys_m.len() == 1u64
+
+    // Old constraints reference formal enclosing typar and the old typar itself.
+    let cs = Vec.with_capacity<TyparConstraint>(6u64)
+    cs.push(.CoercesTo { ty: TType.Var { typar: formal, nullness: .WithoutNull } })
+    cs.push(.DefaultsTo { priority: 2i64, ty: TType.Var { typar: old_tp, nullness: .WithoutNull } })
+    cs.push(.IsEnum { ty: TType.Var { typar: old_tp, nullness: .WithoutNull } })
+    cs.push(.IsDelegate {
+        aty: TType.Var { typar: formal, nullness: .WithoutNull }
+        bty: TType.Var { typar: old_tp, nullness: .WithoutNull }
+    })
+    cs.push(.SimpleChoice { tys: {
+        let v = Vec.with_capacity<TType>(2u64)
+        v.push(TType.Var { typar: formal, nullness: .WithoutNull })
+        v.push(TType.Var { typar: old_tp, nullness: .WithoutNull })
+        v
+    } })
+    cs.push(.AllowsRefStruct)
+    let old_data = w.model.typar(old_tp)
+    old_data.constraints = cs
+    w.model.set_typar(old_tp, old_data)
+
+    let res = fixup_new_typars(
+        mut w,
+        fx_test_vec1(formal),
+        fx_test_vec1(int_ty.clone()),
+        fx_test_vec1(old_tp),
+        fx_test_vec1(new_tp)
+    )
+    match res {
+        .Some((renaming, generalizes)) => {
+            assert renaming.len() == 1u64 && generalizes.len() == 1u64
+            match renaming[0u64].1.clone() {
+                .Var { typar, .. } => assert typar == new_tp
+                _ => assert false
+            }
+        }
+        .None => assert false
+    }
+    let updated = w.model.typar(new_tp)
+    // AllowsRefStruct filtered; remaining constraints instantiated.
+    assert updated.constraints.len() == 5u64
+    match updated.constraints[0u64] {
+        .CoercesTo { ty } => assert type_equiv(w, ty, int_ty.clone())
+        _ => assert false
+    }
+    match updated.constraints[1u64] {
+        .DefaultsTo { priority, ty } => {
+            assert priority == 2i64
+            match ty {
+                .Var { typar, .. } => assert typar == new_tp
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+    match updated.constraints[2u64] {
+        .IsEnum { ty } => match ty {
+            .Var { typar, .. } => assert typar == new_tp
+            _ => assert false
+        }
+        _ => assert false
+    }
+    match updated.constraints[3u64] {
+        .IsDelegate { aty, bty } => {
+            assert type_equiv(w, aty, int_ty.clone())
+            match bty {
+                .Var { typar, .. } => assert typar == new_tp
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+    match updated.constraints[4u64] {
+        .SimpleChoice { tys } => {
+            assert tys.len() == 2u64
+            assert type_equiv(w, tys[0u64].clone(), int_ty.clone())
+            match tys[1u64] {
+                .Var { typar, .. } => assert typar == new_tp
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+
+    // Count mismatches fail cleanly.
+    assert fixup_new_typars(mut w, Vec.new<u32>(), fx_test_vec1(int_ty), fx_test_vec1(old_tp), fx_test_vec1(new_tp)).is_none()
+    assert fixup_new_typars(mut w, fx_test_vec1(formal), Vec.new<TType>(), fx_test_vec1(old_tp), fx_test_vec1(new_tp)).is_none()
+    assert fixup_new_typars(mut w, fx_test_vec1(formal), fx_test_vec1(fx_test_core_ty(w, "int")), fx_test_vec1(old_tp), Vec.new<u32>()).is_none()
+}

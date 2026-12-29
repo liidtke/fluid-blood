@@ -1,0 +1,174 @@
+/// Option parser tests, checked against reference fsc option errors (M1).
+namespace util
+
+fn argv(items: [str]) -> Vec<str> {
+    let v = Vec.with_capacity<str>(items.len())
+    for item in items {
+        v.push(item.clone())
+    }
+    v
+}
+
+fn error_pairs(r: ParseResult) -> Vec<(u32, str)> {
+    let out = Vec.with_capacity<(u32, str)>(r.errors.len())
+    for e in r.errors {
+        out.push((e.number, e.message.clone()))
+    }
+    out
+}
+
+test "unrecognized option matches reference diagnostic and no-inputs error" {
+    let r = parse_options(argv(["--bogus"]))
+    assert r.errors.len() == 2
+    assert r.errors[0].number == 243
+    assert r.errors[0].message == "Unrecognized option: '--bogus'. Use '--help' to learn about recognized command line options."
+    assert r.errors[1].number == 207
+    assert r.errors[1].message == "No inputs specified"
+    assert format_option_errors(r.errors) == "\nerror FS0243: Unrecognized option: '--bogus'. Use '--help' to learn about recognized command line options.\n\nerror FS0207: No inputs specified\n"
+    assert !r.fatal
+}
+
+test "missing option arguments use reference usage strings" {
+    let r1 = parse_options(argv(["--out"]))
+    assert error_pairs(r1) == [(224, "Option requires parameter: --out:<file>"), (207, "No inputs specified")]
+    let r2 = parse_options(argv(["-o"]))
+    assert error_pairs(r2) == [(224, "Option requires parameter: --o:<string>"), (207, "No inputs specified")]
+    let r3 = parse_options(argv(["-r"]))
+    assert error_pairs(r3) == [(224, "Option requires parameter: --r:<file>"), (207, "No inputs specified")]
+    let r4 = parse_options(argv(["--lib"]))
+    assert error_pairs(r4) == [(224, "Option requires parameter: --lib:<dir;...>"), (207, "No inputs specified")]
+    let r5 = parse_options(argv(["-I"]))
+    assert error_pairs(r5) == [(224, "Option requires parameter: --I:<dir;...>"), (207, "No inputs specified")]
+    let r6 = parse_options(argv(["--define"]))
+    assert error_pairs(r6) == [(224, "Option requires parameter: --define:<string>"), (207, "No inputs specified")]
+    let r7 = parse_options(argv(["--reference"]))
+    assert error_pairs(r7) == [(224, "Option requires parameter: --reference:<file>"), (207, "No inputs specified")]
+    let r8 = parse_options(argv(["--doc"]))
+    assert error_pairs(r8) == [(224, "Option requires parameter: --doc:<file>"), (207, "No inputs specified")]
+}
+
+test "invalid integer, switch-with-argument and no-inputs behavior" {
+    let r1 = parse_options(argv(["--warn:abc"]))
+    assert error_pairs(r1) == [(241, "'abc' is not a valid integer argument"), (207, "No inputs specified")]
+    let r2 = parse_options(argv(["--optimize:maybe"]))
+    assert r2.errors.len() == 2
+    assert r2.errors[0].number == 243
+    assert r2.errors[0].message == "Unrecognized option: '--optimize'. Use '--help' to learn about recognized command line options."
+    let r3 = parse_options(argv(["--checknulls:on"]))
+    assert r3.errors.len() == 2
+    assert r3.errors[0].number == 243
+    assert r3.errors[0].message.contains("'--checknulls'")
+    let r4 = parse_options(argv(["--warnaserror:abc"]))
+    assert error_pairs(r4) == [(207, "No inputs specified")]
+}
+
+test "fatal option errors stop parsing before the no-inputs check" {
+    let r1 = parse_options(argv(["--target:wat"]))
+    assert r1.fatal
+    assert error_pairs(r1) == [(1048, "Unrecognized target 'wat', expected 'exe', 'winexe', 'library' or 'module'")]
+    let r2 = parse_options(argv(["--warn:9"]))
+    assert r2.fatal
+    assert error_pairs(r2) == [(1050, "Invalid warning level '9'")]
+    let r3 = parse_options(argv(["--debug:wat"]))
+    assert r3.fatal
+    assert error_pairs(r3) == [(1049, "Unrecognized debug type 'wat', expected 'pdbonly' or 'full'")]
+    let r4 = parse_options(argv(["--platform:wat"]))
+    assert r4.fatal
+    assert r4.errors.len() == 1 && r4.errors[0].number == 1064
+    assert r4.errors[0].message == "Unrecognized platform 'wat', valid values are 'x86', 'x64', 'Arm', 'Arm64', 'Itanium', 'anycpu32bitpreferred', and 'anycpu'. The default is anycpu."
+    let r5 = parse_options(argv(["--langversion:nope"]))
+    assert r5.fatal
+    assert error_pairs(r5) == [(246, "Unrecognized value 'nope' for --langversion use --langversion:? for complete list")]
+    let r6 = parse_options(argv(["--targetprofile:wat"]))
+    assert r6.fatal
+    assert error_pairs(r6) == [(1052, "Invalid value 'wat' for '--targetprofile', valid values are 'mscorlib', 'netcore' or 'netstandard'.")]
+    let r7 = parse_options(argv(["--checksumalgorithm:MD5"]))
+    assert r7.fatal
+    assert error_pairs(r7) == [(1065, "Algorithm 'MD5' is not supported")]
+    let r8 = parse_options(argv(["--subsystemversion:3.0"]))
+    assert r8.fatal
+    assert error_pairs(r8) == [(1051, "Invalid version '3.0' for '--subsystemversion'. The version must be 4.00 or greater.")]
+    let r9 = parse_options(argv(["--langversion:7.0"]))
+    assert r9.fatal
+    assert error_pairs(r9) == [(3880, "Language version '7.0' is out of support. The last compatible SDK feature band is .NET SDK 10.0.1xx. Download it at https://dotnet.microsoft.com/en-us/download/dotnet/10.0.")]
+}
+
+test "valid captured Release flags parse without errors" {
+    let r = parse_options(argv([
+        "--debug:portable"
+        "--noframework"
+        "--define:TRACE"
+        "--define:RELEASE"
+        "--define:NET10_0_OR_GREATER"
+        "--optimize+"
+        "-r:/some/FSharp.Core.dll"
+        "--target:exe"
+        "--warn:3"
+        "--warnaserror:3239"
+        "--fullpaths"
+        "--flaterrors"
+        "--highentropyva+"
+        "--targetprofile:netcore"
+        "--nocopyfsharpcore"
+        "--deterministic+"
+        "--simpleresolution"
+        "-o:out.dll"
+        "--refout:obj/ref.dll"
+        "Program.fs"
+        "Other.fs"
+    ]))
+    assert r.errors.len() == 0
+    assert r.sources.len() == 2
+    assert r.sources[0] == "Program.fs"
+    assert r.sources[1] == "Other.fs"
+    assert r.options.target is .ConsoleExe
+    assert r.options.optimize
+    assert r.options.deterministic
+    assert r.options.no_copy_fsharpcore
+    assert r.options.flat_errors
+    assert r.options.full_paths
+    assert r.options.high_entropy_va
+    assert r.options.noframework
+    assert r.options.simple_resolution
+    assert r.options.debug_kind is .Portable
+    assert r.options.out_file == .Some("out.dll")
+    assert r.options.refout == .Some("obj/ref.dll")
+    assert r.options.references == ["/some/FSharp.Core.dll"]
+    assert r.options.defines.len() == 3
+    assert r.options.lang_version == "default"
+}
+
+test "defaults, switches, abbreviations and console-only options" {
+    let d = parse_options(argv(["a.fs"])).options
+    assert d.target is .ConsoleExe
+    assert d.optimize
+    assert d.tailcalls
+    assert !d.deterministic
+    assert d.debug_kind is .Off
+    assert d.warn_level == 3
+    assert d.max_errors == .Some(100)
+
+    let r = parse_options(argv(["-o", "out.dll", "-r", "lib.dll", "--optimize-", "--tailcalls-", "--warn:5", "--warnaserror-", "a.fs"]))
+    assert r.errors.len() == 0
+    assert r.options.out_file == .Some("out.dll")
+    assert r.options.references == ["lib.dll"]
+    assert !r.options.optimize
+    assert !r.options.tailcalls
+    assert r.options.warn_level == 5
+    assert !r.options.warn_as_error
+
+    let lib = parse_options(argv(["-a", "a.fs"]))
+    assert lib.errors.len() == 0 && lib.options.target is .Dll
+    let lib2 = parse_options(argv(["--target:Library", "a.fs"]))
+    assert lib2.errors.len() == 0 && lib2.options.target is .Dll
+    let dbg = parse_options(argv(["--debug+", "a.fs"]))
+    assert dbg.errors.len() == 0 && dbg.options.debug_kind is .On
+    let prev = parse_options(argv(["--langversion:PREVIEW", "a.fs"]))
+    assert prev.errors.len() == 0 && prev.options.lang_version == "preview"
+    let help = parse_options(argv(["--help"]))
+    assert help.errors.len() == 0 && help.exited && help.options.help
+    let ver = parse_options(argv(["--version"]))
+    assert ver.errors.len() == 0 && ver.exited && ver.options.version
+    let logo = parse_options(argv(["--nologo"]))
+    assert logo.errors.len() == 1 && logo.errors[0].number == 207 && logo.options.nologo
+}

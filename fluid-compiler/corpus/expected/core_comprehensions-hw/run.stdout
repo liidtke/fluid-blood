@@ -1,0 +1,190 @@
+i = 1
+i = 2
+i = 3
+i = 1
+i = 2
+i = 3
+i = 1
+i = 2
+i = 3
+i = 1
+i = 1
+i = 1
+i = 2
+i = 2
+i = 3
+i = 1
+i = 2
+i = 3
+Dispose1
+Dispose1
+Dispose1
+Dispose2
+Dispose1
+Dispose2
+Dispose1
+Dispose2
+Dispose3
+Dispose1
+Dispose2
+Dispose3
+Dispose1
+Dispose1
+Dispose1
+Dispose2
+Dispose1
+Dispose2
+Dispose1
+Dispose2
+Dispose3
+Dispose1
+Dispose2
+Dispose3
+i = 1
+i = 2
+i = 3
+i = 1
+i = 2
+i = 3
+i = 1
+i = 2
+i = 3
+i = 1
+i = 1
+i = 1
+i = 2
+i = 2
+i = 3
+i = 1
+i = 2
+i = 3
+i = 1,j = 1
+i = 2,j = 1
+i = 3,j = 2
+i = 1,j = 1
+i = 3,j = 2
+i = 1,j = 1
+i = 2,j = 1
+i = 3,j = 2
+i = 1,j = 1
+i = 3,j = 2
+res = true
+got to point clknnew1 ok
+got to point clknnew1 ok
+got to point clknnew1 exactly once
+got to point clknnew1 exactly once
+got to point clknnew1 ok
+got to point clknnew1 ok
+got to point clknnew1 exactly once
+got to point clknnew1 exactly once
+got to point clknnew1 ok
+got to point clknnew1 ok
+got to point clknnew1 exactly once
+got to point clknnew1 exactly once
+got to point clknnew1 ok
+got to point clknnew2 ok
+got to point clknnew3 ok
+got to point clknnew4 ok
+got to point clknnew5 ok
+got to point clknnew5 exactly once
+got to point clknnew4 exactly once
+got to point clknnew3 exactly once
+got to point clknnew2 exactly once
+got to point clknnew1 exactly once
+got to point clknnew1 ok
+got to point clknnew1 ok
+got to point clknnew1 exactly once
+got to point clknnew1 exactly once
+got to point clknnew1 ok
+got to point clknnew1 ok
+got to point clknnew1 exactly once
+got to point clknnew1 exactly once
+got to point clknnew1 ok
+got to point clknnew1 exactly once
+got to point clknnew1 ok
+got to point clknnew2 ok
+got to point clknnew3 ok
+got to point clknnew4 ok
+got to point clknnew4 exactly once
+got to point clknnew3 exactly once
+got to point clknnew2 exactly once
+got to point clknnew1 exactly once
+got to point clknnew11 ok
+got to point clknnew22 ok
+never got to point clknnew88 - good!
+never got to point clknnew77 - good!
+never got to point clknnew66 - good!
+never got to point clknnew55 - good!
+never got to point clknnew44 - good!
+never got to point clknnew33 - good!
+got to point clknnew22 exactly once
+got to point clknnew11 exactly once
+got to point zlknnew11 ok
+got to point zlknnew22 ok
+never got to point zlknnew88 - good!
+never got to point zlknnew77 - good!
+never got to point zlknnew66 - good!
+never got to point zlknnew55 - good!
+never got to point zlknnew44 - good!
+never got to point zlknnew33 - good!
+got to point zlknnew22 exactly once
+got to point zlknnew11 exactly once
+got to point 1zlknnew11 ok
+got to point 1zlknnew22 ok
+got to point 1zlknnew33 ok
+never got to point 1zlknnew88 - good!
+never got to point 1zlknnew77 - good!
+never got to point 1zlknnew66 - good!
+never got to point 1zlknnew55 - good!
+never got to point 1zlknnew44 - good!
+never got to point 1zlknnew3 - good!
+got to point 1zlknnew33 exactly once
+got to point 1zlknnew22 exactly once
+got to point 1zlknnew11 exactly once
+got to point 1zlknnew11 ok
+got to point 1zlknnew22 ok
+got to point 1zlknnew33 ok
+got to point 1zlknnew44 ok
+got to point 1zlknnew55 ok
+got to point 1zlknnew55 ok
+never got to point 1zlknnew55 - good!
+never got to point 1zlknnew4 - good!
+never got to point 1zlknnew3 - good!
+got to point 1zlknnew55 exactly once
+got to point 1zlknnew55 exactly once
+got to point 1zlknnew44 exactly once
+got to point 1zlknnew33 exactly once
+got to point 1zlknnew22 exactly once
+got to point 1zlknnew11 exactly once
+got to point 2zlknnew11 ok
+got to point 2zlknnew22 ok
+got to point 2zlknnew33 ok
+got to point 2zlknnew44 ok
+got to point 2zlknnew55 ok
+got to point 2zlknnew66 ok
+never got to point 2zlknnew55 - good!
+never got to point 2zlknnew4 - good!
+never got to point 2zlknnew3 - good!
+got to point 2zlknnew66 exactly once
+got to point 2zlknnew55 exactly once
+got to point 2zlknnew44 exactly once
+got to point 2zlknnew33 exactly once
+got to point 2zlknnew22 exactly once
+got to point 2zlknnew11 exactly once
+got to point 3zlknnew11 ok
+got to point 3zlknnew22 ok
+got to point 3zlknnew33 ok
+got to point 3zlknnew44 ok
+got to point 3zlknnew55 ok
+got to point 3zlknnew66 ok
+never got to point 3zlknnew55 - good!
+never got to point 3zlknnew4 - good!
+never got to point 3zlknnew3 - good!
+got to point 3zlknnew66 exactly once
+got to point 3zlknnew55 exactly once
+got to point 3zlknnew44 exactly once
+got to point 3zlknnew33 exactly once
+got to point 3zlknnew22 exactly once
+got to point 3zlknnew11 exactly once
+Test Passed
+TEST PASSED OK

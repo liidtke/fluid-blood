@@ -1,0 +1,10 @@
+Microsoft (R) F# Compiler version 15.2.200.0 for F# 11.2
+Copyright (c) Microsoft Corporation. All Rights Reserved.
+The local method 'Test.MyClassPropertyGetSetterMatrix'::'get_PropGetSetInternalPublic' was referenced but not declared
+generic arity: 0
+The local method 'Test.MyClassPropertyGetSetterMatrix'::'get_PropGetSetPrivatePublic' was referenced but not declared
+generic arity: 0
+The local method 'Test.MyClassPropertyGetSetterMatrix'::'set_PropGetSetPublicInternal' was referenced but not declared
+generic arity: 0
+The local method 'Test.MyClassPropertyGetSetterMatrix'::'set_PropGetSetPublicPrivate' was referenced but not declared
+generic arity: 0

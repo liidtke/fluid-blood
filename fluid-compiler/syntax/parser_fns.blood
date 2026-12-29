@@ -1,0 +1,2137 @@
+/// Defunctionalized parser semantic functions.
+///
+/// The reference parser actions return F# closures for several grammar
+/// nonterminals. Blood cannot store capturing closures, so each closure is
+/// represented by a `ParseFn` variant capturing its free values (behind an
+/// `AstRef<T>` box when the capture carries AST or non-Copy data). The
+/// `apply_*` helpers execute the body of the original closure.
+namespace syntax
+
+pub enum ParseFn {
+    FileSigNamed(AstRef<CapFileSigNamed>)
+    FileSigAnon(AstRef<CapFileSigAnon>)
+    FileImplNamed(AstRef<CapFileImplNamed>)
+    FileImplAnon(AstRef<CapFileImplAnon>)
+    Spfn75(AstRef<CapSpfn75>)
+    Spfn76(AstRef<CapSpfn76>)
+    SpfnRhsBlock77(AstRef<CapSpfnRhsBlock77>)
+    SpfnRhsBlock78(AstRef<CapSpfnRhsBlock78>)
+    SpfnRhs79(AstRef<CapSpfnRhs79>)
+    SpfnRhs80(AstRef<CapSpfnRhs80>)
+    SpfnRhs81(AstRef<CapSpfnRhs81>)
+    TyconDefn197(AstRef<CapTyconDefn197>)
+    TyconDefn198(AstRef<CapTyconDefn198>)
+    TyconDefn199(AstRef<CapTyconDefn199>)
+    TyconDefn200(AstRef<CapTyconDefn200>)
+    TyconDefnRhsBlock201(AstRef<CapTyconDefnRhsBlock201>)
+    TyconDefnRhsBlock202(AstRef<CapTyconDefnRhsBlock202>)
+    TyconDefnRhsBlock203
+    TyconDefnRhsBlock204(AstRef<CapTyconDefnRhsBlock204>)
+    TyconDefnRhs205(AstRef<CapTyconDefnRhs205>)
+    TyconDefnRhs206(AstRef<CapTyconDefnRhs206>)
+    TyconDefnRhs207(AstRef<CapTyconDefnRhs207>)
+    MemberCoreWithBody(AstRef<CapMemberCoreWithBody>)
+    MemberCoreNoBody(AstRef<CapMemberCoreNoBody>)
+    MemberCoreGetSet(AstRef<CapMemberCoreGetSet>)
+    ValDefn(AstRef<CapValDefn>)
+    AutoPropDefn(AstRef<CapAutoPropDefn>)
+    FieldDecl(AstRef<CapFieldDecl>)
+    UnionCaseDeclUnion(AstRef<CapUnionCaseDeclUnion>)
+    UnionCaseDeclEnum(AstRef<CapUnionCaseDeclEnum>)
+    UnionCaseDeclsCons(AstRef<CapUnionCaseDeclsCons>)
+    UnionCaseDeclsSingle(AstRef<CapUnionCaseDeclsSingle>)
+    AtomicQualDot(AstRef<CapAtomicQualDot>)
+    AtomicQualMissing(AstRef<CapAtomicQualMissing>)
+    AtomicQualUnionCaseField(AstRef<CapAtomicQualUnionCaseField>)
+    AtomicQualParen(AstRef<CapAtomicQualParen>)
+    AtomicQualBrack(AstRef<CapAtomicQualBrack>)
+    AtomicQualBrackRecover(AstRef<CapAtomicQualBrack>)
+    AtomicQualBrackError(AstRef<CapAtomicQualBrackError>)
+    AtomicQualBrackRecover2(AstRef<CapAtomicQualBrackError>)
+    IfExprCases(AstRef<CapIfExprCases>)
+    WhileExprCore(AstRef<CapWhileExprCore>)
+    PatternClausesBase(AstRef<CapPatternClausesBase>)
+    PatternClausesWrapBar(AstRef<CapPatternClausesWrapBar>)
+    ListExprElem(AstRef<CapListExprElem>)
+    ComputationExprFromRange(AstRef<CapComputationExprFromRange>)
+    RecordExprFromRange(AstRef<CapRecordExprFromRange>)
+    ObjExprFromRange(AstRef<CapObjExprFromRange>)
+    BraceBarAnon(AstRef<CapBraceBarAnon>)
+    BraceBarArb(AstRef<CapBraceBarArb>)
+    BraceBarEmpty(AstRef<CapBraceBarEmpty>)
+    ParenPatternBody(AstRef<CapParenPatternBody>)
+    TypedBlockRExpr(AstRef<CapTypedBlockRExpr>)
+    TraitCallFromRange(AstRef<CapTraitCallFromRange>)
+    InlineAssemblyExpr(AstRef<CapInlineAssemblyExpr>)
+    LocalBinding(AstRef<CapLocalBinding>)
+    AttrLocalBinding(AstRef<CapAttrLocalBinding>)
+    LocalBindings(AstRef<CapLocalBindings>)
+    BindingPreAttrsLet(AstRef<CapBindingPreAttrsLet>)
+    BindingPreAttrsDo(AstRef<CapBindingPreAttrsDo>)
+    BindingPreAttrsExtern(AstRef<CapBindingPreAttrsExtern>)
+    ReporterNoop
+    ReporterUnmatched
+}
+
+pub struct CapFileSigNamed {
+    pub m2: util.Range
+    pub path2: Vec<Ident>
+    pub vis: Option<SynAccess>
+    pub attribs2: Vec<SynAttributeList>
+    pub decls: Vec<SynModuleSigDecl>
+    pub xml_doc: PreXmlDoc
+    pub attrs: Vec<SynAttributeList>
+    pub m: util.Range
+    pub m_module: util.Range
+    pub is_rec2: bool
+}
+
+pub struct CapFileSigAnon {
+    pub decls: Vec<SynModuleSigDecl>
+    pub m: util.Range
+    pub lhs_start: util.Position
+}
+
+pub struct CapFileImplNamed {
+    pub m2: util.Range
+    pub path2: Vec<Ident>
+    pub vis: Option<SynAccess>
+    pub attribs2: Vec<SynAttributeList>
+    pub decls: Vec<SynModuleDecl>
+    pub xml_doc: PreXmlDoc
+    pub attrs: Vec<SynAttributeList>
+    pub m: util.Range
+    pub m_module: util.Range
+    pub is_rec2: bool
+}
+
+pub struct CapFileImplAnon {
+    pub decls: Vec<SynModuleDecl>
+    pub m: util.Range
+    pub lhs_start: util.Position
+}
+
+fn append_ident_lists(move a: Vec<Ident>, move b: Vec<Ident>) -> Vec<Ident> {
+    let out = Vec.with_capacity<Ident>(a.len() + b.len())
+    for x in move a { out.push(x) }
+    for x in move b { out.push(x) }
+    out
+}
+
+fn append_attr_lists(move a: Vec<SynAttributeList>, move b: Vec<SynAttributeList>) -> Vec<SynAttributeList> {
+    let out = Vec.with_capacity<SynAttributeList>(a.len() + b.len())
+    for x in move a { out.push(x) }
+    for x in move b { out.push(x) }
+    out
+}
+
+pub fn apply_file_sig(
+    mut env: ParseEnv,
+    f: ParseFn,
+    m_namespace_opt: Option<util.Range>,
+    is_rec: bool,
+    move path: Vec<Ident>,
+    move xml: PreXmlDoc,
+    parent_start: util.Position,
+    parent_end_range: util.Range,
+) -> ParsedSigFileFragment {
+    match f {
+        ParseFn.FileSigNamed(r) => {
+            let cap = r.take()
+            if path.len() > 0u64 {
+                report_error_r(mut env, cap.m2, util.fscomp.pars_namespace_or_module_not_both())
+            }
+            let lid = append_ident_lists(path, cap.path2)
+            let attribs = append_attr_lists(cap.attrs, cap.attribs2)
+            let trivia = SynModuleOrNamespaceSigTrivia {
+                leading_keyword: SynModuleOrNamespaceLeadingKeyword.Module { module_range: cap.m_module }
+            }
+            ParsedSigFileFragment.NamedModule {
+                named_module: SynModuleOrNamespaceSig.SynModuleOrNamespaceSig {
+                    long_id: lid
+                    is_recursive: is_rec || cap.is_rec2
+                    kind: .NamedModule
+                    decls: AstRef.new(cap.decls)
+                    xml_doc: cap.xml_doc
+                    attribs
+                    accessibility: cap.vis
+                    range: cap.m
+                    trivia
+                }
+            }
+        }
+        ParseFn.FileSigAnon(r) => {
+            let cap = r.take()
+            if path.len() == 0u64 {
+                ParsedSigFileFragment.AnonModule { decls: cap.decls, range: cap.m }
+            } else {
+                let last_range = if cap.decls.len() == 0u64 {
+                    parent_end_range
+                } else {
+                    SynModuleSigDecl.range(cap.decls[cap.decls.len() - 1u64].clone())
+                }
+                let m = util.with_start(parent_start, last_range)
+                mark_xml_doc_invalid(mut env, xml)
+                let trivia = match m_namespace_opt {
+                    .None => SynModuleOrNamespaceSigTrivia { leading_keyword: .None },
+                    .Some(mn) => SynModuleOrNamespaceSigTrivia {
+                        leading_keyword: SynModuleOrNamespaceLeadingKeyword.Namespace { namespace_range: mn }
+                    }
+                }
+                ParsedSigFileFragment.NamespaceFragment {
+                    long_id: path
+                    is_recursive: is_rec
+                    kind: .DeclaredNamespace
+                    decls: cap.decls
+                    xml_doc: PreXmlDoc.empty()
+                    attributes: Vec.new<SynAttributeList>()
+                    range: m
+                    trivia
+                }
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn apply_file_impl(
+    mut env: ParseEnv,
+    f: ParseFn,
+    m_namespace_opt: Option<util.Range>,
+    is_rec: bool,
+    move path: Vec<Ident>,
+    move xml: PreXmlDoc,
+    parent_start: util.Position,
+    parent_end_range: util.Range,
+) -> ParsedImplFileFragment {
+    match f {
+        ParseFn.FileImplNamed(r) => {
+            let cap = r.take()
+            if path.len() > 0u64 {
+                report_error_r(mut env, cap.m2, util.fscomp.pars_namespace_or_module_not_both())
+            }
+            let lid = append_ident_lists(path, cap.path2)
+            let attribs = append_attr_lists(cap.attrs, cap.attribs2)
+            let trivia = SynModuleOrNamespaceTrivia {
+                leading_keyword: SynModuleOrNamespaceLeadingKeyword.Module { module_range: cap.m_module }
+            }
+            ParsedImplFileFragment.NamedModule {
+                named_module: SynModuleOrNamespace.SynModuleOrNamespace {
+                    long_id: lid
+                    is_recursive: is_rec || cap.is_rec2
+                    kind: .NamedModule
+                    decls: AstRef.new(cap.decls)
+                    xml_doc: cap.xml_doc
+                    attribs
+                    accessibility: cap.vis
+                    range: cap.m
+                    trivia
+                }
+            }
+        }
+        ParseFn.FileImplAnon(r) => {
+            let cap = r.take()
+            if path.len() == 0u64 && m_namespace_opt.is_none() {
+                ParsedImplFileFragment.AnonModule { decls: cap.decls, range: cap.m }
+            } else {
+                let last_range = if cap.decls.len() == 0u64 {
+                    parent_end_range
+                } else {
+                    SynModuleDecl.range(cap.decls[cap.decls.len() - 1u64].clone())
+                }
+                let m = util.with_start(parent_start, last_range)
+                mark_xml_doc_invalid(mut env, xml)
+                let trivia = match m_namespace_opt {
+                    .None => SynModuleOrNamespaceTrivia { leading_keyword: .None },
+                    .Some(mn) => SynModuleOrNamespaceTrivia {
+                        leading_keyword: SynModuleOrNamespaceLeadingKeyword.Namespace { namespace_range: mn }
+                    }
+                }
+                ParsedImplFileFragment.NamespaceFragment {
+                    long_id: path
+                    is_recursive: is_rec
+                    kind: .DeclaredNamespace
+                    decls: cap.decls
+                    xml_doc: PreXmlDoc.empty()
+                    attributes: Vec.new<SynAttributeList>()
+                    range: m
+                    trivia
+                }
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Type signature definition builder closures
+// ---------------------------------------------------------------------------
+
+pub struct CapSpfn75 {
+    pub block: ParseValue
+    pub m_lhs: util.Range
+    pub name_info: SynComponentInfo
+    pub m_equals: util.Range
+}
+
+pub struct CapSpfn76 {
+    pub component_info: SynComponentInfo
+    pub m_with_kwd: Option<util.Range>
+    pub members: Vec<SynMemberSig>
+    pub m: util.Range
+}
+
+pub struct CapSpfnRhsBlock77 {
+    pub m: util.Range
+    pub rhs_fn: ParseValue
+    pub members4: Vec<SynMemberSig>
+    pub opt_class1: (Option<util.Range>, Vec<SynMemberSig>)
+    pub opt_class2: (Option<util.Range>, Vec<SynMemberSig>)
+}
+
+pub struct CapSpfnRhsBlock78 {
+    pub m: util.Range
+    pub rhs_fn: ParseValue
+    pub opt_class: (Option<util.Range>, Vec<SynMemberSig>)
+}
+
+pub struct CapSpfnRhs79 {
+    pub simple_repr: SynTypeDefnSimpleRepr
+    pub repr_range: util.Range
+}
+
+pub struct CapSpfnRhs80 {
+    pub needs_check: bool
+    pub kind: SynTypeDefnKind
+    pub decls: Vec<SynMemberSig>
+    pub object_model_range: util.Range
+}
+
+pub struct CapSpfnRhs81 {
+    pub m: util.Range
+    pub ty: SynType
+    pub arity: SynValInfo
+    pub invoke: SynMemberSig
+}
+
+fn append_member_sigs(move a: Vec<SynMemberSig>, move b: Vec<SynMemberSig>) -> Vec<SynMemberSig> {
+    let out = Vec.with_capacity<SynMemberSig>(a.len() + b.len())
+    for x in move a { out.push(x) }
+    for x in move b { out.push(x) }
+    out
+}
+
+pub fn apply_tycon_spfn(
+    mut env: ParseEnv,
+    f: ParseFn,
+    leading: SynTypeDefnLeadingKeyword,
+) -> SynTypeDefnSig fails { ParseAbort } {
+    match f {
+        ParseFn.Spfn75(r) => {
+            let cap = r.take()
+            let inner = as_fn(cap.block)
+            apply_tycon_spfn_rhs_block(mut env, inner, leading, cap.m_lhs, move cap.name_info, .Some(cap.m_equals))?
+        }
+        ParseFn.Spfn76(r) => {
+            let cap = r.take()
+            let trivia = SynTypeDefnSigTrivia { leading_keyword: leading, equals_range: .None, with_keyword: cap.m_with_kwd }
+            SynTypeDefnSig.SynTypeDefnSig {
+                type_info: cap.component_info
+                type_repr: SynTypeDefnSigRepr.Simple {
+                    repr: SynTypeDefnSimpleRepr.None { range: cap.m }
+                    range: cap.m
+                }
+                members: cap.members
+                range: cap.m
+                trivia
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn apply_tycon_spfn_rhs_block(
+    mut env: ParseEnv,
+    f: ParseFn,
+    leading: SynTypeDefnLeadingKeyword,
+    m_lhs: util.Range,
+    move name_info: SynComponentInfo,
+    m_equals: Option<util.Range>,
+) -> SynTypeDefnSig fails { ParseAbort } {
+    match f {
+        ParseFn.SpfnRhsBlock77(r) => {
+            let cap = r.take()
+            let members = append_member_sigs(cap.members4, cap.opt_class1.1)
+            let combined = check_for_multiple_augmentations_sig(mut env, cap.m, members, cap.opt_class2.1)?
+            let inner = as_fn(cap.rhs_fn)
+            apply_tycon_spfn_rhs(mut env, inner, leading, m_lhs, move name_info, m_equals, move combined)?
+        }
+        ParseFn.SpfnRhsBlock78(r) => {
+            let cap = r.take()
+            let (_mwith, members) = cap.opt_class
+            let inner = as_fn(cap.rhs_fn)
+            apply_tycon_spfn_rhs(mut env, inner, leading, m_lhs, move name_info, m_equals, move members)?
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn apply_tycon_spfn_rhs(
+    mut env: ParseEnv,
+    f: ParseFn,
+    leading: SynTypeDefnLeadingKeyword,
+    name_range: util.Range,
+    move name_info: SynComponentInfo,
+    m_equals: Option<util.Range>,
+    move augmentation: Vec<SynMemberSig>,
+) -> SynTypeDefnSig fails { ParseAbort } {
+    let _ = name_range
+    match f {
+        ParseFn.SpfnRhs79(r) => {
+            let cap = r.take()
+            let decl_range = util.union_ranges(name_range, cap.repr_range)
+            let m_whole = union_range_with_list_by(decl_range, augmentation, { mem => SynMemberSig.range(mem) })
+            let trivia = SynTypeDefnSigTrivia { leading_keyword: leading, with_keyword: .None, equals_range: m_equals }
+            SynTypeDefnSig.SynTypeDefnSig {
+                type_info: name_info
+                type_repr: SynTypeDefnSigRepr.Simple { repr: cap.simple_repr, range: cap.repr_range }
+                members: augmentation
+                range: m_whole
+                trivia
+            }
+        }
+        ParseFn.SpfnRhs80(r) => {
+            let cap = r.take()
+            if cap.needs_check && cap.decls.len() == 0u64 {
+                report_parse_error_at(mut env, name_range, util.fscomp.pars_empty_type_definition())
+            }
+            let decl_range = util.union_ranges(name_range, cap.object_model_range)
+            let m_whole = union_range_with_list_by(decl_range, augmentation, { mem => SynMemberSig.range(mem) })
+            let trivia = SynTypeDefnSigTrivia { leading_keyword: leading, with_keyword: .None, equals_range: m_equals }
+            SynTypeDefnSig.SynTypeDefnSig {
+                type_info: name_info
+                type_repr: SynTypeDefnSigRepr.ObjectModel {
+                    kind: cap.kind
+                    member_sigs: cap.decls
+                    range: cap.object_model_range
+                }
+                members: augmentation
+                range: m_whole
+                trivia
+            }
+        }
+        ParseFn.SpfnRhs81(r) => {
+            let cap = r.take()
+            if augmentation.len() > 0u64 {
+                let _: () = raise_parse_error_at(mut env, cap.m, util.fscomp.pars_augmentations_illegal_on_delegate_type())?
+            }
+            let m_whole = util.union_ranges(name_range, cap.m)
+            let trivia = SynTypeDefnSigTrivia { leading_keyword: leading, with_keyword: .None, equals_range: m_equals }
+            let member_sigs = Vec.with_capacity<SynMemberSig>(1u64)
+            member_sigs.push(cap.invoke)
+            SynTypeDefnSig.SynTypeDefnSig {
+                type_info: name_info
+                type_repr: SynTypeDefnSigRepr.ObjectModel {
+                    kind: SynTypeDefnKind.Delegate { signature: cap.ty, signature_info: cap.arity }
+                    member_sigs
+                    range: cap.m
+                }
+                members: Vec.new<SynMemberSig>()
+                range: m_whole
+                trivia
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Type implementation definition builder closures
+// ---------------------------------------------------------------------------
+
+pub struct CapTyconDefn197 {
+    pub component_info: SynComponentInfo
+    pub m: util.Range
+}
+
+pub struct CapTyconDefn198 {
+    pub component_info: SynComponentInfo
+    pub m_with_kwd: util.Range
+    pub class_defns: Vec<SynMemberDefn>
+    pub m: util.Range
+}
+
+pub struct CapTyconDefn199 {
+    pub component_info: SynComponentInfo
+    pub tc_def_repr: SynTypeDefnRepr
+    pub members: Vec<SynMemberDefn>
+    pub member_ctor_pattern: Option<SynMemberDefn>
+    pub m_whole: util.Range
+    pub m_equals: util.Range
+    pub m_with: Option<util.Range>
+}
+
+pub struct CapTyconDefn200 {
+    pub component_info: SynComponentInfo
+    pub m_name: util.Range
+    pub members: Vec<SynMemberDefn>
+    pub m_whole: util.Range
+}
+
+pub struct CapTyconDefnRhsBlock201 {
+    pub m: util.Range
+    pub rhs_fn: ParseValue
+    pub members4: Vec<SynMemberDefn>
+    pub opt_class1: (Option<util.Range>, Vec<SynMemberDefn>)
+    pub opt_class2: (Option<util.Range>, Vec<SynMemberDefn>)
+}
+
+pub struct CapTyconDefnRhsBlock202 {
+    pub m: util.Range
+    pub rhs_fn: ParseValue
+    pub members4: Vec<SynMemberDefn>
+    pub opt_class1: (Option<util.Range>, Vec<SynMemberDefn>)
+}
+
+pub struct CapTyconDefnRhsBlock204 {
+    pub rhs_fn: ParseValue
+    pub m_with: Option<util.Range>
+    pub opt_class: Vec<SynMemberDefn>
+}
+
+pub struct CapTyconDefnRhs205 {
+    pub simple_repr: SynTypeDefnSimpleRepr
+    pub m: util.Range
+}
+
+pub struct CapTyconDefnRhs206 {
+    pub needs_check: bool
+    pub kind: SynTypeDefnKind
+    pub decls: Vec<SynMemberDefn>
+    pub m: util.Range
+}
+
+pub struct CapTyconDefnRhs207 {
+    pub m: util.Range
+    pub ty: SynType
+    pub arity: SynValInfo
+}
+
+fn append_member_defns(move a: Vec<SynMemberDefn>, move b: Vec<SynMemberDefn>) -> Vec<SynMemberDefn> {
+    let out = Vec.with_capacity<SynMemberDefn>(a.len() + b.len())
+    for x in move a { out.push(x) }
+    for x in move b { out.push(x) }
+    out
+}
+
+pub fn apply_tycon_defn(
+    mut env: ParseEnv,
+    f: ParseFn,
+    leading: SynTypeDefnLeadingKeyword,
+) -> SynTypeDefn fails { ParseAbort } {
+    match f {
+        ParseFn.TyconDefn197(r) => {
+            let cap = r.take()
+            let trivia = SynTypeDefnTrivia { leading_keyword: leading, equals_range: .None, with_keyword: .None }
+            SynTypeDefn.SynTypeDefn {
+                type_info: cap.component_info
+                type_repr: AstRef.new(SynTypeDefnRepr.Simple {
+                    simple_repr: SynTypeDefnSimpleRepr.None { range: cap.m }
+                    range: cap.m
+                })
+                members: Vec.new<SynMemberDefn>()
+                implicit_constructor: .None
+                range: cap.m
+                trivia
+            }
+        }
+        ParseFn.TyconDefn198(r) => {
+            let cap = r.take()
+            let trivia = SynTypeDefnTrivia { leading_keyword: leading, equals_range: .None, with_keyword: .None }
+            SynTypeDefn.SynTypeDefn {
+                type_info: cap.component_info
+                type_repr: AstRef.new(SynTypeDefnRepr.ObjectModel {
+                    kind: SynTypeDefnKind.Augmentation { with_keyword: cap.m_with_kwd }
+                    members: Vec.new<SynMemberDefn>()
+                    range: cap.m
+                })
+                members: cap.class_defns
+                implicit_constructor: .None
+                range: cap.m
+                trivia
+            }
+        }
+        ParseFn.TyconDefn199(r) => {
+            let cap = r.take()
+            let trivia = SynTypeDefnTrivia {
+                leading_keyword: leading
+                equals_range: .Some(cap.m_equals)
+                with_keyword: cap.m_with
+            }
+            SynTypeDefn.SynTypeDefn {
+                type_info: cap.component_info
+                type_repr: AstRef.new(cap.tc_def_repr)
+                members: cap.members
+                implicit_constructor: cap.member_ctor_pattern
+                range: cap.m_whole
+                trivia
+            }
+        }
+        ParseFn.TyconDefn200(r) => {
+            let cap = r.take()
+            let trivia = SynTypeDefnTrivia { leading_keyword: leading, equals_range: .None, with_keyword: .None }
+            SynTypeDefn.SynTypeDefn {
+                type_info: cap.component_info
+                type_repr: AstRef.new(SynTypeDefnRepr.Simple {
+                    simple_repr: SynTypeDefnSimpleRepr.None { range: cap.m_name }
+                    range: cap.m_name
+                })
+                members: cap.members
+                implicit_constructor: .None
+                range: cap.m_whole
+                trivia
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn apply_tycon_defn_rhs_block(
+    mut env: ParseEnv,
+    f: ParseFn,
+    name_range: util.Range,
+) -> (SynTypeDefnRepr, Option<util.Range>, Vec<SynMemberDefn>) fails { ParseAbort } {
+    match f {
+        ParseFn.TyconDefnRhsBlock201(r) => {
+            let cap = r.take()
+            let members = append_member_defns(cap.members4, cap.opt_class1.1)
+            let aug = check_for_multiple_augmentations(mut env, cap.m, members, cap.opt_class2.1)?
+            let inner = as_fn(cap.rhs_fn)
+            let (repr, members2) = apply_tycon_defn_rhs(mut env, inner, name_range, move aug)?
+            let m_with: Option<util.Range> = match cap.opt_class2.0 {
+                .Some(x) => Option.Some(x),
+                .None => cap.opt_class1.0
+            }
+            (repr, m_with, members2)
+        }
+        ParseFn.TyconDefnRhsBlock202(r) => {
+            let cap = r.take()
+            let members = append_member_defns(cap.members4, cap.opt_class1.1)
+            let aug = check_for_multiple_augmentations(mut env, cap.m, members, Vec.new<SynMemberDefn>())?
+            let inner = as_fn(cap.rhs_fn)
+            let (repr, members2) = apply_tycon_defn_rhs(mut env, inner, name_range, move aug)?
+            (repr, cap.opt_class1.0, members2)
+        }
+        ParseFn.TyconDefnRhsBlock203 => {
+            (SynTypeDefnRepr.Simple {
+                simple_repr: SynTypeDefnSimpleRepr.None { range: name_range }
+                range: name_range
+             }, .None, Vec.new<SynMemberDefn>())
+        }
+        ParseFn.TyconDefnRhsBlock204(r) => {
+            let cap = r.take()
+            let inner = as_fn(cap.rhs_fn)
+            let (repr, members) = apply_tycon_defn_rhs(mut env, inner, name_range, move cap.opt_class)?
+            (repr, cap.m_with, members)
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn apply_tycon_defn_rhs(
+    mut env: ParseEnv,
+    f: ParseFn,
+    name_range: util.Range,
+    move augmentation: Vec<SynMemberDefn>,
+) -> (SynTypeDefnRepr, Vec<SynMemberDefn>) fails { ParseAbort } {
+    match f {
+        ParseFn.TyconDefnRhs205(r) => {
+            let cap = r.take()
+            (SynTypeDefnRepr.Simple { simple_repr: cap.simple_repr, range: cap.m }, augmentation)
+        }
+        ParseFn.TyconDefnRhs206(r) => {
+            let cap = r.take()
+            if cap.needs_check && cap.decls.len() == 0u64 {
+                report_parse_error_at(mut env, name_range, util.fscomp.pars_empty_type_definition())
+            }
+            (SynTypeDefnRepr.ObjectModel { kind: cap.kind, members: cap.decls, range: cap.m }, augmentation)
+        }
+        ParseFn.TyconDefnRhs207(r) => {
+            let cap = r.take()
+            let vis2 = SynValSigAccess.Single { accessibility: .None }
+            let ident0 = SynIdent.SynIdent { ident: mk_syn_id(cap.m, "Invoke"), trivia: .None }
+            let val_sig = SynValSig.SynValSig {
+                attributes: Vec.new<SynAttributeList>()
+                ident: ident0
+                explicit_type_params: inferred_typar_decls()
+                syn_type: cap.ty.clone()
+                arity: cap.arity.clone()
+                is_inline: false
+                is_mutable: false
+                xml_doc: PreXmlDoc.empty()
+                accessibility: vis2
+                syn_expr: .None
+                range: cap.m
+                trivia: SynValSigTrivia.zero()
+            }
+            let flags = abstract_member_flags(true, .Member)
+            let invoke = SynMemberDefn.AbstractSlot {
+                slot_sig: val_sig
+                flags
+                range: cap.m
+                trivia: SynMemberDefnAbstractSlotTrivia.zero()
+            }
+            if augmentation.len() > 0u64 {
+                let _: () = raise_parse_error_at(mut env, cap.m, util.fscomp.pars_augmentations_illegal_on_delegate_type())?
+            }
+            let members = Vec.with_capacity<SynMemberDefn>(1u64)
+            members.push(invoke)
+            (SynTypeDefnRepr.ObjectModel {
+                kind: SynTypeDefnKind.Delegate { signature: cap.ty, signature_info: cap.arity }
+                members
+                range: cap.m
+            }, Vec.new<SynMemberDefn>())
+        }
+        _ => { assert false }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// memberCore / valDefnDecl / autoPropsDefnDecl / fieldDecl
+// ---------------------------------------------------------------------------
+
+pub struct CapMemberCoreWithBody {
+    pub inline_range: Option<util.Range>
+    pub binding_pat: SynPat
+    pub m_bind_lhs: util.Range
+    pub opt_return_type: Option<(Option<util.Range>, SynReturnInfo)>
+    pub rhs: SynExpr
+    pub m_rhs: util.Range
+    pub m_equals: util.Range
+}
+
+pub struct CapMemberCoreNoBody {
+    pub inline_range: Option<util.Range>
+    pub binding_pat: SynPat
+    pub m_bind_lhs: util.Range
+    pub opt_return_type: Option<(Option<util.Range>, SynReturnInfo)>
+    pub expr: SynExpr
+    pub m_end: util.Range
+}
+
+pub struct CapMemberCoreGetSet {
+    pub opt_inline: Option<util.Range>
+    pub m_with: util.Range
+    pub elements: Vec<GetSetElement>
+    pub m_and: Option<util.Range>
+    pub m_whole: util.Range
+    pub property_name_binding_pat: SynPat
+    pub opt_property_type: Option<(Option<util.Range>, SynReturnInfo)>
+}
+
+pub struct CapValDefn {
+    pub m_val: util.Range
+    pub opt_mutable: Option<util.Range>
+    pub opt_access: Option<SynAccess>
+    pub id: Option<Ident>
+    pub ty: Option<SynType>
+}
+
+pub struct CapAutoPropDefn {
+    pub m_val: util.Range
+    pub opt_access: Option<SynAccess>
+    pub id: Option<Ident>
+    pub typ: Option<SynType>
+    pub m_equals: Option<util.Range>
+    pub expr: SynExpr
+    pub m_with: Option<util.Range>
+    pub get_set: SynMemberKind
+    pub get_set_opt: Option<GetSetKeywords>
+    pub getter_access: Option<SynAccess>
+    pub setter_access: Option<SynAccess>
+}
+
+pub struct CapFieldDecl {
+    pub id_opt: Option<Ident>
+    pub typ_opt: Option<SynType>
+    pub is_mutable: Option<util.Range>
+    pub vis: Option<SynAccess>
+}
+
+pub fn apply_member_core(
+    mut env: ParseEnv,
+    f: ParseFn,
+    vis: Option<SynAccess>,
+    flags: MemberFlagsBuilderAndLeading,
+    move attrs: Vec<SynAttributeList>,
+    range_start: util.Range,
+) -> Vec<SynMemberDefn> fails { ParseAbort } {
+    match f {
+        ParseFn.MemberCoreWithBody(r) => {
+            let cap = r.take()
+            let xml_doc = grab_xml_doc_at_range_start(mut env, attrs, range_start)
+            let member_flags = member_flags_of_builder(flags.builder, SynMemberKind.Member)
+            let m_whole_bind_lhs = union_range_with_list_by(cap.m_bind_lhs, attrs, { a => a.range })
+            let trivia = SynBindingTrivia {
+                leading_keyword: flags.leading_keyword
+                inline_keyword: cap.inline_range
+                equals_range: .Some(cap.m_equals)
+            }
+            let is_inline = cap.inline_range.is_some()
+            let member_range = union_range_with_xml_doc(xml_doc, util.union_ranges(range_start, cap.m_rhs))
+            let binding = mk_syn_binding(
+                move xml_doc,
+                cap.binding_pat,
+                vis,
+                is_inline,
+                false,
+                m_whole_bind_lhs,
+                DebugPointAtBinding.NoneAtInvisible,
+                cap.opt_return_type,
+                cap.rhs,
+                cap.m_rhs,
+                Vec.new<(Vec<SynStaticOptimizationConstraint>, SynExpr)>(),
+                move attrs,
+                .Some(member_flags),
+                trivia,
+            )
+            let out = Vec.with_capacity<SynMemberDefn>(1u64)
+            out.push(SynMemberDefn.Member { member_defn: AstRef.new(binding), range: member_range })
+            out
+        }
+        ParseFn.MemberCoreNoBody(r) => {
+            let cap = r.take()
+            let xml_doc = grab_xml_doc_at_range_start(mut env, attrs, range_start)
+            let member_flags = member_flags_of_builder(flags.builder, SynMemberKind.Member)
+            let m_whole_bind_lhs = union_range_with_list_by(cap.m_bind_lhs, attrs, { a => a.range })
+            let trivia = SynBindingTrivia {
+                leading_keyword: flags.leading_keyword
+                inline_keyword: cap.inline_range
+                equals_range: .None
+            }
+            let is_inline = cap.inline_range.is_some()
+            let member_range = union_range_with_xml_doc(xml_doc, util.union_ranges(range_start, cap.m_end))
+            let binding = mk_syn_binding(
+                move xml_doc,
+                cap.binding_pat,
+                vis,
+                is_inline,
+                false,
+                m_whole_bind_lhs,
+                DebugPointAtBinding.NoneAtInvisible,
+                cap.opt_return_type,
+                cap.expr,
+                cap.m_end,
+                Vec.new<(Vec<SynStaticOptimizationConstraint>, SynExpr)>(),
+                move attrs,
+                .Some(member_flags),
+                trivia,
+            )
+            let out = Vec.with_capacity<SynMemberDefn>(1u64)
+            out.push(SynMemberDefn.Member { member_defn: AstRef.new(binding), range: member_range })
+            out
+        }
+        ParseFn.MemberCoreGetSet(r) => {
+            let cap = r.take()
+            mk_syn_member_defn_get_set(
+                mut env,
+                cap.opt_inline,
+                cap.m_with,
+                move cap.elements,
+                cap.m_and,
+                cap.m_whole,
+                move cap.property_name_binding_pat,
+                move cap.opt_property_type,
+                vis,
+                flags,
+                move attrs,
+                range_start,
+            )?
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn apply_val_defn_decl(
+    mut env: ParseEnv,
+    f: ParseFn,
+    range_start: util.Range,
+    move attribs: Vec<SynAttributeList>,
+    m_static_opt: Option<util.Range>,
+) -> Vec<SynMemberDefn> {
+    match f {
+        ParseFn.ValDefn(r) => {
+            let cap = r.take()
+            let out = Vec.with_capacity<SynMemberDefn>(1u64)
+            out.push(mk_val_field(
+                mut env,
+                cap.m_val,
+                cap.opt_mutable,
+                cap.opt_access,
+                cap.id,
+                cap.ty,
+                range_start,
+                move attribs,
+                m_static_opt,
+            ))
+            out
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn apply_auto_prop_defn(
+    mut env: ParseEnv,
+    f: ParseFn,
+    move attribs: Vec<SynAttributeList>,
+    flags: MemberFlagsBuilderAndLeading,
+    range_start: util.Range,
+) -> Vec<SynMemberDefn> {
+    match f {
+        ParseFn.AutoPropDefn(r) => {
+            let cap = r.take()
+            let xml_doc = grab_xml_doc_at_range_start(mut env, attribs, range_start)
+            let out = Vec.with_capacity<SynMemberDefn>(1u64)
+            out.push(mk_auto_prop_defn(
+                cap.m_val,
+                cap.opt_access,
+                cap.id,
+                cap.typ,
+                cap.m_equals,
+                cap.expr,
+                cap.m_with,
+                cap.get_set,
+                cap.get_set_opt,
+                cap.getter_access,
+                cap.setter_access,
+                xml_doc,
+                move attribs,
+                flags,
+                range_start,
+            ))
+            out
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn apply_field_decl(
+    mut env: ParseEnv,
+    f: ParseFn,
+    move attribs: Vec<SynAttributeList>,
+    m_static: Option<util.Range>,
+    range_start: util.Range,
+    leading_keyword: Option<SynLeadingKeyword>,
+) -> SynField {
+    match f {
+        ParseFn.FieldDecl(r) => {
+            let cap = r.take()
+            mk_syn_field(
+                mut env,
+                cap.id_opt,
+                cap.typ_opt,
+                cap.is_mutable,
+                cap.vis,
+                move attribs,
+                m_static,
+                range_start,
+                leading_keyword,
+            )
+        }
+        _ => { assert false }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Union case declaration closures
+// ---------------------------------------------------------------------------
+
+pub struct CapUnionCaseDeclUnion {
+    pub attributes: Vec<SynAttributeList>
+    pub access: Option<SynAccess>
+    pub id: Option<SynIdent>
+    pub kind: SynUnionCaseKind
+    pub m_of: Option<util.Range>
+    pub m_decl: Option<util.Range>
+}
+
+pub struct CapUnionCaseDeclEnum {
+    pub attributes: Vec<SynAttributeList>
+    pub id: SynIdent
+    pub expr: SynExpr
+    pub m_equals: util.Range
+    pub m_decl: util.Range
+}
+
+pub struct CapUnionCaseDeclsCons {
+    pub head: ParseValue
+    pub bar: (PreXmlDoc, util.Range)
+    pub tail: ParseValue
+}
+
+pub struct CapUnionCaseDeclsSingle {
+    pub head: ParseValue
+}
+
+pub fn apply_attr_union_case_decl(
+    mut env: ParseEnv,
+    f: ParseFn,
+    move xml_doc: PreXmlDoc,
+    m_bar: util.Range,
+) -> SynUnionTypeCase {
+    match f {
+        ParseFn.UnionCaseDeclUnion(r) => {
+            let cap = r.take()
+            let id = match cap.id {
+                .Some(x) => x,
+                .None => SynIdent.SynIdent { ident: mk_syn_id(util.Range.end_range(m_bar), ""), trivia: .None }
+            }
+            let m_decl = match cap.m_decl {
+                .Some(x) => x,
+                .None => m_bar
+            }
+            let case = mk_syn_union_case(
+                mut env,
+                cap.attributes,
+                cap.access,
+                id,
+                cap.kind,
+                cap.m_of,
+                m_decl,
+                move xml_doc,
+                m_bar,
+            )
+            SynUnionTypeCase.Union(case)
+        }
+        ParseFn.UnionCaseDeclEnum(r) => {
+            let cap = r.take()
+            let trivia = SynEnumCaseTrivia { bar_range: .Some(m_bar), equals_range: cap.m_equals }
+            let m_decl = union_range_with_xml_doc(xml_doc, cap.m_decl)
+            let case = SynEnumCase.SynEnumCase {
+                attributes: cap.attributes
+                ident: cap.id
+                value_expr: cap.expr
+                xml_doc
+                range: m_decl
+                trivia
+            }
+            SynUnionTypeCase.Enum(case)
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn apply_attr_union_case_decls(
+    mut env: ParseEnv,
+    f: ParseFn,
+    move xml_doc: PreXmlDoc,
+    m_bar: util.Range,
+) -> Vec<SynUnionTypeCase> {
+    match f {
+        ParseFn.UnionCaseDeclsCons(r) => {
+            let cap = r.take()
+            let head_fn = as_fn(cap.head)
+            let tail_fn = as_fn(cap.tail)
+            let first = apply_attr_union_case_decl(mut env, head_fn, move xml_doc, m_bar)
+            let (bar_doc, bar_m) = cap.bar
+            let rest = apply_attr_union_case_decls(mut env, tail_fn, move bar_doc, bar_m)
+            let out = Vec.with_capacity<SynUnionTypeCase>(rest.len() + 1u64)
+            out.push(first)
+            for x in move rest { out.push(x) }
+            out
+        }
+        ParseFn.UnionCaseDeclsSingle(r) => {
+            let cap = r.take()
+            let head_fn = as_fn(cap.head)
+            let first = apply_attr_union_case_decl(mut env, head_fn, move xml_doc, m_bar)
+            let out = Vec.with_capacity<SynUnionTypeCase>(1u64)
+            out.push(first)
+            out
+        }
+        _ => { assert false }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// atomicExprQualification closures
+// ---------------------------------------------------------------------------
+
+pub struct CapAtomicQualDot {
+    pub ident: SynIdent
+}
+
+pub struct CapAtomicQualMissing {
+    pub report_range: Option<util.Range>
+    pub is_global: bool
+}
+
+pub struct CapAtomicQualUnionCaseField {
+    pub field_num: i32
+    pub lhs_range: util.Range
+}
+
+pub struct CapAtomicQualParen {
+    pub paren_expr: SynExpr
+    pub lpr: util.Range
+    pub rpr: util.Range
+    pub lhs_range: util.Range
+}
+
+pub struct CapAtomicQualBrack {
+    pub index_expr: SynExpr
+}
+
+pub struct CapAtomicQualBrackError {
+    pub m_arg: util.Range
+}
+
+pub fn apply_atomic_qualification(
+    mut env: ParseEnv,
+    f: ParseFn,
+    move e: SynExpr,
+    m_lhs: util.Range,
+    m_dot: util.Range,
+) -> SynExpr {
+    match f {
+        ParseFn.AtomicQualDot(r) => {
+            let cap = r.take()
+            mk_syn_dot(m_dot, m_lhs, e, cap.ident)
+        }
+        ParseFn.AtomicQualMissing(r) => {
+            let cap = r.take()
+            let report_range = match cap.report_range {
+                .Some(x) => x,
+                .None => m_dot
+            }
+            if cap.is_global {
+                report_parse_error_at(mut env, report_range, util.fscomp.nr_global_used_only_as_first_name())
+            } else {
+                report_parse_error_at(mut env, report_range, util.fscomp.pars_missing_qualification_after_dot())
+            }
+            let fixed_lhs = util.with_end(util.Range.end(m_dot), m_lhs)
+            mk_syn_dot_missing(m_dot, fixed_lhs, e)
+        }
+        ParseFn.AtomicQualUnionCaseField(r) => {
+            let cap = r.take()
+            if env.report_library_only_features {
+                library_only_error_r(mut env, m_lhs)
+            }
+            SynExpr.LibraryOnlyUnionCaseFieldGet {
+                expr: e
+                long_id: mk_syn_case_name(m_lhs, "::")
+                field_num: cap.field_num
+                range: m_lhs
+            }
+        }
+        ParseFn.AtomicQualParen(r) => {
+            let cap = r.take()
+            let opm_opt: Option<util.Range> = match cap.paren_expr {
+                SynExpr.IndexRange { expr1, opm, expr2, .. } => match expr1 {
+                    .None => match expr2 {
+                        .None => .Some(opm)
+                        .Some(_) => .None
+                    }
+                    .Some(_) => .None
+                }
+                _ => .None
+            }
+            match opm_opt {
+                .Some(opm) => {
+                    let id = mk_syn_id(opm, compile_op_name("*"))
+                    let trivia = SynIdent.SynIdent {
+                        ident: id
+                        trivia: .Some(IdentTrivia.OriginalNotationWithParen {
+                            left_paren_range: cap.lpr
+                            text: "*".clone()
+                            right_paren_range: cap.rpr
+                        })
+                    }
+                    mk_syn_dot(m_dot, m_lhs, e, trivia)
+                }
+                .None => {
+                    deprecated_error_r(mut env, m_lhs, util.fscomp.ast_deprecated_indexer_notation())
+                    expr_from_parse_error(cap.paren_expr)
+                }
+            }
+        }
+        ParseFn.AtomicQualBrack(r) => {
+            let cap = r.take()
+            mk_syn_dot_brack_get(m_lhs, m_dot, e, cap.index_expr)
+        }
+        ParseFn.AtomicQualBrackRecover(r) => {
+            let cap = r.take()
+            expr_from_parse_error(mk_syn_dot_brack_get(m_lhs, m_dot, e, cap.index_expr))
+        }
+        ParseFn.AtomicQualBrackError(r) => {
+            let cap = r.take()
+            mk_syn_dot_brack_get(m_lhs, m_dot, e, arb_expr("indexerExpr1", cap.m_arg))
+        }
+        ParseFn.AtomicQualBrackRecover2(r) => {
+            let cap = r.take()
+            expr_from_parse_error(mk_syn_dot_brack_get(m_lhs, m_dot, e, arb_expr("indexerExpr2", cap.m_arg)))
+        }
+        _ => { assert false }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ifExprCases / whileExprCore / patternClauses closures
+// ---------------------------------------------------------------------------
+
+pub struct CapIfExprCases {
+    pub expr_then: SynExpr
+    pub m_then: util.Range
+    pub m_else: Option<util.Range>
+    pub else_expr: Option<SynExpr>
+}
+
+pub fn apply_if_expr_cases(f: ParseFn, move expr_guard: SynExpr, m_if: util.Range, is_elif: bool) -> SynExpr {
+    match f {
+        ParseFn.IfExprCases(r) => {
+            let cap = r.take()
+            let m_if_to_then = util.union_ranges(m_if, cap.m_then)
+            let last_range = match cap.else_expr {
+                .Some(e) => SynExpr.range(e),
+                .None => SynExpr.range(cap.expr_then)
+            }
+            let m_range = util.union_ranges(m_if, last_range)
+            let sp_if_to_then = DebugPointAtBinding.Yes { range: m_if_to_then }
+            let trivia = SynExprIfThenElseTrivia {
+                if_keyword: m_if
+                is_elif
+                then_keyword: cap.m_then
+                else_keyword: cap.m_else
+                if_to_then_range: m_if_to_then
+            }
+            SynExpr.IfThenElse {
+                if_expr: expr_guard
+                then_expr: cap.expr_then
+                else_expr: cap.else_expr
+                sp_if_to_then
+                is_from_error_recovery: false
+                range: m_range
+                trivia
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+pub struct CapWhileExprCore {
+    pub kind: u8
+    pub guard: Option<SynExpr>
+    pub body: Option<SynExpr>
+    pub m_aux: util.Range
+    pub m_done: util.Range
+    pub recover_bool: bool
+}
+
+pub fn apply_while_expr_core(mut env: ParseEnv, f: ParseFn, m_keyword: util.Range) -> (DebugPointAtWhile, SynExpr, SynExpr, util.Range) {
+    match f {
+        ParseFn.WhileExprCore(r) => {
+            let cap = r.take()
+            match cap.kind {
+                0u8 => {
+                    let guard = match cap.guard { .Some(x) => x, .None => { assert false } }
+                    let body = match cap.body { .Some(x) => x, .None => { assert false } }
+                    let m_while_header = util.union_ranges(m_keyword, SynExpr.range(guard))
+                    let sp_while = DebugPointAtWhile.Yes { range: m_while_header }
+                    let m_while_all = util.union_ranges(m_keyword, cap.m_done)
+                    (sp_while, guard, body, m_while_all)
+                }
+                1u8 => {
+                    let guard = match cap.guard { .Some(x) => x, .None => { assert false } }
+                    let body = match cap.body { .Some(x) => x, .None => { assert false } }
+                    if !cap.recover_bool {
+                        report_parse_error_at(mut env, m_keyword, util.fscomp.pars_unexpected_end_of_file_while())
+                    }
+                    let m_while_header = util.union_ranges(m_keyword, SynExpr.range(guard))
+                    let sp_while = DebugPointAtWhile.Yes { range: m_while_header }
+                    let m_while_all = util.union_ranges(m_keyword, SynExpr.range(body))
+                    (sp_while, guard, body, m_while_all)
+                }
+                2u8 => {
+                    let guard = match cap.guard { .Some(x) => x, .None => { assert false } }
+                    let m_while_header = util.union_ranges(m_keyword, SynExpr.range(guard))
+                    let sp_while = DebugPointAtWhile.Yes { range: m_while_header }
+                    let m_while_all = util.union_ranges(m_keyword, cap.m_done)
+                    let body_arb = arb_expr("whileBody1", cap.m_aux)
+                    (sp_while, guard, body_arb, m_while_all)
+                }
+                3u8 => {
+                    let guard = match cap.guard { .Some(x) => x, .None => { assert false } }
+                    report_parse_error_at(mut env, m_keyword, util.fscomp.pars_while_do_expected())
+                    let gr = SynExpr.range(guard)
+                    let m_while_header = util.union_ranges(m_keyword, gr)
+                    let sp_while = DebugPointAtWhile.Yes { range: m_while_header }
+                    let body_arb = arb_expr("whileBody2", util.Range.end_range(gr))
+                    (sp_while, guard, body_arb, m_while_header)
+                }
+                4u8 => {
+                    if !cap.recover_bool {
+                        report_parse_error_at(mut env, m_keyword, util.fscomp.pars_unexpected_end_of_file_while())
+                    }
+                    let sp_while = DebugPointAtWhile.Yes { range: m_keyword }
+                    let expr1 = arb_expr("whileLoop1", util.Range.end_range(m_keyword))
+                    let expr2 = arb_expr("whileLoop2", util.Range.end_range(m_keyword))
+                    (sp_while, expr1, expr2, m_keyword)
+                }
+                5u8 => {
+                    let sp_while = DebugPointAtWhile.Yes { range: m_keyword }
+                    let expr1 = arb_expr("whileGuard1", util.Range.end_range(m_keyword))
+                    let expr2 = arb_expr("whileBody3", util.Range.end_range(cap.m_aux))
+                    let m_while_all = util.union_ranges(m_keyword, cap.m_done)
+                    (sp_while, expr1, expr2, m_while_all)
+                }
+                _ => { assert false }
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+pub struct CapPatternClausesBase {
+    pub pat: SynPat
+    pub m_when: Option<util.Range>
+    pub guard: Option<SynExpr>
+    pub m_arrow: Option<util.Range>
+    pub result_expr: SynExpr
+    pub m_next_bar: Option<util.Range>
+    pub next_clauses: Option<ParseValue>
+    pub m_last_outer: Option<util.Range>
+}
+
+pub struct CapPatternClausesWrapBar {
+    pub inner: ParseValue
+    pub m_bar1: util.Range
+    pub m_bar2: util.Range
+}
+
+pub fn apply_pattern_clauses(
+    mut env: ParseEnv,
+    f: ParseFn,
+    m_bar_arg: Option<util.Range>,
+) -> (Vec<SynMatchClause>, util.Range) {
+    match f {
+        ParseFn.PatternClausesBase(r) => {
+            let cap = r.take()
+            let p_range = SynPat.range(cap.pat)
+            let result_range = SynExpr.range(cap.result_expr)
+            let m = util.union_ranges(result_range, p_range)
+            let trivia = SynMatchClauseTrivia { arrow_range: cap.m_arrow, bar_range: m_bar_arg, when_keyword: cap.m_when }
+            let clause = SynMatchClause.SynMatchClause {
+                pat: cap.pat
+                when_expr: cap.guard
+                result_expr: cap.result_expr
+                range: m
+                debug_point: .Yes
+                trivia
+            }
+            match cap.next_clauses {
+                .Some(pv) => {
+                    let nf = as_fn(pv)
+                    let (rest, m_last) = apply_pattern_clauses(mut env, nf, cap.m_next_bar)
+                    let out = Vec.with_capacity<SynMatchClause>(rest.len() + 1u64)
+                    out.push(clause)
+                    for c in move rest { out.push(c) }
+                    let final_m = match cap.m_last_outer {
+                        .Some(x) => x,
+                        .None => m_last
+                    }
+                    (out, final_m)
+                }
+                .None => {
+                    let out = Vec.with_capacity<SynMatchClause>(1u64)
+                    out.push(clause)
+                    let final_m = match cap.m_last_outer {
+                        .Some(x) => x,
+                        .None => result_range
+                    }
+                    (out, final_m)
+                }
+            }
+        }
+        ParseFn.PatternClausesWrapBar(r) => {
+            let cap = r.take()
+            let inner = as_fn(cap.inner)
+            let (clauses, m_last) = apply_pattern_clauses(mut env, inner, .Some(cap.m_bar1))
+            let fixed = add_empty_match_clause(cap.m_bar1, cap.m_bar2, clauses)
+            (fixed, m_last)
+        }
+        _ => { assert false }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Range/expression closures
+// ---------------------------------------------------------------------------
+
+pub struct CapListExprElem {
+    pub expr: Option<SynExpr>
+    pub is_array: bool
+}
+
+pub fn apply_list_expr_elem(f: ParseFn, m_lhs: util.Range) -> SynExpr {
+    match f {
+        ParseFn.ListExprElem(r) => {
+            let cap = r.take()
+            match cap.expr {
+                .Some(e) => SynExpr.ArrayOrListComputed { is_array: cap.is_array, expr: e, range: m_lhs },
+                .None => SynExpr.ArrayOrList { is_array: cap.is_array, exprs: Vec.new<SynExpr>(), range: m_lhs }
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+pub struct CapComputationExprFromRange {
+    pub expr: SynExpr
+}
+
+pub fn apply_expr_from_range(f: ParseFn, m_arg: util.Range) -> SynExpr {
+    match f {
+        ParseFn.ComputationExprFromRange(r) => {
+            let cap = r.take()
+            SynExpr.ComputationExpr { has_seq_builder: false, expr: cap.expr, range: m_arg }
+        }
+        ParseFn.TypedBlockRExpr(r) => {
+            let cap = r.take()
+            match cap.expr {
+                .Some(e) => e,
+                .None => arb_expr("typedSequentialExprBlockR1", util.Range.end_range(m_arg))
+            }
+        }
+        ParseFn.TraitCallFromRange(r) => {
+            let cap = r.take()
+            SynExpr.TraitCall {
+                support_tys: cap.typars
+                trait_sig: cap.member_sig
+                arg_expr: cap.expr
+                range: m_arg
+            }
+        }
+        ParseFn.InlineAssemblyExpr(r) => {
+            let cap = r.take()
+            SynExpr.LibraryOnlyILAssembly {
+                il_code: ILObject.Opaque
+                type_args: cap.type_args
+                args: cap.args
+                ret_ty: cap.ret_ty
+                range: m_arg
+            }
+        }
+        ParseFn.RecordExprFromRange(r) => {
+            let cap = r.take()
+            let base_info: Option<(SynType, Box<SynExpr>, util.Range, Option<(util.Range, Option<util.Position>)>, util.Range)> = match cap.base_info {
+                .Some(b) => {
+                    let (ty, e, r1, sep, r2) = b
+                    Option.Some((ty, Box.new(e), r1, sep, r2))
+                }
+                .None => Option.None
+            }
+            let copy_info: Option<(Box<SynExpr>, (util.Range, Option<util.Position>))> = match cap.copy_info {
+                .Some(c) => {
+                    let (e, sep) = c
+                    Option.Some((Box.new(e), sep))
+                }
+                .None => Option.None
+            }
+            SynExpr.Record {
+                base_info
+                copy_info
+                record_fields: cap.record_fields
+                range: m_arg
+            }
+        }
+        ParseFn.ObjExprFromRange(r) => {
+            let cap = r.take()
+            let arg_options: Option<(Box<SynExpr>, Option<Ident>)> = match cap.arg_options {
+                .Some(pair) => {
+                    let (e, id) = pair
+                    Option.Some((Box.new(e), id))
+                }
+                .None => Option.None
+            }
+            SynExpr.ObjExpr {
+                obj_type: cap.obj_type
+                arg_options
+                with_keyword: cap.with_keyword
+                bindings: cap.bindings
+                members: cap.members
+                extra_impls: cap.extra_impls
+                new_expr_range: cap.new_expr_range
+                range: m_arg
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+pub struct CapRecordExprFromRange {
+    pub base_info: Option<(SynType, SynExpr, util.Range, Option<(util.Range, Option<util.Position>)>, util.Range)>
+    pub copy_info: Option<(SynExpr, (util.Range, Option<util.Position>))>
+    pub record_fields: Vec<SynExprRecordFieldOrSpread>
+}
+
+pub fn apply_record_expr_from_range(f: ParseFn, m_arg: util.Range) -> SynExpr {
+    match f {
+        ParseFn.RecordExprFromRange(r) => {
+            let cap = r.take()
+            let base_info: Option<(SynType, Box<SynExpr>, util.Range, Option<(util.Range, Option<util.Position>)>, util.Range)> = match cap.base_info {
+                .Some(b) => {
+                    let (ty, e, r1, sep, r2) = b
+                    Option.Some((ty, Box.new(e), r1, sep, r2))
+                }
+                .None => Option.None
+            }
+            let copy_info: Option<(Box<SynExpr>, (util.Range, Option<util.Position>))> = match cap.copy_info {
+                .Some(c) => {
+                    let (e, sep) = c
+                    Option.Some((Box.new(e), sep))
+                }
+                .None => Option.None
+            }
+            SynExpr.Record {
+                base_info
+                copy_info
+                record_fields: cap.record_fields
+                range: m_arg
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+pub struct CapObjExprFromRange {
+    pub obj_type: SynType
+    pub arg_options: Option<(SynExpr, Option<Ident>)>
+    pub with_keyword: Option<util.Range>
+    pub bindings: Vec<SynBinding>
+    pub members: AstRef<Vec<SynMemberDefn>>
+    pub extra_impls: AstRef<Vec<SynInterfaceImpl>>
+    pub new_expr_range: util.Range
+}
+
+pub fn apply_obj_expr_from_range(f: ParseFn, m_arg: util.Range) -> SynExpr {
+    match f {
+        ParseFn.ObjExprFromRange(r) => {
+            let cap = r.take()
+            let arg_options: Option<(Box<SynExpr>, Option<Ident>)> = match cap.arg_options {
+                .Some(pair) => {
+                    let (e, id) = pair
+                    Option.Some((Box.new(e), id))
+                }
+                .None => Option.None
+            }
+            SynExpr.ObjExpr {
+                obj_type: cap.obj_type
+                arg_options
+                with_keyword: cap.with_keyword
+                bindings: cap.bindings
+                members: cap.members
+                extra_impls: cap.extra_impls
+                new_expr_range: cap.new_expr_range
+                range: m_arg
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+pub struct CapBraceBarAnon {
+    pub copy_info: Option<(SynExpr, (util.Range, Option<util.Position>))>
+    pub fields: Vec<SynExprAnonRecordFieldOrSpread>
+    pub m_left: util.Range
+    pub m_right: util.Range
+}
+
+pub struct CapBraceBarArb {
+    pub m_left: util.Range
+    pub m_right: util.Range
+}
+
+pub struct CapBraceBarEmpty {
+    pub m_left: util.Range
+    pub m_right: util.Range
+}
+
+pub fn apply_brace_bar_expr(f: ParseFn, m_struct: Option<util.Range>) -> SynExpr {
+    match f {
+        ParseFn.BraceBarAnon(r) => {
+            let cap = r.take()
+            let m = match m_struct {
+                .None => util.union_ranges(cap.m_left, cap.m_right),
+                .Some(ms) => util.union_ranges(ms, cap.m_right)
+            }
+            let copy_info: Option<(Box<SynExpr>, (util.Range, Option<util.Position>))> = match cap.copy_info {
+                .Some(c) => {
+                    let (e, sep) = c
+                    Option.Some((Box.new(e), sep))
+                }
+                .None => Option.None
+            }
+            SynExpr.AnonRecd {
+                is_struct: m_struct.is_some()
+                copy_info
+                record_fields: cap.fields
+                range: m
+                trivia: SynExprAnonRecdTrivia { opening_brace_range: cap.m_left }
+            }
+        }
+        ParseFn.BraceBarArb(r) => {
+            let cap = r.take()
+            let m = match m_struct {
+                .None => util.union_ranges(cap.m_left, cap.m_right),
+                .Some(ms) => util.union_ranges(ms, cap.m_right)
+            }
+            arb_expr("braceBarExpr", m)
+        }
+        ParseFn.BraceBarEmpty(r) => {
+            let cap = r.take()
+            let m = match m_struct {
+                .None => util.union_ranges(cap.m_left, cap.m_right),
+                .Some(ms) => util.union_ranges(ms, cap.m_right)
+            }
+            SynExpr.AnonRecd {
+                is_struct: m_struct.is_some()
+                copy_info: .None
+                record_fields: Vec.new<SynExprAnonRecordFieldOrSpread>()
+                range: m
+                trivia: SynExprAnonRecdTrivia { opening_brace_range: cap.m_left }
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+pub struct CapParenPatternBody {
+    pub pat: Option<SynPat>
+}
+
+pub fn apply_paren_pattern_body(f: ParseFn, m: util.Range) -> SynPat {
+    match f {
+        ParseFn.ParenPatternBody(r) => {
+            let cap = r.take()
+            match cap.pat {
+                .Some(p) => p,
+                .None => SynPat.Const { constant: SynConst.Unit, range: m }
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+pub struct CapTypedBlockRExpr {
+    pub expr: Option<SynExpr>
+}
+
+pub struct CapTraitCallFromRange {
+    pub typars: SynType
+    pub member_sig: SynMemberSig
+    pub expr: SynExpr
+}
+
+pub struct CapInlineAssemblyExpr {
+    pub type_args: Vec<SynType>
+    pub args: Vec<SynExpr>
+    pub ret_ty: Vec<SynType>
+}
+
+// ---------------------------------------------------------------------------
+// Binding builder closures
+// ---------------------------------------------------------------------------
+
+pub struct CapLocalBinding {
+    pub mode: u8
+    pub inline_range: Option<util.Range>
+    pub is_mutable_range: Option<util.Range>
+    pub binding_pat: SynPat
+    pub m_bind_lhs: util.Range
+    pub opt_return_type: Option<(Option<util.Range>, SynReturnInfo)>
+    pub expr: Option<SynExpr>
+    pub m_rhs: util.Range
+    pub m_equals: Option<util.Range>
+    pub static_optimizations: Vec<(Vec<SynStaticOptimizationConstraint>, SynExpr)>
+    pub m_whole: util.Range
+}
+
+pub struct CapAttrLocalBinding {
+    pub local_fn: ParseValue
+    pub attrs2: Vec<SynAttributeList>
+}
+
+pub struct CapLocalBindings {
+    pub first: Option<ParseValue>
+    pub more_bindings: Vec<SynBinding>
+}
+
+pub struct CapBindingPreAttrsLet {
+    pub is_rec: bool
+    pub local_bindings_fn: ParseValue
+    pub leading_keyword: SynLeadingKeyword
+    pub m_let_kwd: util.Range
+}
+
+pub struct CapBindingPreAttrsDo {
+    pub m_do: util.Range
+    pub m_whole: util.Range
+    pub expr: SynExpr
+}
+
+pub struct CapBindingPreAttrsExtern {
+    pub m_extern: util.Range
+    pub rty: SynReturnInfo
+    pub vis: Option<SynAccess>
+    pub nm: Ident
+    pub args: Vec<SynPat>
+    pub commas: Vec<util.Range>
+    pub nmm: util.Range
+    pub argsm: util.Range
+    pub m_bind_lhs: util.Range
+    pub rhs_expr: SynExpr
+    pub m_rhs: util.Range
+}
+
+pub fn apply_local_binding(
+    mut env: ParseEnv,
+    f: ParseFn,
+    move xml_doc: PreXmlDoc,
+    move attrs: Vec<SynAttributeList>,
+    vis: Option<SynAccess>,
+    leading_keyword: SynLeadingKeyword,
+) -> SynBinding {
+    match f {
+        ParseFn.LocalBinding(r) => {
+            let cap = r.take()
+            let (expr, sp_bind, m_rhs) = match cap.mode {
+                0u8 => {
+                    let e = match cap.expr { .Some(x) => x, .None => { assert false } }
+                    let m_whole = union_range_with_list_by(util.union_ranges(SynLeadingKeyword.range(leading_keyword), cap.m_rhs), attrs, { a => a.range })
+                    let sp = if is_debug_point_binding(cap.binding_pat, e) {
+                        DebugPointAtBinding.Yes { range: m_whole }
+                    } else { DebugPointAtBinding.NoneAtLet }
+                    (e, sp, cap.m_rhs)
+                }
+                1u8 => {
+                    let m_eq = match cap.m_equals { .Some(x) => x, .None => { assert false } }
+                    let e = arb_expr("localBinding1", util.Range.end_range(m_eq))
+                    let sp = if is_debug_point_binding(cap.binding_pat, e) {
+                        DebugPointAtBinding.Yes { range: cap.m_whole }
+                    } else { DebugPointAtBinding.NoneAtLet }
+                    (e, sp, cap.m_rhs)
+                }
+                _ => {
+                    let e = arb_expr("localBinding2", cap.m_rhs)
+                    let m_sp = util.union_ranges(SynLeadingKeyword.range(leading_keyword), cap.m_rhs)
+                    (e, DebugPointAtBinding.Yes { range: m_sp }, cap.m_rhs)
+                }
+            }
+            let m_whole_bind_lhs = union_range_with_list_by(cap.m_bind_lhs, attrs, { a => a.range })
+            let trivia = SynBindingTrivia { leading_keyword, inline_keyword: cap.inline_range, equals_range: cap.m_equals }
+            mk_syn_binding(
+                move xml_doc,
+                cap.binding_pat,
+                vis,
+                cap.inline_range.is_some(),
+                cap.is_mutable_range.is_some(),
+                m_whole_bind_lhs,
+                sp_bind,
+                cap.opt_return_type,
+                expr,
+                m_rhs,
+                cap.static_optimizations,
+                move attrs,
+                .None,
+                trivia,
+            )
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn apply_attr_local_binding(
+    mut env: ParseEnv,
+    f: ParseFn,
+    move xml_doc: PreXmlDoc,
+    move attrs: Vec<SynAttributeList>,
+    vis: Option<SynAccess>,
+    leading_keyword: SynLeadingKeyword,
+    is_first: bool,
+) -> SynBinding {
+    let _ = is_first
+    match f {
+        ParseFn.AttrLocalBinding(r) => {
+            let cap = r.take()
+            let combined = append_attr_lists(attrs, cap.attrs2)
+            let inner = as_fn(cap.local_fn)
+            apply_local_binding(mut env, inner, move xml_doc, combined, vis, leading_keyword)
+        }
+        ParseFn.LocalBinding(_) => apply_local_binding(mut env, f, move xml_doc, attrs, vis, leading_keyword),
+        _ => { assert false }
+    }
+}
+
+pub fn apply_local_bindings(
+    mut env: ParseEnv,
+    f: ParseFn,
+    move xml_doc: PreXmlDoc,
+    move attrs: Vec<SynAttributeList>,
+    vis: Option<SynAccess>,
+    leading_keyword: SynLeadingKeyword,
+) -> Vec<SynBinding> {
+    match f {
+        ParseFn.LocalBindings(r) => {
+            let cap = r.take()
+            match cap.first {
+                .Some(first_val) => {
+                    let first_fn = as_fn(first_val)
+                    let first_binding = apply_attr_local_binding(mut env, first_fn, move xml_doc, move attrs, vis, leading_keyword, true)
+                    let out = Vec.with_capacity<SynBinding>(cap.more_bindings.len() + 1u64)
+                    out.push(first_binding)
+                    for b in move cap.more_bindings { out.push(b) }
+                    out
+                }
+                .None => cap.more_bindings
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn apply_binding_pre_attrs(
+    mut env: ParseEnv,
+    f: ParseFn,
+    move attrs: Vec<SynAttributeList>,
+    vis: Option<SynAccess>,
+) -> (Vec<SynAttributeList>, Vec<SynBinding>) fails { ParseAbort } {
+    match f {
+        ParseFn.BindingPreAttrsLet(r) => {
+            let cap = r.take()
+            let xml_doc = grab_xml_doc_at_range_start(mut env, attrs, cap.m_let_kwd)
+            let lb = as_fn(cap.local_bindings_fn)
+            let binds = apply_local_bindings(mut env, lb, move xml_doc, move attrs, vis, cap.leading_keyword)
+            if !cap.is_rec && binds.len() > 1u64 {
+                report_parse_error_at(mut env, cap.m_let_kwd, util.fscomp.pars_let_and_for_non_rec_bindings())
+            }
+            (Vec.new<SynAttributeList>(), binds)
+        }
+        ParseFn.BindingPreAttrsDo(r) => {
+            let cap = r.take()
+            let binds = Vec.with_capacity<SynBinding>(1u64)
+            binds.push(mk_syn_do_binding(mut env, vis, cap.m_do, cap.expr, cap.m_whole))
+            (attrs, binds)
+        }
+        ParseFn.BindingPreAttrsExtern(r) => {
+            let cap = r.take()
+            let ids = Vec.with_capacity<Ident>(1u64)
+            ids.push(cap.nm)
+            let trivia_v = Vec.with_capacity<Option<IdentTrivia>>(1u64)
+            trivia_v.push(.None)
+            let single_lid = SynLongIdent.SynLongIdent { id: ids, dot_ranges: Vec.new<util.Range>(), trivia: trivia_v }
+            let arg_pats_vec = Vec.with_capacity<SynArgPats>(1u64)
+            let tuple_pat = SynPat.Tuple {
+                is_struct: false
+                element_pats: cap.args
+                comma_ranges: cap.commas
+                range: cap.argsm
+            }
+            let pats_wrapped = Vec.with_capacity<SynPat>(1u64)
+            pats_wrapped.push(tuple_pat)
+            let binding_pat = SynPat.LongIdent {
+                long_dot_id: single_lid
+                extra_id: .None
+                typar_decls: .Some(no_inferred_typars())
+                arg_pats: SynArgPats.Pats { pats: pats_wrapped }
+                accessibility: cap.vis
+                range: cap.nmm
+            }
+            let m_whole_bind_lhs = union_range_with_list_by(cap.m_bind_lhs, attrs, { a => a.range })
+            let xml_doc = grab_xml_doc_at_range_start(mut env, attrs, cap.m_extern)
+            let trivia = SynBindingTrivia {
+                leading_keyword: SynLeadingKeyword.Extern { extern_range: cap.m_extern }
+                inline_keyword: .None
+                equals_range: .None
+            }
+            let ret_info: Option<(Option<util.Range>, SynReturnInfo)> = Option.Some((.None, cap.rty))
+            let binding = mk_syn_binding(
+                move xml_doc,
+                binding_pat,
+                cap.vis,
+                false,
+                false,
+                m_whole_bind_lhs,
+                DebugPointAtBinding.NoneAtInvisible,
+                ret_info,
+                cap.rhs_expr,
+                cap.m_rhs,
+                Vec.new<(Vec<SynStaticOptimizationConstraint>, SynExpr)>(),
+                move attrs,
+                .None,
+                trivia,
+            )
+            let out = Vec.with_capacity<SynBinding>(1u64)
+            out.push(binding)
+            (Vec.new<SynAttributeList>(), out)
+        }
+        _ => { assert false }
+    }
+}
+
+pub fn apply_reporter(mut env: ParseEnv, f: ParseFn, kwd: str, m: util.Range) {
+    match f {
+        ParseFn.ReporterNoop => (),
+        ParseFn.ReporterUnmatched => {
+            if kwd == "let!" {
+                report_parse_error_at(mut env, m, util.fscomp.pars_unmatched_let_bang())
+            } else if kwd == "use!" {
+                report_parse_error_at(mut env, m, util.fscomp.pars_unmatched_use_bang())
+            } else if kwd == "use" {
+                report_parse_error_at(mut env, m, util.fscomp.pars_unmatched_use())
+            } else {
+                report_parse_error_at(mut env, m, util.fscomp.pars_unmatched_let())
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// BindingSetPreAttrs and ParseHelpers binding helpers
+// ---------------------------------------------------------------------------
+
+pub struct BindingSetPreAttrs {
+    pub m: util.Range
+    pub is_rec: bool
+    pub is_use: bool
+    pub decls_pre_attrs: ParseValue
+    pub binding_set_range: util.Range
+}
+
+pub fn mk_binding_set_pre_attrs(m: util.Range, is_rec: bool, is_use: bool, move decls_pre_attrs: ParseFn, binding_set_range: util.Range) -> BindingSetPreAttrs {
+    BindingSetPreAttrs { m, is_rec, is_use, decls_pre_attrs: pv_fn(decls_pre_attrs), binding_set_range }
+}
+
+fn binding_range(b: SynBinding) -> util.Range {
+    match b {
+        SynBinding.SynBinding { range, .. } => range
+    }
+}
+
+fn binding_xml_doc(b: SynBinding) -> PreXmlDoc {
+    match b {
+        SynBinding.SynBinding { xml_doc, .. } => xml_doc.clone()
+    }
+}
+
+pub fn mk_match_clauses(
+    move pat: SynPat,
+    m_when: Option<util.Range>,
+    move guard: Option<SynExpr>,
+    m_arrow: Option<util.Range>,
+    move result_expr: SynExpr,
+    m_next_bar: Option<util.Range>,
+    next_clauses: Option<ParseFn>,
+    m_last_outer: Option<util.Range>,
+) -> ParseValue {
+    let next_pv: Option<ParseValue> = match next_clauses {
+        .Some(f) => .Some(pv_fn(f)),
+        .None => .None
+    }
+    pv_fn(ParseFn.PatternClausesBase(AstRef.new(CapPatternClausesBase {
+        pat
+        m_when
+        guard
+        m_arrow
+        result_expr
+        m_next_bar
+        next_clauses: next_pv
+        m_last_outer
+    })))
+}
+
+pub fn mk_match_clauses_recover_missing_result(
+    move pat: SynPat,
+    m_when: Option<util.Range>,
+    move guard: Option<SynExpr>,
+    expr_debug_string: str,
+    m_expr: Option<util.Range>,
+    m_next_bar: Option<util.Range>,
+    next_clauses: Option<ParseFn>,
+    m_last_outer: Option<util.Range>,
+) -> ParseValue {
+    let m_before_result = match m_expr {
+        .Some(m) => m,
+        .None => match guard {
+            .Some(e) => SynExpr.range(e),
+            .None => SynPat.range(pat)
+        }
+    }
+    let result_expr = arb_expr(expr_debug_string, util.Range.end_range(m_before_result))
+    mk_match_clauses(move pat, m_when, move guard, .None, move result_expr, m_next_bar, next_clauses, m_last_outer)
+}
+
+pub fn mk_defn_bindings(
+    mut env: ParseEnv,
+    m_whole: util.Range,
+    move bs: BindingSetPreAttrs,
+    move attrs: Vec<SynAttributeList>,
+    vis: Option<SynAccess>,
+    attrsm: util.Range,
+    m_in: Option<util.Range>,
+) -> Vec<SynModuleDecl> fails { ParseAbort } {
+    if bs.is_use {
+        warning_r(mut env, m_whole, util.fscomp.pars_use_bindings_illegal_in_modules())
+    }
+    let f = as_fn(bs.decls_pre_attrs)
+    let (free_attrs, decls) = apply_binding_pre_attrs(mut env, f, move attrs, vis)?
+    let m_whole2 = union_range_with_list_by(m_whole, decls, { b => binding_range(b) })
+    let m_whole3 = match m_in {
+        .Some(mi) => util.union_ranges(m_whole2, mi),
+        .None => m_whole2
+    }
+    let let_decls = Vec.with_capacity<SynModuleDecl>(1u64)
+    let_decls.push(SynModuleDecl.Let {
+        is_recursive: bs.is_rec
+        bindings: decls
+        range: m_whole3
+        trivia: SynModuleDeclLetTrivia { in_keyword: m_in }
+    })
+    let out = Vec.new<SynModuleDecl>()
+    if free_attrs.len() > 0u64 {
+        out.push(SynModuleDecl.Attributes { attributes: free_attrs, range: attrsm })
+    }
+    for d in move let_decls { out.push(d) }
+    out
+}
+
+fn set_binding_trivia(move b: SynBinding, trivia: SynBindingTrivia) -> SynBinding {
+    match move b {
+        SynBinding.SynBinding {
+            accessibility
+            kind
+            is_inline
+            is_mutable
+            attributes
+            xml_doc
+            val_data
+            head_pat
+            return_info
+            expr
+            range
+            debug_point
+            trivia: _old
+        } => SynBinding.SynBinding {
+            accessibility
+            kind
+            is_inline
+            is_mutable
+            attributes
+            xml_doc
+            val_data
+            head_pat
+            return_info
+            expr
+            range
+            debug_point
+            trivia
+        }
+    }
+}
+
+pub fn mk_class_member_local_bindings(
+    mut env: ParseEnv,
+    is_static: bool,
+    initial_range_opt: Option<util.Range>,
+    move attrs: Vec<SynAttributeList>,
+    vis: Option<SynAccess>,
+    move bs: BindingSetPreAttrs,
+    m_in: Option<util.Range>,
+) -> SynMemberDefn fails { ParseAbort } {
+    let f = as_fn(bs.decls_pre_attrs)
+    let (ignored_free_attrs, decls) = apply_binding_pre_attrs(mut env, f, move attrs, vis)?
+    let base_m = match initial_range_opt {
+        .None => bs.binding_set_range,
+        .Some(m) => util.union_ranges(m, bs.binding_set_range)
+    }
+    let m_with_decls = union_range_with_list_by(base_m, decls, { b => binding_range(b) })
+    let m_whole = match m_in {
+        .Some(mi) => util.union_ranges(m_with_decls, mi),
+        .None => m_with_decls
+    }
+    if ignored_free_attrs.len() > 0u64 {
+        warning_r(mut env, m_whole, util.fscomp.pars_attributes_ignored())
+    }
+    if bs.is_use {
+        report_error_r(mut env, m_whole, util.fscomp.pars_use_bindings_illegal_in_implicit_class_constructors())
+    }
+    let adjusted = match initial_range_opt {
+        .None => decls,
+        .Some(m_static) => {
+            if decls.len() == 0u64 {
+                decls
+            } else {
+                let first = match decls.try_remove(0u64) { .Some(x) => x, .None => { assert false } }
+                let new_trivia = match first {
+                    SynBinding.SynBinding { trivia, .. } => {
+                        let leading = match trivia.leading_keyword {
+                            .LetRec { let_range, rec_range } => SynLeadingKeyword.StaticLetRec {
+                                static_range: m_static
+                                let_range
+                                rec_range
+                            }
+                            .Let { let_range } => SynLeadingKeyword.StaticLet {
+                                static_range: m_static
+                                let_range
+                            }
+                            .Do { do_range } => SynLeadingKeyword.StaticDo {
+                                static_range: m_static
+                                do_range
+                            }
+                            other => other
+                        }
+                        SynBindingTrivia { leading_keyword: leading, inline_keyword: trivia.inline_keyword, equals_range: trivia.equals_range }
+                    }
+                }
+                let first2 = set_binding_trivia(first, new_trivia)
+                let out = Vec.with_capacity<SynBinding>(decls.len() + 1u64)
+                out.push(first2)
+                for b in move decls { out.push(b) }
+                out
+            }
+        }
+    }
+    SynMemberDefn.LetBindings {
+        bindings: adjusted
+        is_static
+        is_recursive: bs.is_rec
+        range: m_whole
+        trivia: SynMemberDefnLetBindingsTrivia { in_keyword: m_in }
+    }
+}
+
+pub fn mk_let_expression(
+    mut env: ParseEnv,
+    m_in: Option<util.Range>,
+    m_whole: util.Range,
+    move body: SynExpr,
+    move bs: BindingSetPreAttrs,
+) -> SynExpr fails { ParseAbort } {
+    let f = as_fn(bs.decls_pre_attrs)
+    let (ignored_free_attrs, decls) = apply_binding_pre_attrs(mut env, f, Vec.new<SynAttributeList>(), .None)?
+    let m_whole2 = if decls.len() > 0u64 {
+        union_range_with_xml_doc(binding_xml_doc(decls[0u64]), m_whole)
+    } else {
+        m_whole
+    }
+    if ignored_free_attrs.len() > 0u64 {
+        warning_r(mut env, m_whole2, util.fscomp.pars_attributes_ignored())
+    }
+    SynExpr.LetOrUse(SynLetOrUse {
+        is_recursive: bs.is_rec
+        bindings: decls
+        body
+        range: m_whole2
+        trivia: SynLetOrUseTrivia { in_keyword: m_in }
+        is_from_source: true
+    })
+}

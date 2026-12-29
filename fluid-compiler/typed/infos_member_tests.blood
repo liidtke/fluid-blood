@@ -1,0 +1,1171 @@
+/// Tests for ILPropInfo / ILEventInfo, method-ref resolution and init-only setters.
+namespace typed.tt
+
+fn imp_test_vec1<T>(move a: T) -> Vec<T> {
+    let out = Vec.with_capacity<T>(1u64)
+    out.push(a)
+    out
+}
+
+fn imp_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let out = Vec.with_capacity<T>(2u64)
+    out.push(a)
+    out.push(b)
+    out
+}
+
+fn imp_test_vec4<T>(move a: T, move b: T, move c: T, move d: T) -> Vec<T> {
+    let out = Vec.with_capacity<T>(4u64)
+    out.push(a)
+    out.push(b)
+    out.push(c)
+    out.push(d)
+    out
+}
+
+fn imp_test_asm_scope(asm: str) -> il.ILScopeRef {
+    il.ILScopeRef.Assembly {
+        assembly_ref: il.ILAssemblyRef {
+            name: asm.clone()
+            hash: Option.None
+            public_key: Option.None
+            retargetable: false
+            version: Option.None
+            locale: Option.None
+        }
+    }
+}
+
+fn imp_test_tref(asm: str, name: str) -> il.ILTypeRef {
+    il.ILTypeRef {
+        scope: imp_test_asm_scope(asm)
+        enclosing: Vec.new<str>()
+        name: name.clone()
+    }
+}
+
+fn imp_test_il_type(asm: str, name: str, boxed: bool) -> il.ILType {
+    let spec = il.ILTypeSpec {
+        type_ref: imp_test_tref(asm, name)
+        generic_args: Vec.new<il.ILType>()
+    }
+    if boxed { il.ILType.Boxed { spec } } else { il.ILType.Value { spec } }
+}
+
+fn imp_test_app(tcref: EntityRef, tinst: Vec<TType>, nullness: NullnessInfo) -> TType {
+    TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness }
+}
+
+fn imp_test_entity_ref(w: ImportWorld, asm: str, name: str) -> EntityRef fails { ImportError } {
+    let tref = imp_test_tref(asm, name)
+    import_il_type_ref(w, tref)?
+}
+
+fn imp_test_type_info(
+    w: ImportWorld,
+    asm: str,
+    name: str,
+    tinst: Vec<TType>,
+) -> Option<ILTypeInfo> fails { ImportError } {
+    let tref = imp_test_tref(asm, name)
+    let tcref = import_il_type_ref(w, tref)?
+    let ty = imp_test_app(tcref, tinst, .WithoutNull)
+    il_type_info_from_type(w, ty)?
+}
+
+fn imp_test_default_tinfo() -> ILTypeInfo {
+    ILTypeInfo {
+        ty: TType.Var { typar: 0u32, nullness: .Ambivalent }
+        il_type_ref: il.ILTypeRef {
+            scope: il.ILScopeRef.Local
+            enclosing: Vec.new<str>()
+            name: "".clone()
+        }
+        il_type_def: imp_test_make_tdef(
+            Vec.new<il.ILMethodDef>(),
+            Vec.new<il.ILPropertyDef>(),
+            Vec.new<il.ILEventDef>()
+        )
+    }
+}
+
+fn imp_test_make_tdef(
+    methods: Vec<il.ILMethodDef>,
+    properties: Vec<il.ILPropertyDef>,
+    events: Vec<il.ILEventDef>,
+) -> il.ILTypeDef {
+    il.ILTypeDef {
+        name: "Synthetic".clone()
+        attributes: 0u32
+        layout: .Auto
+        implements: Vec.new<il.InterfaceImpl>()
+        generic_params: Vec.new<il.ILGenericParameterDef>()
+        extends: Option.None
+        methods: methods.clone()
+        nested_types: Vec.new<il.ILTypeDef>()
+        fields: Vec.new<il.ILFieldDef>()
+        method_impls: Vec.new<il.ILMethodImplDef>()
+        events: events.clone()
+        properties: properties.clone()
+        additional_flags: 0u32
+        security_decls: Vec.new<il.ILSecurityDecl>()
+        custom_attrs: Vec.new<il.ILAttribute>()
+        metadata_index: 0i32
+    }
+}
+
+fn imp_test_attr_method(attr_name: str, arg_types: Vec<il.ILType>) -> il.ILMethodSpec {
+    let tref = imp_test_tref("System.Runtime", attr_name)
+    let mref = il.ILMethodRef {
+        declaring_type_ref: tref.clone()
+        calling_conv: il.ILCallingConv.instance()
+        name: ".ctor".clone()
+        generic_arity: 0
+        arg_types: arg_types.clone()
+        return_type: il.ILType.Void
+    }
+    il.ILMethodSpec {
+        declaring_type: il.ILType.Boxed {
+            spec: il.ILTypeSpec { type_ref: tref, generic_args: Vec.new<il.ILType>() }
+        }
+        method_ref: mref
+        generic_args: Vec.new<il.ILType>()
+    }
+}
+
+fn imp_test_attr_encoded(attr_name: str, arg_types: Vec<il.ILType>, data: Vec<u8>) -> il.ILAttribute {
+    il.ILAttribute.Encoded {
+        method: imp_test_attr_method(attr_name, arg_types)
+        data: data.clone()
+        elements: Vec.new<il.ILAttribElem>()
+    }
+}
+
+fn imp_test_attr_noargs(attr_name: str) -> il.ILAttribute {
+    let b = Vec.new<u8>()
+    b.push(1u8)
+    b.push(0u8)
+    b.push(0u8)
+    b.push(0u8)
+    imp_test_attr_encoded(attr_name, Vec.new<il.ILType>(), b)
+}
+
+fn imp_test_attr_byte(attr_name: str, value: u8) -> il.ILAttribute {
+    let b = Vec.new<u8>()
+    b.push(1u8)
+    b.push(0u8)
+    b.push(value)
+    b.push(0u8)
+    b.push(0u8)
+    imp_test_attr_encoded(attr_name, imp_test_vec1(imp_test_il_type("System.Runtime", "System.Byte", false)), b)
+}
+
+fn imp_test_param(name: Option<str>, ty: il.ILType, attrs: Vec<il.ILAttribute>) -> il.ILParameter {
+    il.ILParameter {
+        name: name.clone()
+        ty: ty.clone()
+        default: Option.None
+        marshal: Option.None
+        is_in: false
+        is_out: false
+        is_optional: false
+        custom_attrs: attrs.clone()
+        metadata_index: 0i32
+    }
+}
+
+fn imp_test_make_md(
+    name: str,
+    attributes: u32,
+    calling_conv: il.ILCallingConv,
+    parameters: Vec<il.ILParameter>,
+    ret_ty: il.ILType,
+    method_attrs: Vec<il.ILAttribute>,
+    return_attrs: Vec<il.ILAttribute>,
+    generic_params: Vec<il.ILGenericParameterDef>,
+) -> il.ILMethodDef {
+    il.ILMethodDef {
+        name: name.clone()
+        attributes
+        impl_attributes: 0u32
+        calling_conv: calling_conv.clone()
+        parameters: parameters.clone()
+        return_: il.ILReturn {
+            marshal: Option.None
+            ty: ret_ty.clone()
+            custom_attrs: return_attrs.clone()
+            metadata_index: 0i32
+        }
+        body: il.MethodBody.NotAvailable
+        is_entry_point: false
+        generic_params: generic_params.clone()
+        security_decls: Vec.new<il.ILSecurityDecl>()
+        custom_attrs: method_attrs.clone()
+        metadata_index: 0i32
+    }
+}
+
+fn imp_test_make_mref(
+    decl_name: str,
+    name: str,
+    conv: il.ILCallingConv,
+    args: Vec<il.ILType>,
+    ret: il.ILType,
+    generic_arity: i32,
+) -> il.ILMethodRef {
+    il.ILMethodRef {
+        declaring_type_ref: il.ILTypeRef {
+            scope: il.ILScopeRef.Local
+            enclosing: Vec.new<str>()
+            name: decl_name.clone()
+        }
+        calling_conv: conv.clone()
+        name: name.clone()
+        generic_arity
+        arg_types: args.clone()
+        return_type: ret.clone()
+    }
+}
+
+fn imp_test_make_prop(
+    name: str,
+    get: Option<il.ILMethodRef>,
+    set: Option<il.ILMethodRef>,
+    conv: il.ILThisConvention,
+    property_type: il.ILType,
+    args: Vec<il.ILType>,
+    attrs: Vec<il.ILAttribute>,
+) -> il.ILPropertyDef {
+    il.ILPropertyDef {
+        name: name.clone()
+        attributes: 0u32
+        set_method: set.clone()
+        get_method: get.clone()
+        calling_conv: conv.clone()
+        property_type: property_type.clone()
+        init: Option.None
+        args: args.clone()
+        custom_attrs: attrs.clone()
+        metadata_index: 0i32
+    }
+}
+
+fn imp_test_make_event(
+    name: str,
+    add_method: il.ILMethodRef,
+    remove_method: il.ILMethodRef,
+    attrs: Vec<il.ILAttribute>,
+) -> il.ILEventDef {
+    il.ILEventDef {
+        event_type: Option.None
+        name: name.clone()
+        attributes: 0u32
+        add_method: add_method.clone()
+        remove_method: remove_method.clone()
+        fire_method: Option.None
+        other_methods: Vec.new<il.ILMethodRef>()
+        custom_attrs: attrs.clone()
+        metadata_index: 0i32
+    }
+}
+
+fn imp_test_with_class_attrs(info: ILTypeInfo, attrs: Vec<il.ILAttribute>) -> ILTypeInfo {
+    let td = info.il_type_def.clone()
+    td.custom_attrs = attrs.clone()
+    ILTypeInfo {
+        ty: info.ty.clone()
+        il_type_ref: info.il_type_ref.clone()
+        il_type_def: td
+    }
+}
+
+fn imp_test_find_prop(info: ILTypeInfo, name: str) -> Option<il.ILPropertyDef> {
+    for p in info.il_type_def.properties.clone() {
+        if p.name == name { return Option.Some(p.clone()) }
+    }
+    Option.None
+}
+
+fn imp_test_find_event(info: ILTypeInfo, name: str) -> Option<il.ILEventDef> {
+    for e in info.il_type_def.events.clone() {
+        if e.name == name { return Option.Some(e.clone()) }
+    }
+    Option.None
+}
+
+fn imp_test_named_prop(
+    w: ImportWorld,
+    info: ILTypeInfo,
+    name: str,
+) -> ILPropInfo fails { ImportError } {
+    match imp_test_find_prop(info.clone(), name.clone()) {
+        .Some(p) => ILPropInfo { il_type_info: info.clone(), il_property_def: p }
+        .None => fail ImportError { message: "missing property $name" }
+    }
+}
+
+fn imp_test_named_event(
+    w: ImportWorld,
+    info: ILTypeInfo,
+    name: str,
+) -> ILEventInfo fails { ImportError } {
+    match imp_test_find_event(info.clone(), name.clone()) {
+        .Some(e) => ILEventInfo { il_type_info: info.clone(), il_event_def: e }
+        .None => fail ImportError { message: "missing event $name" }
+    }
+}
+
+fn imp_test_ref_last(e: EntityRef) -> str {
+    match e {
+        .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone()
+        .Local { id } => "local:$id".clone()
+    }
+}
+
+fn imp_test_is_named(w: ImportWorld, ty: TType, name: str) -> bool {
+    match ty {
+        .App { tcref, .. } => {
+            if imp_test_ref_last(tcref.clone()) == name { return true; }
+            match resolve_entity_ref_id(w, tcref, 0i64) {
+                .Some(id) => {
+                    let e = w.model.entity(id)
+                    if e.logical_name == name { return true; }
+                    if e.compiled_name is .Some(cn) && cn == name { return true; }
+                    false
+                }
+                .None => false
+            }
+        }
+        _ => false
+    }
+}
+
+fn imp_test_world() -> ImportWorld needs { std.sys.Host } fails { std.sys.IoError, PickleError, ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = unpack_signature(res)?
+    let w = ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    let syscol = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Collections.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move syscol, "System.Collections.dll")?
+    w
+}
+
+fn imp_test_tref_of(tinfo: ILTypeInfo) -> il.ILTypeRef {
+    tinfo.il_type_ref.clone()
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+test "ILPropInfo real metadata getters setters types flags and indexers" {
+    provide { std.sys.Host } {
+        let w = imp_test_world()?
+        let str_info = match imp_test_type_info(w, "System.Runtime", "System.String", Vec.new<TType>())? {
+            .Some(i) => i
+            .None => { assert false; imp_test_default_tinfo() }
+        }
+        let str_ref = imp_test_tref_of(str_info.clone())
+
+        // String.Length: get-only instance property returning Int32.
+        let len_prop = imp_test_named_prop(w, str_info.clone(), "Length".clone())?
+        assert il_prop_info_property_name(len_prop.clone()) == "Length"
+        assert il_prop_info_has_getter(len_prop.clone())
+        assert !il_prop_info_has_setter(len_prop.clone())
+        assert !il_prop_info_is_static(len_prop.clone())
+        assert !il_prop_info_is_virtual(len_prop.clone())
+        assert !il_prop_info_is_new_slot(len_prop.clone())
+        assert !il_prop_info_is_required(len_prop.clone())
+        assert !il_prop_info_is_setter_init_only(len_prop.clone())
+        assert il_prop_info_raw_metadata(len_prop.clone()).name == "Length"
+        assert il_prop_info_il_type_info(len_prop.clone()).il_type_ref.name == "System.String"
+        match il_prop_info_getter_method_ref(len_prop.clone()) {
+            .Some(r) => assert r.name == "get_Length"
+            .None => assert false
+        }
+        match il_prop_info_setter_method_ref(len_prop.clone()) {
+            .None => ()
+            .Some(_) => assert false
+        }
+        match il_prop_info_getter_method(len_prop.clone()) {
+            .Some(mi) => {
+                assert il_meth_info_il_name(mi.clone()) == "get_Length"
+                assert !il_meth_info_is_static(mi)
+            }
+            .None => assert false
+        }
+        match il_prop_info_setter_method(len_prop.clone()) {
+            .None => ()
+            .Some(_) => assert false
+        }
+        let len_ty = il_prop_info_get_property_type(w, len_prop.clone())?
+        assert imp_test_is_named(w, len_ty, "int".clone())
+        let encty = il_prop_info_apparent_enclosing_type(len_prop.clone())
+        assert imp_test_is_named(w, encty, "String".clone())
+        let encapp = il_prop_info_apparent_enclosing_app_type(w, len_prop.clone())
+        assert imp_test_is_named(w, encapp, "String".clone())
+        assert il_type_info_name(str_info.clone()) == "System.String"
+
+        // String.Chars: indexer getter with parameter name "index".
+        let chars_prop = imp_test_named_prop(w, str_info.clone(), "Chars".clone())?
+        let params = il_prop_info_get_param_names_and_types(w, chars_prop.clone())?
+        assert params.len() == 1u64
+        match params[0u64].name {
+            .Some(nm) => assert nm == "index"
+            .None => assert false
+        }
+        assert imp_test_is_named(w, params[0u64].ty.clone(), "int".clone())
+        let ptypes = il_prop_info_get_param_types(w, chars_prop.clone())?
+        assert ptypes.len() == 1u64
+        assert imp_test_is_named(w, ptypes[0u64].clone(), "int".clone())
+        let chars_ty = il_prop_info_get_property_type(w, chars_prop.clone())?
+        assert imp_test_is_named(w, chars_ty, "char".clone())
+
+        // Exception: get-only and get/set properties.
+        let ex_info = match imp_test_type_info(w, "System.Runtime", "System.Exception", Vec.new<TType>())? {
+            .Some(i) => i
+            .None => { assert false; imp_test_default_tinfo() }
+        }
+        let msg_prop = imp_test_named_prop(w, ex_info.clone(), "Message".clone())?
+        assert il_prop_info_has_getter(msg_prop.clone())
+        assert !il_prop_info_has_setter(msg_prop.clone())
+        let msg_ty = il_prop_info_get_property_type(w, msg_prop.clone())?
+        assert imp_test_is_named(w, msg_ty, "string".clone())
+        let data_prop = imp_test_named_prop(w, ex_info.clone(), "Data".clone())?
+        let data_ty = il_prop_info_get_property_type(w, data_prop.clone())?
+        assert imp_test_is_named(w, data_ty, "IDictionary".clone())
+        let hlink = imp_test_named_prop(w, ex_info.clone(), "HelpLink".clone())?
+        assert il_prop_info_has_getter(hlink.clone())
+        assert il_prop_info_has_setter(hlink.clone())
+        match il_prop_info_setter_method(hlink.clone()) {
+            .Some(mi) => {
+                assert il_meth_info_il_name(mi.clone()) == "set_HelpLink"
+                assert !il_meth_info_is_static(mi)
+            }
+            .None => assert false
+        }
+        let hlink_ty = il_prop_info_get_property_type(w, hlink.clone())?
+        assert imp_test_is_named(w, hlink_ty, "string".clone())
+
+        // DateTime static properties.
+        let dt_info = match imp_test_type_info(w, "System.Runtime", "System.DateTime", Vec.new<TType>())? {
+            .Some(i) => i
+            .None => { assert false; imp_test_default_tinfo() }
+        }
+        let now_prop = imp_test_named_prop(w, dt_info.clone(), "Now".clone())?
+        assert il_prop_info_is_static(now_prop.clone())
+        match il_prop_info_getter_method(now_prop.clone()) {
+            .Some(mi) => assert il_meth_info_is_static(mi)
+            .None => assert false
+        }
+        let now_ty = il_prop_info_get_property_type(w, now_prop.clone())?
+        assert imp_test_is_named(w, now_ty, "DateTime".clone())
+        let year_prop = imp_test_named_prop(w, dt_info.clone(), "Year".clone())?
+        assert !il_prop_info_is_static(year_prop)
+        assert str_ref.name == "System.String"
+    }
+}
+
+test "ILPropInfo generic indexer instantiation and virtual/newslot flags" {
+    provide { std.sys.Host } {
+        let w = imp_test_world()?
+        let int_ty = imp_test_app(
+            imp_test_entity_ref(w, "System.Runtime", "System.Int32".clone())?,
+            Vec.new<TType>(),
+            .WithoutNull
+        )
+        let ilist_info = match imp_test_type_info(
+            w,
+            "System.Runtime",
+            "System.Collections.Generic.IList`1".clone(),
+            imp_test_vec1(int_ty.clone())
+        )? {
+            .Some(i) => i
+            .None => { assert false; imp_test_default_tinfo() }
+        }
+        let item = imp_test_named_prop(w, ilist_info.clone(), "Item".clone())?
+        assert il_prop_info_has_getter(item.clone())
+        assert il_prop_info_has_setter(item.clone())
+        assert il_prop_info_is_virtual(item.clone())
+        assert il_prop_info_is_new_slot(item.clone())
+        assert !il_prop_info_is_static(item.clone())
+        let params = il_prop_info_get_param_names_and_types(w, item.clone())?
+        assert params.len() == 1u64
+        match params[0u64].name {
+            .Some(nm) => assert nm == "index"
+            .None => assert false
+        }
+        assert imp_test_is_named(w, params[0u64].ty.clone(), "int".clone())
+        let ptypes = il_prop_info_get_param_types(w, item.clone())?
+        assert ptypes.len() == 1u64
+        assert imp_test_is_named(w, ptypes[0u64].clone(), "int".clone())
+        let item_ty = il_prop_info_get_property_type(w, item.clone())?
+        assert imp_test_is_named(w, item_ty, "Int32".clone())
+        match il_prop_info_setter_method(item) {
+            .Some(mi) => {
+                assert il_meth_info_num_params(mi.clone()) == 2u64
+                assert il_meth_info_il_name(mi) == "set_Item"
+            }
+            .None => assert false
+        }
+    }
+}
+
+test "ILPropInfo synthetic required fallback params nullness and init-only" {
+    provide { std.sys.Host } {
+        let w = imp_test_world()?
+        let str_ref = imp_test_entity_ref(w, "System.Runtime", "System.String".clone())?
+        let str_ty = imp_test_app(str_ref, Vec.new<TType>(), .WithoutNull)
+        let str_info = match imp_test_type_info(w, "System.Runtime", "System.String", Vec.new<TType>())? {
+            .Some(i) => i
+            .None => { assert false; imp_test_default_tinfo() }
+        }
+        let int_il = imp_test_il_type("System.Runtime", "System.Int32", false)
+        let str_il = imp_test_il_type("System.Runtime", "System.String", true)
+        let void = il.ILType.Void
+        let ctx2 = imp_test_vec1(imp_test_attr_byte("System.Runtime.CompilerServices.NullableContextAttribute".clone(), 2u8))
+        let tinfo_ctx2 = imp_test_with_class_attrs(str_info.clone(), ctx2)
+
+        // Fallback-only property with no getter/setter: class NullableContext(2) applies.
+        let fb = imp_test_make_prop(
+            "Fallback".clone(),
+            Option.None,
+            Option.None,
+            .Instance,
+            str_il.clone(),
+            imp_test_vec2(int_il.clone(), str_il.clone()),
+            Vec.new<il.ILAttribute>()
+        )
+        let fb_info = ILPropInfo { il_type_info: tinfo_ctx2.clone(), il_property_def: fb }
+        assert !il_prop_info_has_getter(fb_info.clone())
+        assert !il_prop_info_has_setter(fb_info.clone())
+        assert il_prop_info_getter_method(fb_info.clone()).is_none()
+        assert il_prop_info_setter_method(fb_info.clone()).is_none()
+        let fb_ty = il_prop_info_get_property_type(w, fb_info.clone())?
+        match fb_ty {
+            .App { nullness, .. } => assert nullness is .WithNull
+            _ => assert false
+        }
+        let fb_params = il_prop_info_get_param_names_and_types(w, fb_info.clone())?
+        assert fb_params.len() == 2u64
+        match fb_params[0u64].name {
+            .None => ()
+            .Some(_) => assert false
+        }
+        match fb_params[1u64].name {
+            .None => ()
+            .Some(_) => assert false
+        }
+        assert imp_test_is_named(w, fb_params[0u64].ty.clone(), "int".clone())
+        assert imp_test_is_named(w, fb_params[1u64].ty.clone(), "string".clone())
+        let fb_ptypes = il_prop_info_get_param_types(w, fb_info.clone())?
+        assert fb_ptypes.len() == 2u64
+        assert imp_test_is_named(w, fb_ptypes[0u64].clone(), "int".clone())
+
+        // Direct Nullable(1) on property overrides class context; RequiredMember flag.
+        let direct_attrs = imp_test_vec2(
+            imp_test_attr_byte("System.Runtime.CompilerServices.NullableAttribute".clone(), 1u8),
+            imp_test_attr_noargs("System.Runtime.CompilerServices.RequiredMemberAttribute".clone())
+        )
+        let req = imp_test_make_prop(
+            "Required".clone(),
+            Option.None,
+            Option.None,
+            .Static,
+            str_il.clone(),
+            Vec.new<il.ILType>(),
+            direct_attrs
+        )
+        let req_info = ILPropInfo { il_type_info: tinfo_ctx2, il_property_def: req }
+        assert il_prop_info_is_required(req_info.clone())
+        assert il_prop_info_is_static(req_info.clone())
+        let req_ty = il_prop_info_get_property_type(w, req_info.clone())?
+        match req_ty {
+            .App { nullness, .. } => assert nullness is .WithoutNull
+            _ => assert false
+        }
+        // is_required predicate false when flag absent.
+        let plain = imp_test_make_prop(
+            "Plain".clone(),
+            Option.None,
+            Option.None,
+            .Instance,
+            str_il.clone(),
+            Vec.new<il.ILType>(),
+            Vec.new<il.ILAttribute>()
+        )
+        let plain_info = ILPropInfo { il_type_info: str_info.clone(), il_property_def: plain }
+        assert !il_prop_info_is_required(plain_info)
+
+        // Real init-only property: CompilerFeatureRequiredAttribute.IsOptional.
+        let cfr_info = match imp_test_type_info(
+            w,
+            "System.Runtime",
+            "System.Runtime.CompilerServices.CompilerFeatureRequiredAttribute".clone(),
+            Vec.new<TType>()
+        )? {
+            .Some(i) => i
+            .None => { assert false; imp_test_default_tinfo() }
+        }
+        let is_opt = imp_test_named_prop(w, cfr_info.clone(), "IsOptional".clone())?
+        assert il_prop_info_has_getter(is_opt.clone())
+        assert il_prop_info_has_setter(is_opt.clone())
+        assert il_prop_info_is_setter_init_only(is_opt.clone())
+        match il_prop_info_setter_method_ref(is_opt.clone()) {
+            .Some(mref) => assert has_external_init(mref)
+            .None => assert false
+        }
+        match il_prop_info_setter_method(is_opt.clone()) {
+            .Some(mi) => assert il_meth_info_il_name(mi) == "set_IsOptional"
+            .None => assert false
+        }
+        let fname = imp_test_named_prop(w, cfr_info.clone(), "FeatureName".clone())?
+        assert !il_prop_info_is_setter_init_only(fname)
+
+        // Synthetic virtual/newslot from getter and setter method flags.
+        let get_virt = imp_test_make_md(
+            "get_Virt".clone(),
+            0x0040u32,
+            il.ILCallingConv.instance(),
+            Vec.new<il.ILParameter>(),
+            str_il.clone(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILGenericParameterDef>()
+        )
+        let set_new = imp_test_make_md(
+            "set_New".clone(),
+            0x0100u32,
+            il.ILCallingConv.instance(),
+            imp_test_vec1(imp_test_param(Option.Some("value".clone()), str_il.clone(), Vec.new<il.ILAttribute>())),
+            void.clone(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILGenericParameterDef>()
+        )
+        let td = imp_test_make_tdef(
+            imp_test_vec2(get_virt.clone(), set_new.clone()),
+            Vec.new<il.ILPropertyDef>(),
+            Vec.new<il.ILEventDef>()
+        )
+        let synth_tinfo = ILTypeInfo {
+            ty: str_ty.clone()
+            il_type_ref: str_info.il_type_ref.clone()
+            il_type_def: td
+        }
+        let get_ref = imp_test_make_mref(
+            "System.String".clone(),
+            "get_Virt".clone(),
+            il.ILCallingConv.instance(),
+            Vec.new<il.ILType>(),
+            str_il.clone(),
+            0
+        )
+        let set_ref = imp_test_make_mref(
+            "System.String".clone(),
+            "set_New".clone(),
+            il.ILCallingConv.instance(),
+            imp_test_vec1(str_il.clone()),
+            void.clone(),
+            0
+        )
+        let virt_pdef = imp_test_make_prop(
+            "Virt".clone(),
+            Option.Some(get_ref.clone()),
+            Option.None,
+            .Instance,
+            str_il.clone(),
+            Vec.new<il.ILType>(),
+            Vec.new<il.ILAttribute>()
+        )
+        let virt_info = ILPropInfo { il_type_info: synth_tinfo.clone(), il_property_def: virt_pdef }
+        assert il_prop_info_is_virtual(virt_info.clone())
+        assert !il_prop_info_is_new_slot(virt_info.clone())
+        assert il_prop_info_is_setter_init_only(virt_info.clone()) == false
+        let new_pdef = imp_test_make_prop(
+            "New".clone(),
+            Option.None,
+            Option.Some(set_ref),
+            .Instance,
+            str_il,
+            Vec.new<il.ILType>(),
+            Vec.new<il.ILAttribute>()
+        )
+        let new_info = ILPropInfo { il_type_info: synth_tinfo, il_property_def: new_pdef }
+        assert !il_prop_info_is_virtual(new_info.clone())
+        assert il_prop_info_is_new_slot(new_info)
+    }
+}
+
+test "resolve_il_method_ref overloads generics calling conv and modified types" {
+    provide { std.sys.Host } {
+        let w = imp_test_world()?
+        assert w.assemblies.len() > 0u64
+        let int_il = imp_test_il_type("System.Runtime", "System.Int32", false)
+        let str_il = imp_test_il_type("System.Runtime", "System.String", true)
+        let str_val_il = imp_test_il_type("System.Runtime", "System.String", false)
+        let void = il.ILType.Void
+        let inst = il.ILCallingConv.instance()
+        let stat = il.ILCallingConv.static()
+
+        let md_int = imp_test_make_md(
+            "Foo".clone(),
+            1u32,
+            inst.clone(),
+            imp_test_vec1(imp_test_param(Option.Some("x".clone()), int_il.clone(), Vec.new<il.ILAttribute>())),
+            int_il.clone(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILGenericParameterDef>()
+        )
+        let md_str = imp_test_make_md(
+            "Foo".clone(),
+            2u32,
+            inst.clone(),
+            imp_test_vec1(imp_test_param(Option.Some("s".clone()), str_il.clone(), Vec.new<il.ILAttribute>())),
+            str_il.clone(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILGenericParameterDef>()
+        )
+        let md_gen = imp_test_make_md(
+            "Gen".clone(),
+            3u32,
+            stat.clone(),
+            Vec.new<il.ILParameter>(),
+            void.clone(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILAttribute>(),
+            imp_test_vec1(il.ILGenericParameterDef {
+                name: "T".clone()
+                constraints: Vec.new<il.ILType>()
+                variance: .NonVariant
+                has_reference_type_constraint: false
+                has_not_nullable_value_type_constraint: false
+                has_default_constructor_constraint: false
+                has_allows_ref_struct: false
+                custom_attrs: Vec.new<il.ILAttribute>()
+                metadata_index: 0i32
+            })
+        )
+        let ro_tref = imp_test_tref("System.Runtime", "System.Runtime.CompilerServices.IsReadOnlyAttribute")
+        let mod_param = il.ILType.Modified {
+            required: true
+            modifier: ro_tref.clone()
+            ty: int_il.clone()
+        }
+        let md_mod = imp_test_make_md(
+            "Mod".clone(),
+            4u32,
+            inst.clone(),
+            imp_test_vec1(imp_test_param(Option.Some("m".clone()), mod_param.clone(), Vec.new<il.ILAttribute>())),
+            void.clone(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILGenericParameterDef>()
+        )
+        let td = imp_test_make_tdef(
+            imp_test_vec4(md_int.clone(), md_str.clone(), md_gen.clone(), md_mod.clone()),
+            Vec.new<il.ILPropertyDef>(),
+            Vec.new<il.ILEventDef>()
+        )
+
+        // Overload by argument type and return type.
+        let r_int = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Foo".clone(),
+            inst.clone(),
+            imp_test_vec1(int_il.clone()),
+            int_il.clone(),
+            0
+        )
+        match resolve_il_method_ref(td.clone(), r_int) {
+            .Some(m) => assert m.attributes == 1u32
+            .None => assert false
+        }
+        let r_str = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Foo".clone(),
+            inst.clone(),
+            imp_test_vec1(str_il.clone()),
+            str_il.clone(),
+            0
+        )
+        match resolve_il_method_ref(td.clone(), r_str) {
+            .Some(m) => assert m.attributes == 2u32
+            .None => assert false
+        }
+        // Wrong value/boxed kind and return type do not match.
+        let r_str_val = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Foo".clone(),
+            inst.clone(),
+            imp_test_vec1(str_val_il.clone()),
+            str_il.clone(),
+            0
+        )
+        assert resolve_il_method_ref(td.clone(), r_str_val).is_none()
+        let r_wrong_ret = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Foo".clone(),
+            inst.clone(),
+            imp_test_vec1(int_il.clone()),
+            str_il.clone(),
+            0
+        )
+        assert resolve_il_method_ref(td.clone(), r_wrong_ret).is_none()
+        let r_wrong_conv = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Foo".clone(),
+            stat.clone(),
+            imp_test_vec1(int_il.clone()),
+            int_il.clone(),
+            0
+        )
+        assert resolve_il_method_ref(td.clone(), r_wrong_conv).is_none()
+        let r_wrong_arity = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Foo".clone(),
+            inst.clone(),
+            imp_test_vec1(int_il.clone()),
+            int_il.clone(),
+            1
+        )
+        assert resolve_il_method_ref(td.clone(), r_wrong_arity).is_none()
+
+        // Generic arity + calling convention.
+        let r_gen = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Gen".clone(),
+            stat.clone(),
+            Vec.new<il.ILType>(),
+            void.clone(),
+            1
+        )
+        match resolve_il_method_ref(td.clone(), r_gen) {
+            .Some(m) => assert m.attributes == 3u32 && m.generic_params.len() == 1u64
+            .None => assert false
+        }
+        let r_gen_bad = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Gen".clone(),
+            stat.clone(),
+            Vec.new<il.ILType>(),
+            void.clone(),
+            0
+        )
+        assert resolve_il_method_ref(td.clone(), r_gen_bad).is_none()
+
+        // Modified type matching (required flag, modifier ref and inner type).
+        let r_mod = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Mod".clone(),
+            inst.clone(),
+            imp_test_vec1(mod_param.clone()),
+            void.clone(),
+            0
+        )
+        match resolve_il_method_ref(td.clone(), r_mod) {
+            .Some(m) => assert m.attributes == 4u32
+            .None => assert false
+        }
+        let mod_other = il.ILType.Modified {
+            required: true
+            modifier: imp_test_tref("System.Runtime", "System.Runtime.CompilerServices.IsExternalInit")
+            ty: int_il.clone()
+        }
+        let r_mod_other = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Mod".clone(),
+            inst.clone(),
+            imp_test_vec1(mod_other),
+            void.clone(),
+            0
+        )
+        assert resolve_il_method_ref(td.clone(), r_mod_other).is_none()
+        let mod_opt = il.ILType.Modified {
+            required: false
+            modifier: ro_tref.clone()
+            ty: int_il.clone()
+        }
+        let r_mod_opt = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Mod".clone(),
+            inst.clone(),
+            imp_test_vec1(mod_opt),
+            void.clone(),
+            0
+        )
+        assert resolve_il_method_ref(td.clone(), r_mod_opt).is_none()
+        let r_mod_inner = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Mod".clone(),
+            inst.clone(),
+            imp_test_vec1(il.ILType.Modified {
+                required: true
+                modifier: ro_tref
+                ty: str_il.clone()
+            }),
+            void.clone(),
+            0
+        )
+        assert resolve_il_method_ref(td.clone(), r_mod_inner).is_none()
+
+        // No method named X.
+        let r_missing = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Missing".clone(),
+            inst,
+            Vec.new<il.ILType>(),
+            void.clone(),
+            0
+        )
+        assert resolve_il_method_ref(td, r_missing).is_none()
+
+        // Ambiguous duplicate definitions return None.
+        let dup_td = imp_test_make_tdef(
+            imp_test_vec2(md_int.clone(), md_int.clone()),
+            Vec.new<il.ILPropertyDef>(),
+            Vec.new<il.ILEventDef>()
+        )
+        let r_dup = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Foo".clone(),
+            il.ILCallingConv.instance(),
+            imp_test_vec1(int_il.clone()),
+            int_il.clone(),
+            0
+        )
+        assert resolve_il_method_ref(dup_td, r_dup).is_none()
+
+        // HasExternalInit checks the return type's top-level modifier.
+        let init_mod = imp_test_tref(
+            "System.Runtime",
+            "System.Runtime.CompilerServices.IsExternalInit"
+        )
+        let r_init_req = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Init".clone(),
+            il.ILCallingConv.instance(),
+            imp_test_vec1(int_il.clone()),
+            il.ILType.Modified {
+                required: true
+                modifier: init_mod.clone()
+                ty: void.clone()
+            },
+            0
+        )
+        assert has_external_init(r_init_req)
+        let r_init_opt = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Init".clone(),
+            il.ILCallingConv.instance(),
+            imp_test_vec1(int_il.clone()),
+            il.ILType.Modified {
+                required: false
+                modifier: init_mod
+                ty: void.clone()
+            },
+            0
+        )
+        assert has_external_init(r_init_opt)
+        let r_init_other = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Init".clone(),
+            il.ILCallingConv.instance(),
+            imp_test_vec1(int_il.clone()),
+            il.ILType.Modified {
+                required: true
+                modifier: imp_test_tref("System.Runtime", "System.Runtime.CompilerServices.IsReadOnlyAttribute")
+                ty: void.clone()
+            },
+            0
+        )
+        assert !has_external_init(r_init_other)
+        let r_init_plain = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Init".clone(),
+            il.ILCallingConv.instance(),
+            imp_test_vec1(int_il.clone()),
+            void.clone(),
+            0
+        )
+        assert !has_external_init(r_init_plain)
+        // Nested modifier is not checked by the reference helper.
+        let r_init_nested = imp_test_make_mref(
+            "Synthetic".clone(),
+            "Init".clone(),
+            il.ILCallingConv.instance(),
+            imp_test_vec1(int_il.clone()),
+            il.ILType.Modified {
+                required: true
+                modifier: imp_test_tref("System.Runtime", "System.Runtime.CompilerServices.IsReadOnlyAttribute")
+                ty: il.ILType.Modified {
+                    required: true
+                    modifier: imp_test_tref("System.Runtime", "System.Runtime.CompilerServices.IsExternalInit")
+                    ty: void.clone()
+                }
+            },
+            0
+        )
+        assert !has_external_init(r_init_nested)
+    }
+}
+
+test "ILEventInfo real instance and static events plus synthetic fallback" {
+    provide { std.sys.Host } {
+        let w = imp_test_world()?
+        let ex_ref = imp_test_entity_ref(w, "System.Runtime", "System.Exception".clone())?
+        let ex_info = match imp_test_type_info(w, "System.Runtime", "System.Exception", Vec.new<TType>())? {
+            .Some(i) => i
+            .None => { assert false; imp_test_default_tinfo() }
+        }
+        let ev = imp_test_named_event(w, ex_info.clone(), "SerializeObjectState".clone())?
+        assert il_event_info_event_name(ev.clone()) == "SerializeObjectState"
+        assert il_event_info_raw_metadata(ev.clone()).name == "SerializeObjectState"
+        assert il_event_info_type_ref(ev.clone()).name == "System.Exception"
+        assert il_event_info_il_type_info(ev.clone()).il_type_ref.name == "System.Exception"
+        assert !il_event_info_is_static(ev.clone())
+        let encty = il_event_info_apparent_enclosing_type(ev.clone())
+        assert imp_test_is_named(w, encty, "Exception".clone())
+        let encapp = il_event_info_apparent_enclosing_app_type(ev.clone())
+        assert imp_test_is_named(w, encapp, "Exception".clone())
+        let decl = il_event_info_declaring_tycon_ref(w, ev.clone())
+        assert tycon_ref_eq(w, decl, ex_ref.clone())
+        match il_event_info_add_method(ev.clone()) {
+            .Some(mi) => {
+                assert il_meth_info_il_name(mi.clone()) == "add_SerializeObjectState"
+                assert !il_meth_info_is_static(mi)
+            }
+            .None => assert false
+        }
+        match il_event_info_remove_method(ev.clone()) {
+            .Some(mi) => {
+                assert il_meth_info_il_name(mi.clone()) == "remove_SerializeObjectState"
+                assert !il_meth_info_is_static(mi)
+            }
+            .None => assert false
+        }
+
+        // Static event: TaskScheduler.UnobservedTaskException.
+        let ts_ref = imp_test_entity_ref(w, "System.Runtime", "System.Threading.Tasks.TaskScheduler".clone())?
+        let ts_info = match imp_test_type_info(
+            w,
+            "System.Runtime",
+            "System.Threading.Tasks.TaskScheduler".clone(),
+            Vec.new<TType>()
+        )? {
+            .Some(i) => i
+            .None => { assert false; imp_test_default_tinfo() }
+        }
+        let ts_ev = imp_test_named_event(w, ts_info.clone(), "UnobservedTaskException".clone())?
+        assert il_event_info_event_name(ts_ev.clone()) == "UnobservedTaskException"
+        assert il_event_info_is_static(ts_ev.clone())
+        let ts_decl = il_event_info_declaring_tycon_ref(w, ts_ev.clone())
+        assert tycon_ref_eq(w, ts_decl, ts_ref)
+        match il_event_info_add_method(ts_ev.clone()) {
+            .Some(mi) => {
+                assert il_meth_info_il_name(mi.clone()) == "add_UnobservedTaskException"
+                assert il_meth_info_is_static(mi)
+            }
+            .None => assert false
+        }
+        match il_event_info_remove_method(ts_ev.clone()) {
+            .Some(mi) => {
+                assert il_meth_info_il_name(mi.clone()) == "remove_UnobservedTaskException"
+                assert il_meth_info_is_static(mi)
+            }
+            .None => assert false
+        }
+
+        // Synthetic event with unresolved methods and static fallback from method ref.
+        let void = il.ILType.Void
+        let missing_add = imp_test_make_mref(
+            "Synthetic".clone(),
+            "add_Missing".clone(),
+            il.ILCallingConv.static(),
+            imp_test_vec1(imp_test_il_type("System.Runtime", "System.String", true)),
+            void.clone(),
+            0
+        )
+        let missing_remove = imp_test_make_mref(
+            "Synthetic".clone(),
+            "remove_Missing".clone(),
+            il.ILCallingConv.static(),
+            imp_test_vec1(imp_test_il_type("System.Runtime", "System.Int32", false)),
+            void.clone(),
+            0
+        )
+        let ev_def = imp_test_make_event(
+            "Missing".clone(),
+            missing_add,
+            missing_remove,
+            Vec.new<il.ILAttribute>()
+        )
+        let empty_tinfo = ILTypeInfo {
+            ty: imp_test_app(
+                imp_test_entity_ref(w, "System.Runtime", "System.String".clone())?,
+                Vec.new<TType>(),
+                .WithoutNull
+            )
+            il_type_ref: imp_test_tref("System.Runtime", "System.String")
+            il_type_def: imp_test_make_tdef(
+                Vec.new<il.ILMethodDef>(),
+                Vec.new<il.ILPropertyDef>(),
+                Vec.new<il.ILEventDef>()
+            )
+        }
+        let synth_ev = ILEventInfo { il_type_info: empty_tinfo, il_event_def: ev_def }
+        assert il_event_info_event_name(synth_ev.clone()) == "Missing"
+        assert il_event_info_add_method(synth_ev.clone()).is_none()
+        assert il_event_info_remove_method(synth_ev.clone()).is_none()
+        assert il_event_info_is_static(synth_ev.clone())
+    }
+}
+
+test "PropInfo and EventInfo wrapper basic shapes" {
+    provide { std.sys.Host } {
+        let w = imp_test_world()?
+        let str_info = match imp_test_type_info(w, "System.Runtime", "System.String", Vec.new<TType>())? {
+            .Some(i) => i
+            .None => { assert false; imp_test_default_tinfo() }
+        }
+        let str_ty = str_info.ty.clone()
+        let len_prop = imp_test_named_prop(w, str_info.clone(), "Length".clone())?
+        let il_p = PropInfo.ILProp { il_prop_info: len_prop }
+        assert prop_info_has_getter(il_p.clone())
+        assert !prop_info_has_setter(il_p.clone())
+        assert imp_test_is_named(w, prop_info_apparent_enclosing_type(il_p.clone()), "String".clone())
+
+        let fs_p = PropInfo.FSProp {
+            apparent_encl_ty: str_ty.clone()
+            getter: Option.Some(ValRef.Local { id: 1u32 })
+            setter: Option.None
+        }
+        assert prop_info_has_getter(fs_p.clone())
+        assert !prop_info_has_setter(fs_p.clone())
+        let app = prop_info_apparent_enclosing_type(fs_p.clone())
+        assert imp_test_is_named(w, app, "String".clone())
+
+        let ex_info = match imp_test_type_info(w, "System.Runtime", "System.Exception", Vec.new<TType>())? {
+            .Some(i) => i
+            .None => { assert false; imp_test_default_tinfo() }
+        }
+        let ev = imp_test_named_event(w, ex_info, "SerializeObjectState".clone())?
+        let il_ev = EventInfo.ILEvent { il_event_info: ev }
+        assert event_info_is_event(il_ev.clone())
+        let ev_app = event_info_apparent_enclosing_type(il_ev)
+        assert imp_test_is_named(w, ev_app, "Exception".clone())
+
+        let fs_ev = EventInfo.FSEvent {
+            prop_info: fs_p
+            add_method: ValRef.Local { id: 2u32 }
+            remove_method: ValRef.Local { id: 3u32 }
+        }
+        assert event_info_is_event(fs_ev.clone())
+        let fs_ev_app = event_info_apparent_enclosing_type(fs_ev)
+        assert imp_test_is_named(w, fs_ev_app, "String".clone())
+    }
+}

@@ -1,0 +1,2480 @@
+/// AST content extraction and exposed-name analysis for the GraphChecking slice.
+///
+/// Ported from:
+/// - `Driver/GraphChecking/ExposedNames.fs`
+/// - `Driver/GraphChecking/FileContentMapping.fs`
+///
+/// Notes on the Blood AST surface:
+/// - `syntax.SynComponentInfo` stores its long identifier indirectly through `syn_type`;
+///   all lookups go through `syntax.SynComponentInfo.long_ident`.
+/// - The reference `FileContentMapping` emits no entry for type declarations because
+///   the reference trie builder inspects the AST directly. This port emits the synthetic
+///   `FileContentEntry.TypeDeclaration` marker expected by `graph_trie.blood` so that
+///   `mk_trie_for_file_content(mk_file_content(file))` exposes namespace/module type
+///   content and files in the same way as the reference trie builder.
+/// - `NamedModule` uses the full identifier path (rather than dropping the final module
+///   segment as the reference mapping does) because `graph_trie.blood` builds module
+///   nodes from `TopLevelNamespace` paths; `module X.Y` therefore becomes the path
+///   `X.Y` instead of `X`.
+/// - All visitors produce explicit `Vec<FileContentEntry>` builders mirroring the order
+///   of the reference continuation traversal.
+namespace syntax.graph
+
+// ---------------------------------------------------------------------------
+// Small ordered/set helpers
+// ---------------------------------------------------------------------------
+
+fn gc_insert_str_sorted(xs: Vec<str>, x: str) -> Vec<str> {
+    let out = Vec.with_capacity<str>(xs.len() + 1u64)
+    let inserted = false
+    for y in xs {
+        if !inserted {
+            match util.compare_str_utf16(x, y) {
+                .Less => {
+                    out.push(x.clone())
+                    out.push(y.clone())
+                    inserted = true
+                }
+                .Equal => {
+                    out.push(y.clone())
+                    inserted = true
+                }
+                .Greater => out.push(y.clone())
+            }
+        } else {
+            out.push(y.clone())
+        }
+    }
+    if !inserted {
+        out.push(x.clone())
+    }
+    out
+}
+
+fn gc_extend(mut out: Vec<FileContentEntry>, move entries: Vec<FileContentEntry>) {
+    for e in move entries {
+        out.push(e)
+    }
+}
+
+fn gc_discard<T>(move _x: T) {}
+
+fn gc_single(entry: FileContentEntry) -> Vec<FileContentEntry> {
+    let out = Vec.with_capacity<FileContentEntry>(1u64)
+    out.push(entry.clone())
+    out
+}
+
+fn gc_str_vec1(a: str) -> Vec<str> {
+    let out = Vec.with_capacity<str>(1u64)
+    out.push(a.clone())
+    out
+}
+
+fn gc_path_from_idents(ids: Vec<syntax.Ident>, skip_last: bool) -> Vec<str> {
+    let n = ids.len()
+    let start = if n > 0u64 && ids[0u64].id_text == "`global`" { 1u64 } else { 0u64 }
+    let remaining = if n > start { n - start } else { 0u64 }
+    let take_n = if skip_last {
+        if remaining > 0u64 { remaining - 1u64 } else { 0u64 }
+    } else {
+        remaining
+    }
+    let out = Vec.with_capacity<str>(take_n)
+    let i = 0u64
+    while i < take_n {
+        out.push(ids[start + i].id_text.clone())
+        i += 1u64
+    }
+    out
+}
+
+/// Reference `longIdentToPath`: drops the leading special `global` identifier,
+/// then optionally drops the last identifier.
+pub fn long_ident_to_path(skip_last: bool, long_id: Vec<syntax.Ident>) -> Vec<str> {
+    gc_path_from_idents(long_id, skip_last)
+}
+
+pub fn syn_long_ident_to_path(skip_last: bool, long_id: syntax.SynLongIdent) -> Vec<str> {
+    match long_id {
+        syntax.SynLongIdent.SynLongIdent { id, .. } => gc_path_from_idents(id, skip_last)
+    }
+}
+
+fn visit_long_ident_entries(lid: Vec<syntax.Ident>) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    if lid.len() > 1u64 {
+        out.push(FileContentEntry.PrefixedIdentifier {
+            path: long_ident_to_path(true, lid.clone())
+        })
+    }
+    out
+}
+
+fn visit_syn_long_ident_entries(lid: syntax.SynLongIdent) -> Vec<FileContentEntry> {
+    match lid {
+        syntax.SynLongIdent.SynLongIdent { id, .. } => visit_long_ident_entries(id)
+    }
+}
+
+fn visit_long_ident_for_module_abbrev(lid: Vec<syntax.Ident>) -> Vec<FileContentEntry> {
+    if lid.len() == 0u64 {
+        Vec.new<FileContentEntry>()
+    } else {
+        gc_single(FileContentEntry.PrefixedIdentifier {
+            path: long_ident_to_path(false, lid)
+        })
+    }
+}
+
+fn gc_is_auto_open(attributes: Vec<syntax.SynAttributeList>) -> bool {
+    syntax.find_syn_attribute("AutoOpen", attributes)
+}
+
+fn gc_component_long_ident(info: syntax.SynComponentInfo) -> Vec<syntax.Ident> {
+    syntax.SynComponentInfo.long_ident(info)
+}
+
+fn gc_component_attrs(info: syntax.SynComponentInfo) -> Vec<syntax.SynAttributeList> {
+    match info {
+        syntax.SynComponentInfo.SynComponentInfo { attributes, .. } => attributes.clone()
+    }
+}
+
+fn gc_name_with_arity(name: str, arity: u64) -> str {
+    let s = name.clone()
+    s.push("`")
+    std.text.push_u64(mut s, arity)
+    s
+}
+
+fn gc_last_ident_text(ids: Vec<syntax.Ident>) -> str {
+    if ids.len() == 0u64 {
+        "".clone()
+    } else {
+        ids[ids.len() - 1u64].id_text.clone()
+    }
+}
+
+fn gc_type_defn_name(defn: syntax.SynTypeDefn) -> str {
+    match defn {
+        syntax.SynTypeDefn.SynTypeDefn { type_info, .. } => {
+            let ids = gc_component_long_ident(type_info)
+            gc_last_ident_text(ids)
+        }
+    }
+}
+
+fn gc_type_defn_sig_name(defn: syntax.SynTypeDefnSig) -> str {
+    match defn {
+        syntax.SynTypeDefnSig.SynTypeDefnSig { type_info, .. } => {
+            let ids = gc_component_long_ident(type_info)
+            gc_last_ident_text(ids)
+        }
+    }
+}
+
+fn gc_exn_repr_case_name(repr: syntax.SynExceptionDefnRepr) -> str {
+    match repr {
+        syntax.SynExceptionDefnRepr.SynExceptionDefnRepr { case_name, .. } => match case_name {
+            syntax.SynUnionCase.SynUnionCase { ident, .. } => match ident {
+                syntax.SynIdent.SynIdent { ident, .. } => ident.id_text.clone()
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ExposedNames
+// ---------------------------------------------------------------------------
+
+struct GcExposedState {
+    names: Vec<str>
+    known: bool
+}
+
+fn gc_exp_new() -> GcExposedState {
+    GcExposedState { names: Vec.new<str>(), known: true }
+}
+
+fn gc_exp_mark_unknown(mut st: GcExposedState) {
+    st.known = false
+}
+
+fn gc_is_extern_used_name(name: str) -> bool {
+    name == "unit"
+        || name == "nativeint"
+        || name == "nativeptr"
+        || name == "byref"
+        || name == "failwith"
+}
+
+fn gc_is_implicitly_used_name(name: str) -> bool {
+    if name.starts_with("op_") {
+        return true
+    }
+    if name.starts_with("NumericLiteral") {
+        return true
+    }
+    if gc_is_extern_used_name(name.clone()) {
+        return true
+    }
+    match syntax.try_demangle_generic_name_and_pos(name) {
+        .Some(_) => true
+        .None => false
+    }
+}
+
+fn gc_exp_add_name(mut st: GcExposedState, name: str) {
+    st.names = gc_insert_str_sorted(st.names.clone(), name.clone())
+    if gc_is_implicitly_used_name(name) {
+        st.known = false
+    }
+}
+
+fn gc_exp_add_idents(mut st: GcExposedState, ids: Vec<syntax.Ident>) {
+    for ident in ids {
+        gc_exp_add_name(mut st, ident.id_text)
+    }
+}
+
+fn gc_exp_add_type_name(mut st: GcExposedState, info: syntax.SynComponentInfo) {
+    let ident_list = gc_component_long_ident(info.clone())
+    let typars_opt: Option<syntax.SynTyparDecls> = match info {
+        syntax.SynComponentInfo.SynComponentInfo { type_params, .. } => type_params.clone()
+    }
+    let typar_count = match typars_opt {
+        .Some(tp) => {
+            let decls = syntax.SynTyparDecls.typar_decls(tp)
+            decls.len()
+        }
+        .None => 0u64
+    }
+    let has_typars = match typars_opt {
+        .Some(_) => true
+        .None => false
+    }
+    for ident in ident_list {
+        let name = ident.id_text.clone()
+        gc_exp_add_name(mut st, name.clone())
+        if name.ends_with("Attribute") {
+            let without = name[0..name.len() - 9u64].clone()
+            gc_exp_add_name(mut st, without)
+        }
+        if has_typars {
+            let with_arity = gc_name_with_arity(name, typar_count)
+            gc_exp_add_name(mut st, with_arity)
+        }
+    }
+}
+
+fn gc_is_instance_flags(flags: Option<syntax.SynMemberFlags>) -> bool {
+    match flags {
+        .Some(f) => f.is_instance
+        .None => false
+    }
+}
+
+/// Returns true when the caller should add the static member's name(s).
+fn gc_visit_static_member(
+    mut st: GcExposedState,
+    type_attributes: Vec<syntax.SynAttributeList>,
+    attributes: Vec<syntax.SynAttributeList>,
+) -> bool {
+    if attributes.len() > 0u64 {
+        gc_exp_mark_unknown(mut st)
+        false
+    } else if gc_is_auto_open(type_attributes) {
+        true
+    } else {
+        false
+    }
+}
+
+fn gc_visit_base_type(mut st: GcExposedState, type_attributes: Vec<syntax.SynAttributeList>) {
+    if gc_is_auto_open(type_attributes) {
+        gc_exp_mark_unknown(mut st)
+    }
+}
+
+fn gc_visit_binding(
+    mut st: GcExposedState,
+    type_attributes: Vec<syntax.SynAttributeList>,
+    binding: syntax.SynBinding,
+) {
+    match binding {
+        syntax.SynBinding.SynBinding {
+            attributes
+            head_pat
+            val_data
+            ..
+        } => {
+            let is_instance = match val_data {
+                syntax.SynValData.SynValData { member_flags, .. } => gc_is_instance_flags(member_flags)
+            }
+            if !is_instance {
+                let should_add = gc_visit_static_member(
+                    mut st,
+                    type_attributes,
+                    attributes.clone(),
+                )
+                if should_add {
+                    match head_pat {
+                        syntax.SynPat.LongIdent { long_dot_id, .. } => {
+                            match long_dot_id {
+                                syntax.SynLongIdent.SynLongIdent { id, .. } => gc_exp_add_idents(mut st, id)
+                            }
+                        }
+                        syntax.SynPat.Named { ident, .. } => match ident {
+                            syntax.SynIdent.SynIdent { ident, .. } => gc_exp_add_name(mut st, ident.id_text)
+                        }
+                        _ => gc_exp_mark_unknown(mut st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn gc_visit_val_sig(
+    mut st: GcExposedState,
+    type_attributes: Vec<syntax.SynAttributeList>,
+    val_sig: syntax.SynValSig,
+    flags: syntax.SynMemberFlags,
+) {
+    if !flags.is_instance {
+        match val_sig {
+            syntax.SynValSig.SynValSig { attributes, ident, .. } => {
+                let should_add = gc_visit_static_member(
+                    mut st,
+                    type_attributes,
+                    attributes.clone(),
+                )
+                if should_add {
+                    match ident {
+                        syntax.SynIdent.SynIdent { ident, .. } => gc_exp_add_name(mut st, ident.id_text)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn gc_visit_field(
+    mut st: GcExposedState,
+    type_attributes: Vec<syntax.SynAttributeList>,
+    field: syntax.SynField,
+) {
+    match field {
+        syntax.SynField.SynField { attributes, is_static, id_opt, .. } => {
+            if is_static {
+                let should_add = gc_visit_static_member(
+                    mut st,
+                    type_attributes,
+                    attributes.clone(),
+                )
+                if should_add {
+                    match id_opt {
+                        .Some(ident) => gc_exp_add_name(mut st, ident.id_text)
+                        .None => ()
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn gc_visit_union_case(mut st: GcExposedState, union_case: syntax.SynUnionCase) {
+    match union_case {
+        syntax.SynUnionCase.SynUnionCase { ident, .. } => match ident {
+            syntax.SynIdent.SynIdent { ident, .. } => gc_exp_add_name(mut st, ident.id_text)
+        }
+    }
+}
+
+fn gc_visit_member(
+    mut st: GcExposedState,
+    type_attributes: Vec<syntax.SynAttributeList>,
+    move member_defn: syntax.SynMemberDefn,
+) {
+    match member_defn {
+        syntax.SynMemberDefn.Member { member_defn, .. } => {
+            let b = member_defn.get()
+            gc_visit_binding(mut st, type_attributes, b)
+        }
+        syntax.SynMemberDefn.Open { target, .. } => {
+            gc_discard(move target)
+        }
+        syntax.SynMemberDefn.GetSetMember {
+            member_defn_for_get
+            member_defn_for_set
+            ..
+        } => {
+            match member_defn_for_get {
+                .Some(r) => {
+                    let b = r.get()
+                    gc_visit_binding(mut st, type_attributes.clone(), b)
+                }
+                .None => ()
+            }
+            match member_defn_for_set {
+                .Some(r) => {
+                    let b = r.get()
+                    gc_visit_binding(mut st, type_attributes.clone(), b)
+                }
+                .None => ()
+            }
+        }
+        syntax.SynMemberDefn.ImplicitCtor { ctor_args, .. } => {
+            gc_discard(move ctor_args)
+        }
+        syntax.SynMemberDefn.ImplicitInherit { inherit_type, inherit_args, .. } => {
+            gc_discard(move inherit_type)
+            gc_discard(move inherit_args)
+            gc_visit_base_type(mut st, type_attributes)
+        }
+        syntax.SynMemberDefn.LetBindings { bindings, .. } => {
+            gc_discard(move bindings)
+        }
+        syntax.SynMemberDefn.AbstractSlot { slot_sig, flags, .. } => {
+            gc_visit_val_sig(mut st, type_attributes, slot_sig, flags)
+        }
+        syntax.SynMemberDefn.Interface { interface_type, members, .. } => {
+            gc_discard(move interface_type)
+            match members {
+                .Some(ms) => {
+                    for m in move ms {
+                        gc_visit_member(mut st, type_attributes.clone(), move m)
+                    }
+                }
+                .None => ()
+            }
+        }
+        syntax.SynMemberDefn.Inherit { base_type, .. } => {
+            gc_discard(move base_type)
+            gc_visit_base_type(mut st, type_attributes)
+        }
+        syntax.SynMemberDefn.ValField { field_info, .. } => {
+            gc_visit_field(mut st, type_attributes, field_info)
+        }
+        syntax.SynMemberDefn.NestedType { type_defn, .. } => {
+            gc_discard(move type_defn)
+        }
+        syntax.SynMemberDefn.AutoProperty {
+            attributes
+            is_static
+            ident
+            type_opt
+            syn_expr
+            ..
+        } => {
+            let ident_text = ident.id_text.clone()
+            gc_discard(move type_opt)
+            gc_discard(move syn_expr)
+            if is_static {
+                let should_add = gc_visit_static_member(
+                    mut st,
+                    type_attributes,
+                    attributes,
+                )
+                if should_add {
+                    gc_exp_add_name(mut st, ident_text)
+                }
+            }
+            gc_discard(move attributes)
+            gc_discard(move ident)
+        }
+    }
+}
+
+fn gc_visit_member_sig(
+    mut st: GcExposedState,
+    type_attributes: Vec<syntax.SynAttributeList>,
+    member_sig: syntax.SynMemberSig,
+) {
+    match member_sig {
+        syntax.SynMemberSig.Member { member_sig, flags, .. } => {
+            gc_visit_val_sig(mut st, type_attributes, member_sig, flags)
+        }
+        syntax.SynMemberSig.ValField { field, .. } => {
+            gc_visit_field(mut st, type_attributes, field)
+        }
+        syntax.SynMemberSig.Inherit { .. } => {
+            gc_visit_base_type(mut st, type_attributes)
+        }
+        _ => ()
+    }
+}
+
+fn gc_visit_simple_repr(
+    mut st: GcExposedState,
+    type_attributes: Vec<syntax.SynAttributeList>,
+    repr: syntax.SynTypeDefnSimpleRepr,
+) {
+    match repr {
+        syntax.SynTypeDefnSimpleRepr.Union { union_cases, .. } => {
+            for uc in union_cases {
+                gc_visit_union_case(mut st, uc)
+            }
+        }
+        syntax.SynTypeDefnSimpleRepr.Record { record_fields_and_spreads, .. } => {
+            for f in record_fields_and_spreads {
+                match f {
+                    syntax.SynFieldOrSpread.Field { field } => match field {
+                        syntax.SynField.SynField { id_opt, .. } => match id_opt {
+                            .Some(ident) => gc_exp_add_name(mut st, ident.id_text)
+                            .None => ()
+                        }
+                    }
+                    syntax.SynFieldOrSpread.Spread { .. } => gc_exp_mark_unknown(mut st)
+                }
+            }
+        }
+        syntax.SynTypeDefnSimpleRepr.Enum { cases, .. } => {
+            if gc_is_auto_open(type_attributes) {
+                for c in cases {
+                    match c {
+                        syntax.SynEnumCase.SynEnumCase { ident, .. } => match ident {
+                            syntax.SynIdent.SynIdent { ident, .. } => {
+                                gc_exp_add_name(mut st, ident.id_text)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        syntax.SynTypeDefnSimpleRepr.TypeAbbrev { .. } => {
+            if gc_is_auto_open(type_attributes) {
+                gc_exp_mark_unknown(mut st)
+            }
+        }
+        _ => ()
+    }
+}
+
+fn gc_visit_type(mut st: GcExposedState, type_defn: syntax.SynTypeDefn) {
+    match type_defn {
+        syntax.SynTypeDefn.SynTypeDefn {
+            type_info
+            type_repr
+            members
+            ..
+        } => {
+            gc_exp_add_type_name(mut st, type_info.clone())
+            let type_attributes = gc_component_attrs(type_info)
+            for m in move members.clone() {
+                gc_visit_member(mut st, type_attributes.clone(), move m)
+            }
+            let repr = type_repr.get()
+            match repr {
+                syntax.SynTypeDefnRepr.ObjectModel { kind, members, .. } => match kind {
+                    syntax.SynTypeDefnKind.Augmentation { .. } => {
+                        gc_exp_mark_unknown(mut st)
+                    }
+                    _ => {
+                        for m in move members.clone() {
+                            gc_visit_member(mut st, type_attributes.clone(), move m)
+                        }
+                    }
+                },
+                syntax.SynTypeDefnRepr.Simple { simple_repr, .. } => {
+                    gc_visit_simple_repr(mut st, type_attributes, simple_repr)
+                }
+                syntax.SynTypeDefnRepr.Exception { .. } => {
+                    gc_exp_mark_unknown(mut st)
+                }
+            }
+        }
+    }
+}
+
+fn gc_visit_type_sig(mut st: GcExposedState, type_defn: syntax.SynTypeDefnSig) {
+    match type_defn {
+        syntax.SynTypeDefnSig.SynTypeDefnSig {
+            type_info
+            type_repr
+            members
+            ..
+        } => {
+            gc_exp_add_type_name(mut st, type_info.clone())
+            let type_attributes = gc_component_attrs(type_info)
+            for m in members {
+                gc_visit_member_sig(mut st, type_attributes.clone(), m)
+            }
+            match type_repr {
+                syntax.SynTypeDefnSigRepr.ObjectModel { kind, member_sigs, .. } => match kind {
+                    syntax.SynTypeDefnKind.Augmentation { .. } => {
+                        gc_exp_mark_unknown(mut st)
+                    }
+                    _ => {
+                        for m in member_sigs {
+                            gc_visit_member_sig(mut st, type_attributes.clone(), m)
+                        }
+                    }
+                },
+                syntax.SynTypeDefnSigRepr.Simple { repr, .. } => {
+                    gc_visit_simple_repr(mut st, type_attributes, repr)
+                }
+                syntax.SynTypeDefnSigRepr.Exception { .. } => {
+                    gc_exp_mark_unknown(mut st)
+                }
+            }
+        }
+    }
+}
+
+fn gc_visit_module(mut st: GcExposedState, info: syntax.SynComponentInfo) {
+    let ids = gc_component_long_ident(info.clone())
+    gc_exp_add_idents(mut st, ids)
+    let attributes = gc_component_attrs(info)
+    if gc_is_auto_open(attributes) {
+        gc_exp_mark_unknown(mut st)
+    }
+}
+
+fn gc_visit_decl(mut st: GcExposedState, decl: syntax.SynModuleDecl) {
+    match decl {
+        syntax.SynModuleDecl.Open { .. } | syntax.SynModuleDecl.HashDirective { .. } => ()
+        syntax.SynModuleDecl.Types { type_defns, .. } => {
+            for r in type_defns {
+                let td = r.get()
+                gc_visit_type(mut st, td)
+            }
+        }
+        syntax.SynModuleDecl.Exception { exn_defn, .. } => {
+            let exn = exn_defn.get()
+            match exn {
+                syntax.SynExceptionDefn.SynExceptionDefn { exn_repr, members, .. } => {
+                    match exn_repr {
+                        syntax.SynExceptionDefnRepr.SynExceptionDefnRepr {
+                            attributes
+                            case_name
+                            ..
+                        } => {
+                            gc_visit_union_case(mut st, case_name)
+                            for m in move members.clone() {
+                                gc_visit_member(mut st, attributes.clone(), move m)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        syntax.SynModuleDecl.NestedModule { module_info, .. } => {
+            gc_visit_module(mut st, module_info)
+        }
+        _ => gc_exp_mark_unknown(mut st)
+    }
+}
+
+fn gc_visit_sig_decl(mut st: GcExposedState, decl: syntax.SynModuleSigDecl) {
+    match decl {
+        syntax.SynModuleSigDecl.Open { .. } | syntax.SynModuleSigDecl.HashDirective { .. } => ()
+        syntax.SynModuleSigDecl.Types { types, .. } => {
+            let ts = types.get()
+            for t in ts {
+                gc_visit_type_sig(mut st, t)
+            }
+        }
+        syntax.SynModuleSigDecl.Exception { exn_sig, .. } => {
+            match exn_sig {
+                syntax.SynExceptionSig.SynExceptionSig { exn_repr, members, .. } => {
+                    match exn_repr {
+                        syntax.SynExceptionDefnRepr.SynExceptionDefnRepr {
+                            attributes
+                            case_name
+                            ..
+                        } => {
+                            gc_visit_union_case(mut st, case_name)
+                            for m in members {
+                                gc_visit_member_sig(mut st, attributes.clone(), m)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        syntax.SynModuleSigDecl.NestedModule { module_info, .. } => {
+            gc_visit_module(mut st, module_info)
+        }
+        _ => gc_exp_mark_unknown(mut st)
+    }
+}
+
+fn gc_visit_namespace(mut st: GcExposedState, kind: syntax.SynModuleOrNamespaceKind, long_id: Vec<syntax.Ident>) {
+    let used_by_compiler = false
+    for ident in long_id {
+        if ident.id_text == "System" || ident.id_text == "Microsoft" {
+            used_by_compiler = true
+        }
+    }
+    let is_declared_namespace = match kind {
+        .DeclaredNamespace => true
+        _ => false
+    }
+    if !is_declared_namespace || used_by_compiler {
+        gc_exp_mark_unknown(mut st)
+    }
+}
+
+/// Reference `ExposedNames.tryGet`. Returns the sorted, duplicate-free identifiers
+/// when the input only contains constructs whose exposed names are fully known.
+pub fn try_get_exposed_names(input: syntax.ParsedInput) -> Option<Vec<str>> {
+    let st = gc_exp_new()
+    match input {
+        syntax.ParsedInput.ImplFile(file) => match file {
+            syntax.ParsedImplFileInput.ParsedImplFileInput { contents, .. } => {
+                for item in contents {
+                    match item {
+                        syntax.SynModuleOrNamespace.SynModuleOrNamespace {
+                            long_id
+                            kind
+                            decls
+                            ..
+                        } => {
+                            gc_visit_namespace(mut st, kind, long_id)
+                            let ds = decls.get()
+                            for d in ds {
+                                gc_visit_decl(mut st, d)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        syntax.ParsedInput.SigFile(file) => match file {
+            syntax.ParsedSigFileInput.ParsedSigFileInput { contents, .. } => {
+                for item in contents {
+                    match item {
+                        syntax.SynModuleOrNamespaceSig.SynModuleOrNamespaceSig {
+                            long_id
+                            kind
+                            decls
+                            ..
+                        } => {
+                            gc_visit_namespace(mut st, kind, long_id)
+                            let ds = decls.get()
+                            for d in ds {
+                                gc_visit_sig_decl(mut st, d)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+    if st.known {
+        .Some(st.names.clone())
+    } else {
+        .None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FileContentMapping: attributes and constants
+// ---------------------------------------------------------------------------
+
+pub fn visit_syn_attribute(a: syntax.SynAttribute) -> Vec<FileContentEntry> {
+    match a {
+        syntax.SynAttribute {
+            type_name
+            arg_expr
+            ..
+        } => {
+            let out = visit_syn_long_ident_entries(type_name)
+            gc_extend(mut out, visit_syn_expr(arg_expr))
+            out
+        }
+    }
+}
+
+pub fn visit_syn_attribute_list(attributes: syntax.SynAttributeList) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    match attributes {
+        syntax.SynAttributeList { attributes, .. } => {
+            for a in attributes {
+                gc_extend(mut out, visit_syn_attribute(a))
+            }
+        }
+    }
+    out
+}
+
+pub fn visit_syn_attributes(attributes: Vec<syntax.SynAttributeList>) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    for list in attributes {
+        gc_extend(mut out, visit_syn_attribute_list(list))
+    }
+    out
+}
+
+pub fn visit_syn_measure(measure: syntax.SynMeasure) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    match measure {
+        syntax.SynMeasure.Named { long_id, .. } => {
+            gc_extend(mut out, visit_long_ident_entries(long_id))
+        }
+        syntax.SynMeasure.Product { measure1, measure2, .. } => {
+            gc_extend(mut out, visit_syn_measure(measure1))
+            gc_extend(mut out, visit_syn_measure(measure2))
+        }
+        syntax.SynMeasure.Seq { measures, .. } => {
+            for m in measures {
+                gc_extend(mut out, visit_syn_measure(m))
+            }
+        }
+        syntax.SynMeasure.Divide { measure1, measure2, .. } => {
+            match measure1 {
+                .Some(m1) => gc_extend(mut out, visit_syn_measure(m1))
+                .None => ()
+            }
+            gc_extend(mut out, visit_syn_measure(measure2))
+        }
+        syntax.SynMeasure.Power { measure, .. } => {
+            gc_extend(mut out, visit_syn_measure(measure))
+        }
+        syntax.SynMeasure.Paren { measure, .. } => {
+            gc_extend(mut out, visit_syn_measure(measure))
+        }
+        _ => ()
+    }
+    out
+}
+
+pub fn visit_syn_const(constant: syntax.SynConst) -> Vec<FileContentEntry> {
+    match constant {
+        syntax.SynConst.UserNum { suffix, .. } => {
+            let name = "NumericLiteral".clone()
+            name.push(suffix.clone())
+            gc_single(FileContentEntry.PrefixedIdentifier { path: gc_str_vec1(name) })
+        }
+        syntax.SynConst.Measure { constant, syn_measure, .. } => {
+            let out = visit_syn_const(constant)
+            gc_extend(mut out, visit_syn_measure(syn_measure))
+            out
+        }
+        _ => Vec.new<FileContentEntry>()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FileContentMapping: types
+// ---------------------------------------------------------------------------
+
+pub fn visit_syn_typar_decl(decl: syntax.SynTyparDecl) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    match decl {
+        syntax.SynTyparDecl.SynTyparDecl {
+            attributes
+            intersection_constraints
+            ..
+        } => {
+            gc_extend(mut out, visit_syn_attributes(attributes))
+            for t in intersection_constraints {
+                gc_extend(mut out, visit_syn_type(t))
+            }
+        }
+    }
+    out
+}
+
+pub fn visit_syn_typar_decls(td: syntax.SynTyparDecls) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    match td {
+        syntax.SynTyparDecls.PostfixList { decls, constraints, .. } => {
+            for d in decls {
+                gc_extend(mut out, visit_syn_typar_decl(d))
+            }
+            for c in constraints {
+                gc_extend(mut out, visit_syn_type_constraint(c))
+            }
+        }
+        syntax.SynTyparDecls.PrefixList { decls, .. } => {
+            for d in decls {
+                gc_extend(mut out, visit_syn_typar_decl(d))
+            }
+        }
+        syntax.SynTyparDecls.SinglePrefix { decl, .. } => {
+            gc_extend(mut out, visit_syn_typar_decl(decl))
+        }
+    }
+    out
+}
+
+pub fn visit_syn_val_typar_decls(vtd: syntax.SynValTyparDecls) -> Vec<FileContentEntry> {
+    match vtd {
+        syntax.SynValTyparDecls.SynValTyparDecls { typars, .. } => match typars {
+            .Some(t) => visit_syn_typar_decls(t)
+            .None => Vec.new<FileContentEntry>()
+        }
+    }
+}
+
+pub fn visit_syn_type_constraint(tc: syntax.SynTypeConstraint) -> Vec<FileContentEntry> {
+    match tc {
+        syntax.SynTypeConstraint.WhereTyparDefaultsToType { type_name, .. } => visit_syn_type(type_name),
+        syntax.SynTypeConstraint.WhereTyparSubtypeOfType { type_name, .. } => visit_syn_type(type_name),
+        syntax.SynTypeConstraint.WhereTyparSupportsMember { typars, member_sig, .. } => {
+            let out = visit_syn_type(typars)
+            gc_extend(mut out, visit_syn_member_sig(member_sig))
+            out
+        }
+        syntax.SynTypeConstraint.WhereTyparIsEnum { type_args, .. } => visit_all_types(type_args),
+        syntax.SynTypeConstraint.WhereTyparIsDelegate { type_args, .. } => visit_all_types(type_args),
+        _ => Vec.new<FileContentEntry>()
+    }
+}
+
+fn visit_all_types(types: Vec<syntax.SynType>) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    for t in types {
+        gc_extend(mut out, visit_syn_type(t))
+    }
+    out
+}
+
+pub fn visit_syn_type(t: syntax.SynType) -> Vec<FileContentEntry> {
+    match t {
+        syntax.SynType.LongIdent { long_dot_id } => visit_syn_long_ident_entries(long_dot_id),
+        syntax.SynType.App { type_name, type_args, .. } => {
+            let out = visit_syn_type(type_name)
+            for t in type_args {
+                gc_extend(mut out, visit_syn_type(t))
+            }
+            out
+        }
+        syntax.SynType.LongIdentApp {
+            type_name
+            long_dot_id
+            type_args
+            ..
+        } => {
+            let out = visit_syn_long_ident_entries(long_dot_id)
+            gc_extend(mut out, visit_syn_type(type_name))
+            for t in type_args {
+                gc_extend(mut out, visit_syn_type(t))
+            }
+            out
+        }
+        syntax.SynType.Tuple { path, .. } => {
+            let out = Vec.new<FileContentEntry>()
+            for seg in path {
+                match seg {
+                    syntax.SynTupleTypeSegment.Type { type_name } => {
+                        gc_extend(mut out, visit_syn_type(type_name))
+                    }
+                    _ => ()
+                }
+            }
+            out
+        }
+        syntax.SynType.AnonRecd { fields, .. } => {
+            let out = Vec.new<FileContentEntry>()
+            for field in fields {
+                match field {
+                    (_ident, ty) => gc_extend(mut out, visit_syn_type(ty))
+                }
+            }
+            out
+        }
+        syntax.SynType.Array { element_type, .. } => visit_syn_type(element_type),
+        syntax.SynType.WithNull { inner_type, .. } => visit_syn_type(inner_type),
+        syntax.SynType.Fun { arg_type, return_type, .. } => {
+            let out = visit_syn_type(arg_type)
+            gc_extend(mut out, visit_syn_type(return_type))
+            out
+        }
+        syntax.SynType.Var { .. } | syntax.SynType.Anon { .. } => Vec.new<FileContentEntry>(),
+        syntax.SynType.WithGlobalConstraints { type_name, constraints, .. } => {
+            let out = visit_syn_type(type_name)
+            for c in constraints {
+                gc_extend(mut out, visit_syn_type_constraint(c))
+            }
+            out
+        }
+        syntax.SynType.HashConstraint { inner_type, .. } => visit_syn_type(inner_type),
+        syntax.SynType.MeasurePower { base_measure, .. } => visit_syn_type(base_measure),
+        syntax.SynType.StaticConstant { constant, .. } => visit_syn_const(constant),
+        syntax.SynType.StaticConstantNull { .. } => Vec.new<FileContentEntry>(),
+        syntax.SynType.StaticConstantExpr { expr, .. } => visit_syn_expr(expr),
+        syntax.SynType.StaticConstantNamed { ident, value, .. } => {
+            let out = visit_syn_type(ident)
+            gc_extend(mut out, visit_syn_type(value))
+            out
+        }
+        syntax.SynType.Paren { inner_type, .. } => visit_syn_type(inner_type),
+        syntax.SynType.SignatureParameter { attributes, used_type, .. } => {
+            let out = visit_syn_attributes(attributes)
+            gc_extend(mut out, visit_syn_type(used_type))
+            out
+        }
+        syntax.SynType.Or { lhs_type, rhs_type, .. } => {
+            let out = visit_syn_type(lhs_type)
+            gc_extend(mut out, visit_syn_type(rhs_type))
+            out
+        }
+        syntax.SynType.FromParseError { .. } => Vec.new<FileContentEntry>(),
+        syntax.SynType.Intersection { types, .. } => visit_all_types(types),
+    }
+}
+
+pub fn visit_syn_type_spread(spread: syntax.SynTypeSpread) -> Vec<FileContentEntry> {
+    match spread {
+        syntax.SynTypeSpread.SynTypeSpread { ty, .. } => visit_syn_type(ty)
+    }
+}
+
+pub fn visit_syn_union_case(union_case: syntax.SynUnionCase) -> Vec<FileContentEntry> {
+    match union_case {
+        syntax.SynUnionCase.SynUnionCase { attributes, case_type, .. } => {
+            let out = visit_syn_attributes(attributes)
+            match case_type {
+                syntax.SynUnionCaseKind.Fields { cases } => {
+                    for f in cases {
+                        gc_extend(mut out, visit_syn_field(f))
+                    }
+                }
+                syntax.SynUnionCaseKind.FullType { full_type, .. } => {
+                    gc_extend(mut out, visit_syn_type(full_type))
+                }
+            }
+            out
+        }
+    }
+}
+
+pub fn visit_syn_enum_case(enum_case: syntax.SynEnumCase) -> Vec<FileContentEntry> {
+    match enum_case {
+        syntax.SynEnumCase.SynEnumCase { attributes, value_expr, .. } => {
+            let out = visit_syn_attributes(attributes)
+            gc_extend(mut out, visit_syn_expr(value_expr))
+            out
+        }
+    }
+}
+
+pub fn visit_syn_field(field: syntax.SynField) -> Vec<FileContentEntry> {
+    match field {
+        syntax.SynField.SynField { attributes, field_type, .. } => {
+            let out = visit_syn_attributes(attributes)
+            gc_extend(mut out, visit_syn_type(field_type))
+            out
+        }
+    }
+}
+
+pub fn visit_syn_val_sig(val_sig: syntax.SynValSig) -> Vec<FileContentEntry> {
+    match val_sig {
+        syntax.SynValSig.SynValSig { attributes, syn_type, syn_expr, .. } => {
+            let out = visit_syn_attributes(attributes)
+            gc_extend(mut out, visit_syn_type(syn_type))
+            match syn_expr {
+                .Some(e) => gc_extend(mut out, visit_syn_expr(e))
+                .None => ()
+            }
+            out
+        }
+    }
+}
+
+pub fn visit_syn_type_defn(type_defn: syntax.SynTypeDefn) -> Vec<FileContentEntry> {
+    match type_defn {
+        syntax.SynTypeDefn.SynTypeDefn {
+            type_info
+            type_repr
+            members
+            ..
+        } => {
+            let out = Vec.new<FileContentEntry>()
+            let attributes = gc_component_attrs(type_info.clone())
+            let long_id = gc_component_long_ident(type_info.clone())
+            let type_params: Option<syntax.SynTyparDecls> = match type_info {
+                syntax.SynComponentInfo.SynComponentInfo { type_params, .. } => type_params.clone()
+            }
+            let constraints: Vec<syntax.SynTypeConstraint> = match type_info {
+                syntax.SynComponentInfo.SynComponentInfo { constraints, .. } => constraints.clone()
+            }
+            gc_extend(mut out, visit_syn_attributes(attributes))
+            match type_params {
+                .Some(tp) => gc_extend(mut out, visit_syn_typar_decls(tp))
+                .None => ()
+            }
+            for c in constraints {
+                gc_extend(mut out, visit_syn_type_constraint(c))
+            }
+            let repr = type_repr.get()
+            match repr {
+                syntax.SynTypeDefnRepr.Simple { simple_repr, .. } => match simple_repr {
+                    syntax.SynTypeDefnSimpleRepr.Union { union_cases, .. } => {
+                        for uc in union_cases {
+                            gc_extend(mut out, visit_syn_union_case(uc))
+                        }
+                    }
+                    syntax.SynTypeDefnSimpleRepr.Enum { cases, .. } => {
+                        for c in cases {
+                            gc_extend(mut out, visit_syn_enum_case(c))
+                        }
+                    }
+                    syntax.SynTypeDefnSimpleRepr.Record { record_fields_and_spreads, .. } => {
+                        for f in record_fields_and_spreads {
+                            match f {
+                                syntax.SynFieldOrSpread.Field { field } => {
+                                    gc_extend(mut out, visit_syn_field(field))
+                                }
+                                syntax.SynFieldOrSpread.Spread { spread } => {
+                                    gc_extend(mut out, visit_syn_type_spread(spread))
+                                }
+                            }
+                        }
+                    }
+                    syntax.SynTypeDefnSimpleRepr.TypeAbbrev { rhs_type, .. } => {
+                        gc_extend(mut out, visit_syn_type(rhs_type))
+                    }
+                    _ => ()
+                },
+                syntax.SynTypeDefnRepr.ObjectModel { kind, members: repr_members, .. } => {
+                    match kind {
+                        syntax.SynTypeDefnKind.Delegate { signature, .. } => {
+                            gc_extend(mut out, visit_syn_type(signature))
+                            for m in move repr_members.clone() {
+                                gc_extend(mut out, visit_syn_member_defn(move m))
+                            }
+                        }
+                        syntax.SynTypeDefnKind.Augmentation { .. } => {
+                            gc_extend(mut out, visit_long_ident_entries(long_id))
+                            for m in move repr_members.clone() {
+                                gc_extend(mut out, visit_syn_member_defn(move m))
+                            }
+                        }
+                        _ => {
+                            for m in move repr_members.clone() {
+                                gc_extend(mut out, visit_syn_member_defn(move m))
+                            }
+                        }
+                    }
+                }
+                syntax.SynTypeDefnRepr.Exception { .. } => ()
+            }
+            for m in move members.clone() {
+                gc_extend(mut out, visit_syn_member_defn(move m))
+            }
+            out
+        }
+    }
+}
+
+pub fn visit_syn_type_defn_sig(type_defn: syntax.SynTypeDefnSig) -> Vec<FileContentEntry> {
+    match type_defn {
+        syntax.SynTypeDefnSig.SynTypeDefnSig {
+            type_info
+            type_repr
+            members
+            ..
+        } => {
+            let out = Vec.new<FileContentEntry>()
+            let attributes = gc_component_attrs(type_info.clone())
+            let long_id = gc_component_long_ident(type_info.clone())
+            let type_params: Option<syntax.SynTyparDecls> = match type_info {
+                syntax.SynComponentInfo.SynComponentInfo { type_params, .. } => type_params.clone()
+            }
+            let constraints: Vec<syntax.SynTypeConstraint> = match type_info {
+                syntax.SynComponentInfo.SynComponentInfo { constraints, .. } => constraints.clone()
+            }
+            gc_extend(mut out, visit_syn_attributes(attributes))
+            match type_params {
+                .Some(tp) => gc_extend(mut out, visit_syn_typar_decls(tp))
+                .None => ()
+            }
+            for c in constraints {
+                gc_extend(mut out, visit_syn_type_constraint(c))
+            }
+            match type_repr {
+                syntax.SynTypeDefnSigRepr.Simple { repr, .. } => match repr {
+                    syntax.SynTypeDefnSimpleRepr.Union { union_cases, .. } => {
+                        for uc in union_cases {
+                            gc_extend(mut out, visit_syn_union_case(uc))
+                        }
+                    }
+                    syntax.SynTypeDefnSimpleRepr.Enum { cases, .. } => {
+                        for c in cases {
+                            gc_extend(mut out, visit_syn_enum_case(c))
+                        }
+                    }
+                    syntax.SynTypeDefnSimpleRepr.Record { record_fields_and_spreads, .. } => {
+                        for f in record_fields_and_spreads {
+                            match f {
+                                syntax.SynFieldOrSpread.Field { field } => {
+                                    gc_extend(mut out, visit_syn_field(field))
+                                }
+                                syntax.SynFieldOrSpread.Spread { spread } => {
+                                    gc_extend(mut out, visit_syn_type_spread(spread))
+                                }
+                            }
+                        }
+                    }
+                    syntax.SynTypeDefnSimpleRepr.TypeAbbrev { rhs_type, .. } => {
+                        gc_extend(mut out, visit_syn_type(rhs_type))
+                    }
+                    syntax.SynTypeDefnSimpleRepr.None { .. } => {
+                        gc_extend(mut out, visit_long_ident_entries(long_id))
+                        for m in members.clone() {
+                            gc_extend(mut out, visit_syn_member_sig(m))
+                        }
+                    }
+                    _ => ()
+                },
+                syntax.SynTypeDefnSigRepr.ObjectModel { kind, member_sigs, .. } => match kind {
+                    syntax.SynTypeDefnKind.Delegate { signature, .. } => {
+                        gc_extend(mut out, visit_syn_type(signature))
+                        for m in member_sigs {
+                            gc_extend(mut out, visit_syn_member_sig(m))
+                        }
+                    }
+                    _ => {
+                        for m in member_sigs {
+                            gc_extend(mut out, visit_syn_member_sig(m))
+                        }
+                    }
+                },
+                syntax.SynTypeDefnSigRepr.Exception { .. } => ()
+            }
+            for m in members.clone() {
+                gc_extend(mut out, visit_syn_member_sig(m))
+            }
+            out
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FileContentMapping: member definitions, patterns, expressions
+// ---------------------------------------------------------------------------
+
+pub fn visit_syn_member_defn(move md: syntax.SynMemberDefn) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    match md {
+        syntax.SynMemberDefn.Member { member_defn, .. } => {
+            let b = member_defn.get()
+            gc_extend(mut out, visit_syn_binding(b))
+        }
+        syntax.SynMemberDefn.Open { .. } => ()
+        syntax.SynMemberDefn.GetSetMember {
+            member_defn_for_get
+            member_defn_for_set
+            ..
+        } => {
+            match member_defn_for_get {
+                .Some(r) => {
+                    let b = r.get()
+                    gc_extend(mut out, visit_syn_binding(b))
+                }
+                .None => ()
+            }
+            match member_defn_for_set {
+                .Some(r) => {
+                    let b = r.get()
+                    gc_extend(mut out, visit_syn_binding(b))
+                }
+                .None => ()
+            }
+        }
+        syntax.SynMemberDefn.ImplicitCtor { ctor_args, .. } => {
+            gc_extend(mut out, visit_syn_pat(ctor_args))
+        }
+        syntax.SynMemberDefn.ImplicitInherit { inherit_type, inherit_args, .. } => {
+            gc_extend(mut out, visit_syn_type(inherit_type))
+            gc_extend(mut out, visit_syn_expr(inherit_args))
+        }
+        syntax.SynMemberDefn.LetBindings { bindings, .. } => {
+            for b in bindings {
+                gc_extend(mut out, visit_syn_binding(b))
+            }
+        }
+        syntax.SynMemberDefn.AbstractSlot { slot_sig, .. } => {
+            gc_extend(mut out, visit_syn_val_sig(slot_sig))
+        }
+        syntax.SynMemberDefn.Interface { interface_type, members, .. } => {
+            gc_extend(mut out, visit_syn_type(interface_type))
+            match members.clone() {
+                .Some(ms) => {
+                    for m in move ms {
+                        gc_extend(mut out, visit_syn_member_defn(move m))
+                    }
+                }
+                .None => ()
+            }
+        }
+        syntax.SynMemberDefn.Inherit { base_type, .. } => match base_type {
+            .Some(t) => gc_extend(mut out, visit_syn_type(t))
+            .None => ()
+        },
+        syntax.SynMemberDefn.ValField { field_info, .. } => {
+            gc_extend(mut out, visit_syn_field(field_info))
+        }
+        syntax.SynMemberDefn.NestedType { .. } => ()
+        syntax.SynMemberDefn.AutoProperty {
+            attributes
+            type_opt
+            syn_expr
+            ..
+        } => {
+            gc_extend(mut out, visit_syn_attributes(attributes))
+            match type_opt {
+                .Some(t) => gc_extend(mut out, visit_syn_type(t))
+                .None => ()
+            }
+            gc_extend(mut out, visit_syn_expr(syn_expr))
+        }
+    }
+    out
+}
+
+pub fn visit_syn_interface_impl(impl: syntax.SynInterfaceImpl) -> Vec<FileContentEntry> {
+    match impl {
+        syntax.SynInterfaceImpl.SynInterfaceImpl {
+            interface_ty
+            bindings
+            members
+            ..
+        } => {
+            let out = visit_syn_type(interface_ty)
+            for b in bindings {
+                gc_extend(mut out, visit_syn_binding(b))
+            }
+            for m in move members.clone() {
+                gc_extend(mut out, visit_syn_member_defn(move m))
+            }
+            out
+        }
+    }
+}
+
+fn gc_strip_paren_expr(e: syntax.SynExpr) -> syntax.SynExpr {
+    match e {
+        syntax.SynExpr.Paren { expr, .. } => gc_strip_paren_expr(expr)
+        _ => e
+    }
+}
+
+fn gc_strip_paren_pat(p: syntax.SynPat) -> syntax.SynPat {
+    match p {
+        syntax.SynPat.Paren { pat, .. } => gc_strip_paren_pat(pat)
+        _ => p
+    }
+}
+
+enum GcNameofResult {
+    SingleIdent { name: str }
+    LongIdent { long_ident: Vec<syntax.Ident> }
+}
+
+fn gc_visit_nameof_result(r: GcNameofResult) -> FileContentEntry {
+    match r {
+        GcNameofResult.SingleIdent { name } => FileContentEntry.ModuleName { name: name.clone() },
+        GcNameofResult.LongIdent { long_ident } => FileContentEntry.PrefixedIdentifier {
+            path: long_ident_to_path(false, long_ident)
+        }
+    }
+}
+
+fn gc_try_nameof_expr(e: syntax.SynExpr) -> Option<GcNameofResult> {
+    match e {
+        syntax.SynExpr.App { flag, is_infix, func_expr, arg_expr, .. } => {
+            let atomic_flag_ok = match flag {
+                syntax.ExprAtomicFlag.NonAtomic => true
+                _ => false
+            }
+            if !atomic_flag_ok || is_infix {
+                return .None
+            }
+            match func_expr {
+                syntax.SynExpr.Ident { ident } => {
+                    if ident.id_text != "nameof" {
+                        return .None
+                    }
+                }
+                _ => return .None
+            }
+            let stripped = gc_strip_paren_expr(arg_expr)
+            match stripped {
+                syntax.SynExpr.Ident { ident } => .Some(GcNameofResult.SingleIdent {
+                    name: ident.id_text
+                }),
+                syntax.SynExpr.LongIdent { long_dot_id, .. } => match long_dot_id {
+                    syntax.SynLongIdent.SynLongIdent { id, .. } => {
+                        if id.len() == 0u64 {
+                            .None
+                        } else if id.len() == 1u64 {
+                            .Some(GcNameofResult.SingleIdent {
+                                name: id[0u64].id_text.clone()
+                            })
+                        } else {
+                            .Some(GcNameofResult.LongIdent { long_ident: id })
+                        }
+                    }
+                },
+                _ => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+fn gc_try_nameof_pat(p: syntax.SynPat) -> Option<GcNameofResult> {
+    match p {
+        syntax.SynPat.LongIdent {
+            long_dot_id
+            typar_decls
+            arg_pats
+            ..
+        } => {
+            let is_nameof = match long_dot_id {
+                syntax.SynLongIdent.SynLongIdent { id, .. } => {
+                    id.len() == 1u64 && id[0u64].id_text == "nameof"
+                }
+            }
+            let no_typars = match typar_decls {
+                .None => true
+                .Some(_) => false
+            }
+            if !is_nameof || !no_typars {
+                return .None
+            }
+            let arg_pat_opt: Option<syntax.SynPat> = match arg_pats {
+                syntax.SynArgPats.Pats { pats } => {
+                    if pats.len() == 1u64 {
+                        let one = pats[0u64].clone()
+                        .Some(one)
+                    } else {
+                        .None
+                    }
+                }
+                _ => .None
+            }
+            let module_name_pat = match arg_pat_opt {
+                .Some(p) => gc_strip_paren_pat(p),
+                .None => return .None
+            }
+            match module_name_pat {
+                syntax.SynPat.LongIdent {
+                    long_dot_id
+                    extra_id
+                    typar_decls
+                    arg_pats
+                    accessibility
+                    ..
+                } => {
+                    let extra_none = match extra_id {
+                        .None => true
+                        .Some(_) => false
+                    }
+                    let typars_none = match typar_decls {
+                        .None => true
+                        .Some(_) => false
+                    }
+                    let access_none = match accessibility {
+                        .None => true
+                        .Some(_) => false
+                    }
+                    let no_args = match arg_pats {
+                        syntax.SynArgPats.Pats { pats } => pats.len() == 0u64
+                        _ => false
+                    }
+                    if !extra_none || !typars_none || !access_none || !no_args {
+                        return .None
+                    }
+                    match long_dot_id {
+                        syntax.SynLongIdent.SynLongIdent { id, .. } => {
+                            if id.len() == 0u64 {
+                                .None
+                            } else if id.len() == 1u64 {
+                                .Some(GcNameofResult.SingleIdent {
+                                    name: id[0u64].id_text.clone()
+                                })
+                            } else {
+                                .Some(GcNameofResult.LongIdent { long_ident: id })
+                            }
+                        }
+                    }
+                }
+                _ => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+pub fn visit_syn_expr(e: syntax.SynExpr) -> Vec<FileContentEntry> {
+    match gc_try_nameof_expr(e.clone()) {
+        .Some(r) => {
+            let out = Vec.with_capacity<FileContentEntry>(1u64)
+            out.push(gc_visit_nameof_result(r))
+            return out
+        }
+        .None => ()
+    }
+    match e {
+        syntax.SynExpr.Const { constant, .. } => visit_syn_const(constant),
+        syntax.SynExpr.Paren { expr, .. } => visit_syn_expr(expr),
+        syntax.SynExpr.Quote { operator, quoted_expr, .. } => {
+            let out = visit_syn_expr(operator)
+            gc_extend(mut out, visit_syn_expr(quoted_expr))
+            out
+        }
+        syntax.SynExpr.Typed { expr, target_type, .. } => {
+            let out = visit_syn_expr(expr)
+            gc_extend(mut out, visit_syn_type(target_type))
+            out
+        }
+        syntax.SynExpr.Tuple { exprs, .. } => visit_all_exprs(exprs),
+        syntax.SynExpr.AnonRecd { copy_info, record_fields, .. } => {
+            let out = Vec.new<FileContentEntry>()
+            match copy_info {
+                .Some((cp, _)) => {
+                    let cp_expr = cp.get()
+                    gc_extend(mut out, visit_syn_expr(cp_expr))
+                }
+                .None => ()
+            }
+            for field in record_fields {
+                match field {
+                    syntax.SynExprAnonRecordFieldOrSpread.Field { field: f, .. } => match f {
+                        syntax.SynExprAnonRecordField.SynExprAnonRecordField { expr, .. } => {
+                            gc_extend(mut out, visit_syn_expr(expr))
+                        }
+                    },
+                    syntax.SynExprAnonRecordFieldOrSpread.Spread { spread, .. } => match spread {
+                        syntax.SynExprSpread.SynExprSpread { expr, .. } => {
+                            gc_extend(mut out, visit_syn_expr(expr))
+                        }
+                    },
+                }
+            }
+            out
+        }
+        syntax.SynExpr.ArrayOrList { exprs, .. } => visit_all_exprs(exprs),
+        syntax.SynExpr.Record { base_info, copy_info, record_fields, .. } => {
+            let field_nodes = Vec.new<FileContentEntry>()
+            for field_or_spread in record_fields {
+                match field_or_spread {
+                    syntax.SynExprRecordFieldOrSpread.Field { field, .. } => match field {
+                        syntax.SynExprRecordField.SynExprRecordField {
+                            field_name
+                            expr
+                            ..
+                        } => {
+                            match field_name {
+                                (si, _) => {
+                                    gc_extend(mut field_nodes, visit_syn_long_ident_entries(si))
+                                }
+                            }
+                            match expr {
+                                .Some(ex) => gc_extend(mut field_nodes, visit_syn_expr(ex))
+                                .None => ()
+                            }
+                        }
+                    },
+                    syntax.SynExprRecordFieldOrSpread.Spread { spread, .. } => match spread {
+                        syntax.SynExprSpread.SynExprSpread { expr, .. } => {
+                            gc_extend(mut field_nodes, visit_syn_expr(expr))
+                        }
+                    },
+                }
+            }
+            let base_opt: Option<syntax.SynType> = match base_info {
+                .Some((t, _e, _r1, _sep, _r2)) => .Some(t.clone())
+                .None => .None
+            }
+            let base_expr_opt: Option<Box<syntax.SynExpr>> = match base_info {
+                .Some((_t, e, _r1, _sep, _r2)) => .Some(e.clone())
+                .None => .None
+            }
+            let copy_expr_opt: Option<Box<syntax.SynExpr>> = match copy_info {
+                .Some((e, _)) => .Some(e.clone())
+                .None => .None
+            }
+            let out = Vec.new<FileContentEntry>()
+            match base_opt {
+                .Some(t) => match copy_expr_opt {
+                    .None => match base_expr_opt {
+                        .Some(e) => {
+                            gc_extend(mut out, visit_syn_type(t))
+                            let ex = e.get()
+                            gc_extend(mut out, visit_syn_expr(ex))
+                            gc_extend(mut out, field_nodes)
+                        }
+                        .None => gc_extend(mut out, field_nodes)
+                    }
+                    .Some(_) => gc_extend(mut out, field_nodes)
+                },
+                .None => match copy_expr_opt {
+                    .Some(e) => {
+                        let ex = e.get()
+                        gc_extend(mut out, visit_syn_expr(ex))
+                        gc_extend(mut out, field_nodes)
+                    }
+                    .None => gc_extend(mut out, field_nodes)
+                },
+            }
+            out
+        }
+        syntax.SynExpr.New { target_type, expr, .. } => {
+            let out = visit_syn_type(target_type)
+            gc_extend(mut out, visit_syn_expr(expr))
+            out
+        }
+        syntax.SynExpr.ObjExpr {
+            obj_type
+            arg_options
+            bindings
+            members
+            extra_impls
+            ..
+        } => {
+            let out = visit_syn_type(obj_type)
+            match arg_options {
+                .Some((boxed, _)) => {
+                    let arg_expr = boxed.get()
+                    gc_extend(mut out, visit_syn_expr(arg_expr))
+                }
+                .None => ()
+            }
+            for b in bindings {
+                gc_extend(mut out, visit_syn_binding(b))
+            }
+            let ms = members.get()
+            for m in ms {
+                gc_extend(mut out, visit_syn_member_defn(move m.clone()))
+            }
+            let es = extra_impls.get()
+            for imp in es {
+                gc_extend(mut out, visit_syn_interface_impl(imp))
+            }
+            out
+        }
+        syntax.SynExpr.While { while_expr, do_expr, .. } => {
+            let out = visit_syn_expr(while_expr)
+            gc_extend(mut out, visit_syn_expr(do_expr))
+            out
+        }
+        syntax.SynExpr.For { ident_body, to_body, do_body, .. } => {
+            let out = visit_syn_expr(ident_body)
+            gc_extend(mut out, visit_syn_expr(to_body))
+            gc_extend(mut out, visit_syn_expr(do_body))
+            out
+        }
+        syntax.SynExpr.ForEach { pat, enum_expr, body_expr, .. } => {
+            let out = visit_syn_pat(pat)
+            gc_extend(mut out, visit_syn_expr(enum_expr))
+            gc_extend(mut out, visit_syn_expr(body_expr))
+            out
+        }
+        syntax.SynExpr.ArrayOrListComputed { expr, .. } => visit_syn_expr(expr),
+        syntax.SynExpr.IndexRange { expr1, expr2, .. } => {
+            let out = Vec.new<FileContentEntry>()
+            match expr1 {
+                .Some(e) => gc_extend(mut out, visit_syn_expr(e))
+                .None => ()
+            }
+            match expr2 {
+                .Some(e) => gc_extend(mut out, visit_syn_expr(e))
+                .None => ()
+            }
+            out
+        }
+        syntax.SynExpr.IndexFromEnd { expr, .. } => visit_syn_expr(expr),
+        syntax.SynExpr.ComputationExpr { expr, .. } => visit_syn_expr(expr),
+        syntax.SynExpr.Lambda { args, body, .. } => {
+            let out = visit_syn_simple_pats(args)
+            gc_extend(mut out, visit_syn_expr(body))
+            out
+        }
+        syntax.SynExpr.DotLambda { expr, .. } => visit_syn_expr(expr),
+        syntax.SynExpr.MatchLambda { match_clauses, .. } => visit_syn_match_clauses(match_clauses),
+        syntax.SynExpr.Match { expr, clauses, .. } => {
+            let out = visit_syn_expr(expr)
+            gc_extend(mut out, visit_syn_match_clauses(clauses))
+            out
+        }
+        syntax.SynExpr.Do { expr, .. } => visit_syn_expr(expr),
+        syntax.SynExpr.Assert { expr, .. } => visit_syn_expr(expr),
+        syntax.SynExpr.App { func_expr, arg_expr, .. } => {
+            let out = visit_syn_expr(func_expr)
+            gc_extend(mut out, visit_syn_expr(arg_expr))
+            out
+        }
+        syntax.SynExpr.TypeApp { expr, type_args, .. } => {
+            let out = visit_syn_expr(expr)
+            gc_extend(mut out, visit_all_types(type_args))
+            out
+        }
+        syntax.SynExpr.TryWith { try_expr, with_cases, .. } => {
+            let out = visit_syn_expr(try_expr)
+            gc_extend(mut out, visit_syn_match_clauses(with_cases))
+            out
+        }
+        syntax.SynExpr.TryFinally { try_expr, finally_expr, .. } => {
+            let out = visit_syn_expr(try_expr)
+            gc_extend(mut out, visit_syn_expr(finally_expr))
+            out
+        }
+        syntax.SynExpr.Lazy { expr, .. } => visit_syn_expr(expr),
+        syntax.SynExpr.Sequential { .. } => {
+            let exprs = syntax.flatten_sequentials(e)
+            visit_all_exprs(exprs)
+        }
+        syntax.SynExpr.IfThenElse { if_expr, then_expr, else_expr, .. } => {
+            let out = visit_syn_expr(if_expr)
+            gc_extend(mut out, visit_syn_expr(then_expr))
+            match else_expr {
+                .Some(e) => gc_extend(mut out, visit_syn_expr(e))
+                .None => ()
+            }
+            out
+        }
+        syntax.SynExpr.Typar { .. } | syntax.SynExpr.Ident { .. } => Vec.new<FileContentEntry>(),
+        syntax.SynExpr.LongIdent { long_dot_id, .. } => visit_syn_long_ident_entries(long_dot_id),
+        syntax.SynExpr.LongIdentSet { long_dot_id, expr, .. } => {
+            let out = visit_syn_long_ident_entries(long_dot_id)
+            gc_extend(mut out, visit_syn_expr(expr))
+            out
+        }
+        syntax.SynExpr.DotGet { expr, long_dot_id, .. } => {
+            let out = visit_syn_long_ident_entries(long_dot_id)
+            gc_extend(mut out, visit_syn_expr(expr))
+            out
+        }
+        syntax.SynExpr.DotSet { target_expr, long_dot_id, rhs_expr, .. } => {
+            let out = visit_syn_expr(target_expr)
+            gc_extend(mut out, visit_syn_long_ident_entries(long_dot_id))
+            gc_extend(mut out, visit_syn_expr(rhs_expr))
+            out
+        }
+        syntax.SynExpr.Set { target_expr, rhs_expr, .. } => {
+            let out = visit_syn_expr(target_expr)
+            gc_extend(mut out, visit_syn_expr(rhs_expr))
+            out
+        }
+        syntax.SynExpr.DotIndexedGet { object_expr, index_args, .. } => {
+            let out = visit_syn_expr(object_expr)
+            gc_extend(mut out, visit_syn_expr(index_args))
+            out
+        }
+        syntax.SynExpr.DotIndexedSet {
+            object_expr
+            index_args
+            value_expr
+            ..
+        } => {
+            let out = visit_syn_expr(object_expr)
+            gc_extend(mut out, visit_syn_expr(index_args))
+            gc_extend(mut out, visit_syn_expr(value_expr))
+            out
+        }
+        syntax.SynExpr.NamedIndexedPropertySet { long_dot_id, expr1, expr2, .. } => {
+            let out = visit_syn_long_ident_entries(long_dot_id)
+            gc_extend(mut out, visit_syn_expr(expr1))
+            gc_extend(mut out, visit_syn_expr(expr2))
+            out
+        }
+        syntax.SynExpr.DotNamedIndexedPropertySet {
+            target_expr
+            long_dot_id
+            arg_expr
+            rhs_expr
+            ..
+        } => {
+            let out = visit_syn_long_ident_entries(long_dot_id)
+            gc_extend(mut out, visit_syn_expr(target_expr))
+            gc_extend(mut out, visit_syn_expr(arg_expr))
+            gc_extend(mut out, visit_syn_expr(rhs_expr))
+            out
+        }
+        syntax.SynExpr.TypeTest { expr, target_type, .. } => {
+            let out = visit_syn_expr(expr)
+            gc_extend(mut out, visit_syn_type(target_type))
+            out
+        }
+        syntax.SynExpr.Upcast { expr, target_type, .. }
+        | syntax.SynExpr.Downcast { expr, target_type, .. } => {
+            let out = visit_syn_expr(expr)
+            gc_extend(mut out, visit_syn_type(target_type))
+            out
+        }
+        syntax.SynExpr.InferredUpcast { expr, .. }
+        | syntax.SynExpr.InferredDowncast { expr, .. } => visit_syn_expr(expr),
+        syntax.SynExpr.Null { .. } => Vec.new<FileContentEntry>(),
+        syntax.SynExpr.AddressOf { expr, .. } => visit_syn_expr(expr),
+        syntax.SynExpr.TraitCall { support_tys, trait_sig, arg_expr, .. } => {
+            let out = visit_syn_type(support_tys)
+            gc_extend(mut out, visit_syn_member_sig(trait_sig))
+            gc_extend(mut out, visit_syn_expr(arg_expr))
+            out
+        }
+        syntax.SynExpr.JoinIn { lhs_expr, rhs_expr, .. } => {
+            let out = visit_syn_expr(lhs_expr)
+            gc_extend(mut out, visit_syn_expr(rhs_expr))
+            out
+        }
+        syntax.SynExpr.ImplicitZero { .. } => Vec.new<FileContentEntry>(),
+        syntax.SynExpr.SequentialOrImplicitYield { expr1, expr2, .. } => {
+            let out = visit_syn_expr(expr1)
+            gc_extend(mut out, visit_syn_expr(expr2))
+            out
+        }
+        syntax.SynExpr.YieldOrReturn { expr, .. } => visit_syn_expr(expr),
+        syntax.SynExpr.YieldOrReturnFrom { expr, .. } => visit_syn_expr(expr),
+        syntax.SynExpr.LetOrUse(let_or_use) => {
+            let out = Vec.new<FileContentEntry>()
+            match let_or_use {
+                syntax.SynLetOrUse { bindings, body, .. } => {
+                    for b in bindings {
+                        gc_extend(mut out, visit_syn_binding(b))
+                    }
+                    gc_extend(mut out, visit_syn_expr(body))
+                }
+            }
+            out
+        }
+        syntax.SynExpr.MatchBang { expr, clauses, .. } => {
+            let out = visit_syn_expr(expr)
+            gc_extend(mut out, visit_syn_match_clauses(clauses))
+            out
+        }
+        syntax.SynExpr.DoBang { expr, .. } => visit_syn_expr(expr),
+        syntax.SynExpr.WhileBang { while_expr, do_expr, .. } => {
+            let out = visit_syn_expr(while_expr)
+            gc_extend(mut out, visit_syn_expr(do_expr))
+            out
+        }
+        syntax.SynExpr.LibraryOnlyILAssembly {
+            type_args
+            args
+            ret_ty
+            ..
+        } => {
+            let out = Vec.new<FileContentEntry>()
+            for a in args {
+                gc_extend(mut out, visit_syn_expr(a))
+            }
+            gc_extend(mut out, visit_all_types(type_args))
+            gc_extend(mut out, visit_all_types(ret_ty))
+            out
+        }
+        syntax.SynExpr.LibraryOnlyStaticOptimization {
+            constraints
+            expr
+            optimized_expr
+            ..
+        } => {
+            let out = Vec.new<FileContentEntry>()
+            for c in constraints {
+                match c {
+                    syntax.SynStaticOptimizationConstraint.WhenTyparTyconEqualsTycon { rhs_type, .. } => {
+                        gc_extend(mut out, visit_syn_type(rhs_type))
+                    }
+                    _ => ()
+                }
+            }
+            gc_extend(mut out, visit_syn_expr(expr))
+            gc_extend(mut out, visit_syn_expr(optimized_expr))
+            out
+        }
+        syntax.SynExpr.LibraryOnlyUnionCaseFieldGet { expr, long_id, .. } => {
+            let out = visit_long_ident_entries(long_id)
+            gc_extend(mut out, visit_syn_expr(expr))
+            out
+        }
+        syntax.SynExpr.LibraryOnlyUnionCaseFieldSet { expr, long_id, rhs_expr, .. } => {
+            let out = visit_long_ident_entries(long_id)
+            gc_extend(mut out, visit_syn_expr(expr))
+            gc_extend(mut out, visit_syn_expr(rhs_expr))
+            out
+        }
+        syntax.SynExpr.ArbitraryAfterError { .. }
+        | syntax.SynExpr.FromParseError { .. }
+        | syntax.SynExpr.DiscardAfterMissingQualificationAfterDot { .. } => {
+            Vec.new<FileContentEntry>()
+        }
+        syntax.SynExpr.Fixed { expr, .. } => visit_syn_expr(expr),
+        syntax.SynExpr.InterpolatedString { contents, .. } => {
+            let out = Vec.new<FileContentEntry>()
+            for part in contents {
+                match part {
+                    syntax.SynInterpolatedStringPart.FillExpr { fill_expr, .. } => {
+                        gc_extend(mut out, visit_syn_expr(fill_expr))
+                    }
+                    _ => ()
+                }
+            }
+            out
+        }
+        syntax.SynExpr.DebugPoint { inner_expr, .. } => visit_syn_expr(inner_expr),
+        syntax.SynExpr.Dynamic { func_expr, arg_expr, .. } => {
+            let out = visit_syn_expr(func_expr)
+            gc_extend(mut out, visit_syn_expr(arg_expr))
+            out
+        }
+    }
+}
+
+fn visit_all_exprs(exprs: Vec<syntax.SynExpr>) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    for e in exprs {
+        gc_extend(mut out, visit_syn_expr(e))
+    }
+    out
+}
+
+fn visit_syn_match_clauses(clauses: Vec<syntax.SynMatchClause>) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    for c in clauses {
+        gc_extend(mut out, visit_syn_match_clause(c))
+    }
+    out
+}
+
+pub fn visit_syn_match_clause(clause: syntax.SynMatchClause) -> Vec<FileContentEntry> {
+    match clause {
+        syntax.SynMatchClause.SynMatchClause {
+            pat
+            when_expr
+            result_expr
+            ..
+        } => {
+            let out = visit_syn_pat(pat)
+            match when_expr {
+                .Some(e) => gc_extend(mut out, visit_syn_expr(e))
+                .None => ()
+            }
+            gc_extend(mut out, visit_syn_expr(result_expr))
+            out
+        }
+    }
+}
+
+pub fn visit_syn_pat(p: syntax.SynPat) -> Vec<FileContentEntry> {
+    match gc_try_nameof_pat(p.clone()) {
+        .Some(r) => {
+            let out = Vec.with_capacity<FileContentEntry>(1u64)
+            out.push(gc_visit_nameof_result(r))
+            return out
+        }
+        .None => ()
+    }
+    match p {
+        syntax.SynPat.Paren { pat, .. } => visit_syn_pat(pat),
+        syntax.SynPat.Typed { pat, target_type, .. } => {
+            let out = visit_syn_pat(pat)
+            gc_extend(mut out, visit_syn_type(target_type))
+            out
+        }
+        syntax.SynPat.Const { constant, .. } => visit_syn_const(constant),
+        syntax.SynPat.Wild { .. } => Vec.new<FileContentEntry>(),
+        syntax.SynPat.Named { .. } => Vec.new<FileContentEntry>(),
+        syntax.SynPat.Attrib { pat, attributes, .. } => {
+            let out = visit_syn_attributes(attributes)
+            gc_extend(mut out, visit_syn_pat(pat))
+            out
+        }
+        syntax.SynPat.Or { lhs_pat, rhs_pat, .. } => {
+            let out = visit_syn_pat(lhs_pat)
+            gc_extend(mut out, visit_syn_pat(rhs_pat))
+            out
+        }
+        syntax.SynPat.ListCons { lhs_pat, rhs_pat, .. } => {
+            let out = visit_syn_pat(lhs_pat)
+            gc_extend(mut out, visit_syn_pat(rhs_pat))
+            out
+        }
+        syntax.SynPat.Ands { pats, .. } => visit_all_pats(pats),
+        syntax.SynPat.As { lhs_pat, rhs_pat, .. } => {
+            let out = visit_syn_pat(lhs_pat)
+            gc_extend(mut out, visit_syn_pat(rhs_pat))
+            out
+        }
+        syntax.SynPat.LongIdent {
+            long_dot_id
+            typar_decls
+            arg_pats
+            ..
+        } => {
+            let out = visit_syn_long_ident_entries(long_dot_id)
+            match typar_decls {
+                .Some(vtd) => gc_extend(mut out, visit_syn_val_typar_decls(vtd))
+                .None => ()
+            }
+            gc_extend(mut out, visit_syn_arg_pats(arg_pats))
+            out
+        }
+        syntax.SynPat.Tuple { element_pats, .. } => visit_all_pats(element_pats),
+        syntax.SynPat.ArrayOrList { element_pats, .. } => visit_all_pats(element_pats),
+        syntax.SynPat.Record { field_pats, .. } => {
+            let out = Vec.new<FileContentEntry>()
+            for f in field_pats {
+                match f {
+                    syntax.NamePatPairField.NamePatPairField { pat, .. } => {
+                        gc_extend(mut out, visit_syn_pat(pat))
+                    }
+                }
+            }
+            out
+        }
+        syntax.SynPat.Null { .. } | syntax.SynPat.OptionalVal { .. } => Vec.new<FileContentEntry>(),
+        syntax.SynPat.IsInst { pat, .. } => visit_syn_type(pat),
+        syntax.SynPat.QuoteExpr { expr, .. } => visit_syn_expr(expr),
+        syntax.SynPat.InstanceMember { .. } => Vec.new<FileContentEntry>(),
+        syntax.SynPat.FromParseError { .. } => Vec.new<FileContentEntry>(),
+    }
+}
+
+fn visit_all_pats(pats: Vec<syntax.SynPat>) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    for p in pats {
+        gc_extend(mut out, visit_syn_pat(p))
+    }
+    out
+}
+
+pub fn visit_syn_arg_pats(arg_pat: syntax.SynArgPats) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    match arg_pat {
+        syntax.SynArgPats.Pats { pats } => {
+            for p in pats {
+                gc_extend(mut out, visit_syn_pat(p))
+            }
+        }
+        syntax.SynArgPats.NamePatPairs { pats, .. } => {
+            for f in pats {
+                match f {
+                    syntax.NamePatPairField.NamePatPairField { pat, .. } => {
+                        gc_extend(mut out, visit_syn_pat(pat))
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn visit_syn_simple_pat(pat: syntax.SynSimplePat) -> Vec<FileContentEntry> {
+    match pat {
+        syntax.SynSimplePat.Id { .. } => Vec.new<FileContentEntry>(),
+        syntax.SynSimplePat.Attrib { pat, attributes, .. } => {
+            let out = visit_syn_simple_pat(pat)
+            gc_extend(mut out, visit_syn_attributes(attributes))
+            out
+        }
+        syntax.SynSimplePat.Typed { pat, target_type, .. } => {
+            let out = visit_syn_simple_pat(pat)
+            gc_extend(mut out, visit_syn_type(target_type))
+            out
+        }
+    }
+}
+
+pub fn visit_syn_simple_pats(pats: syntax.SynSimplePats) -> Vec<FileContentEntry> {
+    match pats {
+        syntax.SynSimplePats.SimplePats { pats, .. } => {
+            let out = Vec.new<FileContentEntry>()
+            for p in pats {
+                gc_extend(mut out, visit_syn_simple_pat(p))
+            }
+            out
+        }
+    }
+}
+
+pub fn visit_syn_binding_return_info(info: syntax.SynBindingReturnInfo) -> Vec<FileContentEntry> {
+    match info {
+        syntax.SynBindingReturnInfo.SynBindingReturnInfo { type_name, attributes, .. } => {
+            let out = visit_syn_attributes(attributes)
+            gc_extend(mut out, visit_syn_type(type_name))
+            out
+        }
+    }
+}
+
+pub fn visit_syn_binding(binding: syntax.SynBinding) -> Vec<FileContentEntry> {
+    match binding {
+        syntax.SynBinding.SynBinding {
+            attributes
+            head_pat
+            return_info
+            expr
+            ..
+        } => {
+            let out = visit_syn_attributes(attributes)
+            match head_pat {
+                syntax.SynPat.LongIdent { arg_pats: syntax.SynArgPats.Pats { pats }, .. } => {
+                    for p in pats {
+                        gc_extend(mut out, visit_syn_pat(p))
+                    }
+                }
+                _ => gc_extend(mut out, visit_syn_pat(head_pat)),
+            }
+            match return_info {
+                .Some(ri) => gc_extend(mut out, visit_syn_binding_return_info(ri))
+                .None => ()
+            }
+            gc_extend(mut out, visit_syn_expr(expr))
+            out
+        }
+    }
+}
+
+pub fn visit_syn_member_sig(ms: syntax.SynMemberSig) -> Vec<FileContentEntry> {
+    match ms {
+        syntax.SynMemberSig.Member { member_sig, .. } => visit_syn_val_sig(member_sig),
+        syntax.SynMemberSig.Interface { interface_type, .. } => visit_syn_type(interface_type),
+        syntax.SynMemberSig.Inherit { inherited_type, .. } => visit_syn_type(inherited_type),
+        syntax.SynMemberSig.ValField { field, .. } => visit_syn_field(field),
+        syntax.SynMemberSig.NestedType { .. } => Vec.new<FileContentEntry>(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FileContentMapping: module declarations and file-level content
+// ---------------------------------------------------------------------------
+
+fn gc_collect_impl_decls(decls: Vec<syntax.SynModuleDecl>) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    for d in decls {
+        gc_extend(mut out, visit_syn_module_decl(d))
+    }
+    out
+}
+
+fn gc_collect_sig_decls(move decls: Vec<syntax.SynModuleSigDecl>) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    for d in move decls {
+        gc_extend(mut out, visit_syn_module_sig_decl(move d))
+    }
+    out
+}
+
+pub fn visit_syn_module_decl(decl: syntax.SynModuleDecl) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    match decl {
+        syntax.SynModuleDecl.Open { target, .. } => match target {
+            syntax.SynOpenDeclTarget.ModuleOrNamespace { long_id, .. } => {
+                out.push(FileContentEntry.OpenStatement {
+                    path: syn_long_ident_to_path(false, long_id)
+                })
+            }
+            syntax.SynOpenDeclTarget.Type { type_name, .. } => {
+                gc_extend(mut out, visit_syn_type(type_name))
+            }
+        },
+        syntax.SynModuleDecl.Attributes { attributes, .. } => {
+            gc_extend(mut out, visit_syn_attributes(attributes))
+        }
+        syntax.SynModuleDecl.Expr { expr, .. } => {
+            gc_extend(mut out, visit_syn_expr(expr))
+        }
+        syntax.SynModuleDecl.NestedModule { module_info, decls, .. } => {
+            let ids = gc_component_long_ident(module_info.clone())
+            let attrs = gc_component_attrs(module_info.clone())
+            let nested = gc_collect_impl_decls(decls)
+            if ids.len() == 1u64 {
+                let ident = ids[0u64].clone()
+                gc_extend(mut out, visit_syn_attributes(attrs))
+                out.push(FileContentEntry.NestedModule {
+                    name: ident.id_text.clone()
+                    nested_content: nested
+                })
+            }
+        }
+        syntax.SynModuleDecl.Let { bindings, .. } => {
+            for b in bindings {
+                gc_extend(mut out, visit_syn_binding(b))
+            }
+        }
+        syntax.SynModuleDecl.Types { type_defns, .. } => {
+            for r in type_defns {
+                let td = r.get()
+                gc_extend(mut out, visit_syn_type_defn(td))
+            }
+        }
+        syntax.SynModuleDecl.HashDirective { .. } => ()
+        syntax.SynModuleDecl.ModuleAbbrev { long_id, .. } => {
+            gc_extend(mut out, visit_long_ident_for_module_abbrev(long_id))
+        }
+        syntax.SynModuleDecl.NamespaceFragment { .. } => ()
+        syntax.SynModuleDecl.Exception { exn_defn, .. } => {
+            let exn = exn_defn.get()
+            match exn {
+                syntax.SynExceptionDefn.SynExceptionDefn { exn_repr, members, .. } => match exn_repr {
+                    syntax.SynExceptionDefnRepr.SynExceptionDefnRepr {
+                        attributes
+                        case_name
+                        long_id
+                        ..
+                    } => {
+                        gc_extend(mut out, visit_syn_attributes(attributes))
+                        gc_extend(mut out, visit_syn_union_case(case_name))
+                        match long_id {
+                            .Some(lid) => gc_extend(mut out, visit_long_ident_entries(lid))
+                            .None => ()
+                        }
+                        for m in move members.clone() {
+                            gc_extend(mut out, visit_syn_member_defn(move m))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn visit_syn_module_sig_decl(move decl: syntax.SynModuleSigDecl) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    match decl {
+        syntax.SynModuleSigDecl.Open { target, .. } => match target {
+            syntax.SynOpenDeclTarget.ModuleOrNamespace { long_id, .. } => {
+                out.push(FileContentEntry.OpenStatement {
+                    path: syn_long_ident_to_path(false, long_id)
+                })
+            }
+            syntax.SynOpenDeclTarget.Type { type_name, .. } => {
+                gc_extend(mut out, visit_syn_type(type_name))
+            }
+        },
+        syntax.SynModuleSigDecl.NestedModule { module_info, module_decls, .. } => {
+            let ids = gc_component_long_ident(module_info.clone())
+            let attrs = gc_component_attrs(module_info.clone())
+            let nested = gc_collect_sig_decls(move module_decls)
+            if ids.len() == 1u64 {
+                let ident = ids[0u64].clone()
+                gc_extend(mut out, visit_syn_attributes(attrs))
+                out.push(FileContentEntry.NestedModule {
+                    name: ident.id_text.clone()
+                    nested_content: nested
+                })
+            }
+        }
+        syntax.SynModuleSigDecl.ModuleAbbrev { long_id, .. } => {
+            gc_extend(mut out, visit_long_ident_for_module_abbrev(long_id))
+        }
+        syntax.SynModuleSigDecl.Val { val_sig, .. } => {
+            gc_extend(mut out, visit_syn_val_sig(val_sig))
+        }
+        syntax.SynModuleSigDecl.Types { types, .. } => {
+            let ts = types.get()
+            for t in ts {
+                gc_extend(mut out, visit_syn_type_defn_sig(t))
+            }
+        }
+        syntax.SynModuleSigDecl.Exception { exn_sig, .. } => match exn_sig {
+            syntax.SynExceptionSig.SynExceptionSig { exn_repr, members, .. } => match exn_repr {
+                syntax.SynExceptionDefnRepr.SynExceptionDefnRepr {
+                    attributes
+                    case_name
+                    long_id
+                    ..
+                } => {
+                    gc_extend(mut out, visit_syn_attributes(attributes))
+                    gc_extend(mut out, visit_syn_union_case(case_name))
+                    match long_id {
+                        .Some(lid) => gc_extend(mut out, visit_long_ident_entries(lid))
+                        .None => ()
+                    }
+                    for m in members {
+                        gc_extend(mut out, visit_syn_member_sig(m))
+                    }
+                }
+            }
+        },
+        syntax.SynModuleSigDecl.HashDirective { .. }
+        | syntax.SynModuleSigDecl.NamespaceFragment(_) => ()
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic TypeDeclaration markers for graph_trie integration
+// ---------------------------------------------------------------------------
+
+fn gc_impl_exposure_markers(decls: Vec<syntax.SynModuleDecl>) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    for d in decls {
+        match d {
+            syntax.SynModuleDecl.Types { type_defns, .. } => {
+                for r in type_defns {
+                    let td = r.get()
+                    let name = gc_type_defn_name(td)
+                    out.push(FileContentEntry.TypeDeclaration { name })
+                }
+            }
+            syntax.SynModuleDecl.Exception { exn_defn, .. } => {
+                let exn = exn_defn.get()
+                match exn {
+                    syntax.SynExceptionDefn.SynExceptionDefn { exn_repr, .. } => {
+                        let name = gc_exn_repr_case_name(exn_repr)
+                        out.push(FileContentEntry.TypeDeclaration { name })
+                    }
+                }
+            }
+            syntax.SynModuleDecl.NestedModule { module_info, .. } => {
+                let attrs = gc_component_attrs(module_info.clone())
+                if gc_is_auto_open(attrs) {
+                    let ids = gc_component_long_ident(module_info)
+                    out.push(FileContentEntry.TypeDeclaration {
+                        name: gc_last_ident_text(ids)
+                    })
+                }
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+fn gc_sig_exposure_markers(decls: Vec<syntax.SynModuleSigDecl>) -> Vec<FileContentEntry> {
+    let out = Vec.new<FileContentEntry>()
+    for d in decls {
+        match d {
+            syntax.SynModuleSigDecl.Types { types, .. } => {
+                let ts = types.get()
+                for t in ts {
+                    let name = gc_type_defn_sig_name(t)
+                    out.push(FileContentEntry.TypeDeclaration { name })
+                }
+            }
+            syntax.SynModuleSigDecl.Exception { exn_sig, .. } => match exn_sig {
+                syntax.SynExceptionSig.SynExceptionSig { exn_repr, .. } => {
+                    let name = gc_exn_repr_case_name(exn_repr)
+                    out.push(FileContentEntry.TypeDeclaration { name })
+                }
+            },
+            syntax.SynModuleSigDecl.NestedModule { module_info, .. } => {
+                let attrs = gc_component_attrs(module_info.clone())
+                if gc_is_auto_open(attrs) {
+                    let ids = gc_component_long_ident(module_info)
+                    out.push(FileContentEntry.TypeDeclaration {
+                        name: gc_last_ident_text(ids)
+                    })
+                }
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+fn gc_markers_with_module_fallback(markers: Vec<FileContentEntry>, long_id: Vec<syntax.Ident>) -> Vec<FileContentEntry> {
+    if markers.len() == 0u64 {
+        let out = Vec.with_capacity<FileContentEntry>(1u64)
+        out.push(FileContentEntry.TypeDeclaration { name: gc_last_ident_text(long_id) })
+        out
+    } else {
+        markers
+    }
+}
+
+fn gc_prepend_entries(prefix: Vec<FileContentEntry>, content: Vec<FileContentEntry>) -> Vec<FileContentEntry> {
+    let out = prefix.clone()
+    gc_extend(mut out, content.clone())
+    out
+}
+
+/// Build `FileContentEntry` values for one parsed input. `idx` and `file_name`
+/// are accepted for symmetry with `FileInProject`; entries themselves do not
+/// carry file identity (the trie associates them with the file index).
+pub fn mk_file_content_for_input(idx: u32, file_name: str, input: syntax.ParsedInput) -> Vec<FileContentEntry> {
+    let _ = idx
+    let _ = file_name
+    let out = Vec.new<FileContentEntry>()
+    match input {
+        syntax.ParsedInput.SigFile(sig) => match sig {
+            syntax.ParsedSigFileInput.ParsedSigFileInput { contents, .. } => {
+                for item in contents {
+                    match item {
+                        syntax.SynModuleOrNamespaceSig.SynModuleOrNamespaceSig {
+                            long_id
+                            kind
+                            decls
+                            attribs
+                            ..
+                        } => {
+                            gc_extend(mut out, visit_syn_attributes(attribs))
+                            let ds = decls.get()
+                            match kind {
+                                syntax.SynModuleOrNamespaceKind.GlobalNamespace
+                                | syntax.SynModuleOrNamespaceKind.AnonModule => {
+                                    gc_extend(mut out, gc_collect_sig_decls(move ds))
+                                }
+                                syntax.SynModuleOrNamespaceKind.DeclaredNamespace => {
+                                    let path = long_ident_to_path(false, long_id.clone())
+                                    let markers = gc_sig_exposure_markers(ds.clone())
+                                    let decl_entries = gc_collect_sig_decls(move ds)
+                                    let content = gc_prepend_entries(markers, decl_entries)
+                                    out.push(FileContentEntry.TopLevelNamespace { path, content })
+                                }
+                                syntax.SynModuleOrNamespaceKind.NamedModule => {
+                                    let path = long_ident_to_path(false, long_id.clone())
+                                    let markers = gc_markers_with_module_fallback(
+                                        gc_sig_exposure_markers(ds.clone()),
+                                        long_id.clone(),
+                                    )
+                                    let decl_entries = gc_collect_sig_decls(move ds)
+                                    let content = gc_prepend_entries(markers, decl_entries)
+                                    out.push(FileContentEntry.TopLevelNamespace { path, content })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        syntax.ParsedInput.ImplFile(impl_file) => match impl_file {
+            syntax.ParsedImplFileInput.ParsedImplFileInput { contents, .. } => {
+                for item in contents {
+                    match item {
+                        syntax.SynModuleOrNamespace.SynModuleOrNamespace {
+                            long_id
+                            kind
+                            decls
+                            attribs
+                            ..
+                        } => {
+                            gc_extend(mut out, visit_syn_attributes(attribs))
+                            let ds = decls.get()
+                            match kind {
+                                syntax.SynModuleOrNamespaceKind.GlobalNamespace
+                                | syntax.SynModuleOrNamespaceKind.AnonModule => {
+                                    gc_extend(mut out, gc_collect_impl_decls(ds))
+                                }
+                                syntax.SynModuleOrNamespaceKind.DeclaredNamespace => {
+                                    let path = long_ident_to_path(false, long_id.clone())
+                                    let markers = gc_impl_exposure_markers(ds.clone())
+                                    let decl_entries = gc_collect_impl_decls(ds)
+                                    let content = gc_prepend_entries(markers, decl_entries)
+                                    out.push(FileContentEntry.TopLevelNamespace { path, content })
+                                }
+                                syntax.SynModuleOrNamespaceKind.NamedModule => {
+                                    let path = long_ident_to_path(false, long_id.clone())
+                                    let markers = gc_markers_with_module_fallback(
+                                        gc_impl_exposure_markers(ds.clone()),
+                                        long_id.clone(),
+                                    )
+                                    let decl_entries = gc_collect_impl_decls(ds)
+                                    let content = gc_prepend_entries(markers, decl_entries)
+                                    out.push(FileContentEntry.TopLevelNamespace { path, content })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+    out
+}
+
+/// Reference `FileContentMapping.mkFileContent`, plus synthetic type markers and
+/// full-path named modules for integration with `graph_trie.blood`.
+pub fn mk_file_content(file: FileInProject) -> Vec<FileContentEntry> {
+    mk_file_content_for_input(file.idx, file.file_name.clone(), file.parsed_input.clone())
+}

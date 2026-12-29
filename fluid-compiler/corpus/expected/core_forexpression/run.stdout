@@ -1,0 +1,10 @@
+iter 0
+init color 0 0 0
+color 0.1 0.1 0.1
+color 0.2 0.2 0.2
+iter 1
+init color 0 0 0
+color 0.1 0.1 0.1
+color 0.2 0.2 0.2
+Test Passed
+TEST PASSED OK

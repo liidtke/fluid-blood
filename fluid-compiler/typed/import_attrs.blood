@@ -1,0 +1,272 @@
+/// IL custom attribute helpers used during import: well-known attribute
+/// classification (`TypedTreeOps.Attributes.classifyILAttrib`) and nullable flag
+/// extraction (`Checking/import.fs` `Nullness` module).
+namespace typed.tt
+
+pub fn il_attribute_declaring_type_name(a: il.ILAttribute) -> str {
+    match a {
+        .Encoded { method, .. } => method.method_ref.declaring_type_ref.name.clone()
+        .Decoded { method, .. } => method.method_ref.declaring_type_ref.name.clone()
+    }
+}
+
+pub fn il_attribute_has_empty_enclosing(a: il.ILAttribute) -> bool {
+    match a {
+        .Encoded { method, .. } => method.method_ref.declaring_type_ref.enclosing.len() == 0u64
+        .Decoded { method, .. } => method.method_ref.declaring_type_ref.enclosing.len() == 0u64
+    }
+}
+
+pub fn il_attrs_have_well_known_name(attrs: Vec<il.ILAttribute>, name: str) -> bool {
+    let i = 0u64
+    while i < attrs.len() {
+        let a = attrs[i]
+        if il_attribute_has_empty_enclosing(a.clone()) &&
+           il_attribute_declaring_type_name(a.clone()) == name {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+pub fn il_attrs_have_is_unmanaged(attrs: Vec<il.ILAttribute>) -> bool {
+    il_attrs_have_well_known_name(attrs, "System.Runtime.CompilerServices.IsUnmanagedAttribute")
+}
+
+fn il_type_is_byte(ty: il.ILType) -> bool {
+    match ty {
+        .Value { spec } => {
+            if spec.type_ref.enclosing.len() != 0u64 { return false }
+            spec.type_ref.name == "System.Byte"
+        }
+        _ => false
+    }
+}
+
+fn try_parse_nullable_byte_flags(fixed_args: Vec<il.ILAttribElem>) -> Option<Vec<u8>> {
+    if fixed_args.len() != 1u64 { return Option.None }
+    match fixed_args[0u64] {
+        .Byte { value } => {
+            let out = Vec.with_capacity<u8>(1u64)
+            if value == 0u8 || value == 1u8 || value == 2u8 {
+                out.push(value)
+                Option.Some(out)
+            } else {
+                Option.None
+            }
+        }
+        .Array { elem_ty, elems } => {
+            if !il_type_is_byte(elem_ty.clone()) { return Option.None }
+            let out = Vec.with_capacity<u8>(elems.len())
+            for e in elems {
+                match e {
+                    .Byte { value } => out.push(value)
+                    _ => ()
+                }
+            }
+            Option.Some(out)
+        }
+        _ => Option.None
+    }
+}
+
+/// Finds the first attribute whose declaring type matches `attr_name` and decodes
+/// it to nullable byte flags. Returns None when absent or when the payload is not
+/// a scalar/array of bytes.
+pub fn try_find_nullable_flags(attrs: Vec<il.ILAttribute>, attr_name: str) -> Option<Vec<u8>> fails { std.Malformed } {
+    let i = 0u64
+    while i < attrs.len() {
+        let a = attrs[i]
+        if il_attribute_has_empty_enclosing(a.clone()) &&
+           il_attribute_declaring_type_name(a.clone()) == attr_name {
+            let dec = il.decode_il_attribute(a.clone())?
+            match dec {
+                .Decoded { fixed_args, .. } => return try_parse_nullable_byte_flags(fixed_args)
+                .Encoded { .. } => return Option.None
+            }
+        }
+        i += 1u64
+    }
+    Option.None
+}
+
+pub fn try_get_nullable_flags(attrs: Vec<il.ILAttribute>) -> Option<Vec<u8>> fails { std.Malformed } {
+    try_find_nullable_flags(attrs, "System.Runtime.CompilerServices.NullableAttribute")?
+}
+
+pub fn try_get_nullable_context_flags(attrs: Vec<il.ILAttribute>) -> Option<Vec<u8>> fails { std.Malformed } {
+    try_find_nullable_flags(attrs, "System.Runtime.CompilerServices.NullableContextAttribute")?
+}
+
+/// Resolve the nullable flags for a member: direct NullableAttribute first, then
+/// the class-level NullableContextAttribute fallback, else the default `[0uy]`.
+pub fn get_nullable_flags_or_context(
+    direct_attrs: Vec<il.ILAttribute>,
+    class_attrs: Vec<il.ILAttribute>,
+) -> Vec<u8> fails { std.Malformed } {
+    match try_get_nullable_flags(direct_attrs)? {
+        .Some(flags) => flags
+        .None => match try_get_nullable_context_flags(class_attrs)? {
+            .Some(flags) => flags
+            .None => {
+                let out = Vec.with_capacity<u8>(1u64)
+                out.push(0u8)
+                out
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Well-known IL attribute flags (`WellKnownILAttributes` /
+// `classifyILAttrib` in TypedTreeOps.Attributes.fs)
+// ---------------------------------------------------------------------------
+
+pub const WK_IL_NONE: u64 = 0u64
+pub const WK_IL_IS_READONLY: u64 = 1u64
+pub const WK_IL_IS_UNMANAGED: u64 = 2u64
+pub const WK_IL_IS_BYREFLIKE: u64 = 4u64
+pub const WK_IL_EXTENSION: u64 = 8u64
+pub const WK_IL_NULLABLE: u64 = 16u64
+pub const WK_IL_PARAM_ARRAY: u64 = 32u64
+pub const WK_IL_ALLOW_NULL_LITERAL: u64 = 64u64
+pub const WK_IL_REFLECTED_DEFINITION: u64 = 128u64
+pub const WK_IL_AUTO_OPEN: u64 = 256u64
+pub const WK_IL_INTERNALS_VISIBLE_TO: u64 = 512u64
+pub const WK_IL_CALLER_MEMBER_NAME: u64 = 1024u64
+pub const WK_IL_CALLER_FILE_PATH: u64 = 2048u64
+pub const WK_IL_CALLER_LINE_NUMBER: u64 = 4096u64
+pub const WK_IL_IDISPATCH_CONSTANT: u64 = 8192u64
+pub const WK_IL_IUNKNOWN_CONSTANT: u64 = 16384u64
+pub const WK_IL_REQUIRES_LOCATION: u64 = 32768u64
+pub const WK_IL_SETS_REQUIRED_MEMBERS: u64 = 65536u64
+pub const WK_IL_NO_EAGER_CONSTRAINT_APPLICATION: u64 = 131072u64
+pub const WK_IL_DEFAULT_MEMBER: u64 = 262144u64
+pub const WK_IL_OBSOLETE: u64 = 524288u64
+pub const WK_IL_COMPILER_FEATURE_REQUIRED: u64 = 1048576u64
+pub const WK_IL_EXPERIMENTAL: u64 = 2097152u64
+pub const WK_IL_REQUIRED_MEMBER: u64 = 4194304u64
+pub const WK_IL_NULLABLE_CONTEXT: u64 = 8388608u64
+pub const WK_IL_ATTRIBUTE_USAGE: u64 = 16777216u64
+pub const WK_IL_NOT_NULL_IF_NOT_NULL: u64 = 33554432u64
+pub const WK_IL_OVERLOAD_RESOLUTION_PRIORITY: u64 = 67108864u64
+pub const WK_IL_REQUIRE_NAMED_ARGUMENTS: u64 = 134217728u64
+pub const WK_IL_EDITOR_BROWSABLE_NEVER: u64 = 268435456u64
+pub const WK_IL_EDITOR_BROWSABLE_ADVANCED: u64 = 536870912u64
+
+fn il_attr_declaring_type_ref(a: il.ILAttribute) -> il.ILTypeRef {
+    match a {
+        .Encoded { method, .. } => method.method_ref.declaring_type_ref.clone()
+        .Decoded { method, .. } => method.method_ref.declaring_type_ref.clone()
+    }
+}
+
+fn editor_browsable_state(a: il.ILAttribute) -> i32 {
+    match a.clone() {
+        .Decoded { fixed_args, .. } => {
+            if fixed_args.len() == 1u64 {
+                match fixed_args[0u64] {
+                    .Int32 { value } => value
+                    _ => 0i32
+                }
+            } else {
+                0i32
+            }
+        }
+        .Encoded { data, .. } => {
+            if data.len() == 8u64 && data[0u64] == 1u8 && data[1u64] == 0u8 {
+                let u = data[2u64].to_u32() | (data[3u64].to_u32() << 8u32) |
+                    (data[4u64].to_u32() << 16u32) | (data[5u64].to_u32() << 24u32)
+                u.to_i32()
+            } else {
+                0i32
+            }
+        }
+    }
+}
+
+pub fn classify_il_attribute(a: il.ILAttribute) -> u64 {
+    let tref = il_attr_declaring_type_ref(a.clone())
+    if tref.enclosing.len() != 0u64 { return WK_IL_NONE }
+    let name = tref.name
+    if name.starts_with("System.Runtime.CompilerServices.") {
+        match name {
+            "System.Runtime.CompilerServices.IsReadOnlyAttribute" => WK_IL_IS_READONLY
+            "System.Runtime.CompilerServices.IsUnmanagedAttribute" => WK_IL_IS_UNMANAGED
+            "System.Runtime.CompilerServices.ExtensionAttribute" => WK_IL_EXTENSION
+            "System.Runtime.CompilerServices.IsByRefLikeAttribute" => WK_IL_IS_BYREFLIKE
+            "System.Runtime.CompilerServices.InternalsVisibleToAttribute" => WK_IL_INTERNALS_VISIBLE_TO
+            "System.Runtime.CompilerServices.CallerMemberNameAttribute" => WK_IL_CALLER_MEMBER_NAME
+            "System.Runtime.CompilerServices.CallerFilePathAttribute" => WK_IL_CALLER_FILE_PATH
+            "System.Runtime.CompilerServices.CallerLineNumberAttribute" => WK_IL_CALLER_LINE_NUMBER
+            "System.Runtime.CompilerServices.RequiresLocationAttribute" => WK_IL_REQUIRES_LOCATION
+            "System.Runtime.CompilerServices.NullableAttribute" => WK_IL_NULLABLE
+            "System.Runtime.CompilerServices.NullableContextAttribute" => WK_IL_NULLABLE_CONTEXT
+            "System.Runtime.CompilerServices.IDispatchConstantAttribute" => WK_IL_IDISPATCH_CONSTANT
+            "System.Runtime.CompilerServices.IUnknownConstantAttribute" => WK_IL_IUNKNOWN_CONSTANT
+            "System.Runtime.CompilerServices.SetsRequiredMembersAttribute" => WK_IL_SETS_REQUIRED_MEMBERS
+            "System.Runtime.CompilerServices.CompilerFeatureRequiredAttribute" => WK_IL_COMPILER_FEATURE_REQUIRED
+            "System.Runtime.CompilerServices.RequiredMemberAttribute" => WK_IL_REQUIRED_MEMBER
+            "System.Runtime.CompilerServices.OverloadResolutionPriorityAttribute" => WK_IL_OVERLOAD_RESOLUTION_PRIORITY
+            _ => WK_IL_NONE
+        }
+    } else if name.starts_with("Microsoft.FSharp.Core.") {
+        match name {
+            "Microsoft.FSharp.Core.AllowNullLiteralAttribute" => WK_IL_ALLOW_NULL_LITERAL
+            "Microsoft.FSharp.Core.ReflectedDefinitionAttribute" => WK_IL_REFLECTED_DEFINITION
+            "Microsoft.FSharp.Core.AutoOpenAttribute" => WK_IL_AUTO_OPEN
+            "Microsoft.FSharp.Core.CompilerServices.NoEagerConstraintApplicationAttribute" => WK_IL_NO_EAGER_CONSTRAINT_APPLICATION
+            _ => WK_IL_NONE
+        }
+    } else {
+        match name {
+            "System.ParamArrayAttribute" => WK_IL_PARAM_ARRAY
+            "System.Reflection.DefaultMemberAttribute" => WK_IL_DEFAULT_MEMBER
+            "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute" => WK_IL_SETS_REQUIRED_MEMBERS
+            "System.ObsoleteAttribute" => WK_IL_OBSOLETE
+            "System.Diagnostics.CodeAnalysis.ExperimentalAttribute" => WK_IL_EXPERIMENTAL
+            "System.Diagnostics.CodeAnalysis.NotNullIfNotNullAttribute" => WK_IL_NOT_NULL_IF_NOT_NULL
+            "System.Diagnostics.CodeAnalysis.RequireNamedArgumentsAttribute" => WK_IL_REQUIRE_NAMED_ARGUMENTS
+            "System.AttributeUsageAttribute" => WK_IL_ATTRIBUTE_USAGE
+            "System.ComponentModel.EditorBrowsableAttribute" => {
+                match editor_browsable_state(a.clone()) {
+                    1i32 => WK_IL_EDITOR_BROWSABLE_NEVER
+                    2i32 => WK_IL_EDITOR_BROWSABLE_ADVANCED
+                    _ => WK_IL_NONE
+                }
+            }
+            _ => WK_IL_NONE
+        }
+    }
+}
+
+pub fn compute_il_well_known_flags(attrs: Vec<il.ILAttribute>) -> u64 {
+    let flags = WK_IL_NONE
+    let i = 0u64
+    while i < attrs.len() {
+        flags = flags | classify_il_attribute(attrs[i].clone())
+        i += 1u64
+    }
+    flags
+}
+
+pub fn il_attrs_have_flag(attrs: Vec<il.ILAttribute>, flag: u64) -> bool {
+    (compute_il_well_known_flags(attrs) & flag) != WK_IL_NONE
+}
+
+/// Finds the first attribute matching `flag` and returns its decoded form.
+pub fn try_find_il_attribute_by_flag(
+    attrs: Vec<il.ILAttribute>,
+    flag: u64,
+) -> Option<il.ILAttribute> fails { std.Malformed } {
+    let i = 0u64
+    while i < attrs.len() {
+        let a = attrs[i]
+        if (classify_il_attribute(a.clone()) & flag) != WK_IL_NONE {
+            return Option.Some(il.decode_il_attribute(a.clone())?)
+        }
+        i += 1u64
+    }
+    Option.None
+}

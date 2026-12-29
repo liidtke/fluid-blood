@@ -1,0 +1,1279 @@
+/// Parse helpers shared by parser actions and parser drivers: the remaining
+/// ports from `SyntaxTree/SyntaxTreeOps.fs` and `SyntaxTree/ParseHelpers.fs`
+/// that do not themselves depend on defunctionalized semantic functions.
+namespace syntax
+
+pub fn expr_from_parse_error(move e: SynExpr) -> SynExpr {
+    let r = SynExpr.range(e)
+    SynExpr.FromParseError { expr: e, range: r }
+}
+
+pub fn pat_from_parse_error(move p: SynPat) -> SynPat {
+    let r = SynPat.range(p)
+    SynPat.FromParseError { pat: p, range: r }
+}
+
+// ---------------------------------------------------------------------------
+// SynInfo helpers (SyntaxTreeOps.fs `module SynInfo`)
+// ---------------------------------------------------------------------------
+
+pub fn syn_info_unnamed_top_arg1() -> SynArgInfo {
+    SynArgInfo.SynArgInfo { attributes: Vec.new<SynAttributeList>(), optional: false, ident: .None }
+}
+
+pub fn syn_info_unnamed_top_arg() -> Vec<SynArgInfo> {
+    let v = Vec.with_capacity<SynArgInfo>(1u64)
+    v.push(syn_info_unnamed_top_arg1())
+    v
+}
+
+pub fn syn_info_unit_arg_data() -> Vec<SynArgInfo> {
+    syn_info_unnamed_top_arg()
+}
+
+pub fn syn_info_unnamed_ret_val() -> SynArgInfo {
+    SynArgInfo.SynArgInfo { attributes: Vec.new<SynAttributeList>(), optional: false, ident: .None }
+}
+
+pub fn syn_info_self_metadata() -> Vec<SynArgInfo> {
+    syn_info_unnamed_top_arg()
+}
+
+pub fn syn_info_has_no_args(info: SynValInfo) -> bool {
+    match info {
+        SynValInfo.SynValInfo { curried_arg_infos, .. } => curried_arg_infos.len() == 0u64
+    }
+}
+
+pub fn syn_info_is_optional_arg(arg: SynArgInfo) -> bool {
+    match arg {
+        SynArgInfo.SynArgInfo { optional, .. } => optional
+    }
+}
+
+pub fn syn_info_has_optional_args(info: SynValInfo) -> bool {
+    match info {
+        SynValInfo.SynValInfo { curried_arg_infos, .. } => {
+            for group in curried_arg_infos {
+                for a in group {
+                    if syn_info_is_optional_arg(a) { return true }
+                }
+            }
+            false
+        }
+    }
+}
+
+pub fn syn_info_incorporate_empty_tupled_arg_for_property_getter(move info: SynValInfo) -> SynValInfo {
+    match move info {
+        SynValInfo.SynValInfo { curried_arg_infos, return_info } => {
+            let out = Vec.with_capacity<Vec<SynArgInfo>>(curried_arg_infos.len() + 1u64)
+            out.push(Vec.new<SynArgInfo>())
+            for g in move curried_arg_infos { out.push(g) }
+            SynValInfo.SynValInfo { curried_arg_infos: out, return_info }
+        }
+    }
+}
+
+pub fn syn_info_incorporate_self_arg(move info: SynValInfo) -> SynValInfo {
+    match move info {
+        SynValInfo.SynValInfo { curried_arg_infos, return_info } => {
+            let out = Vec.with_capacity<Vec<SynArgInfo>>(curried_arg_infos.len() + 1u64)
+            out.push(syn_info_self_metadata())
+            for g in move curried_arg_infos { out.push(g) }
+            SynValInfo.SynValInfo { curried_arg_infos: out, return_info }
+        }
+    }
+}
+
+pub fn syn_info_incorporate_setter_arg(move info: SynValInfo) -> SynValInfo {
+    match move info {
+        SynValInfo.SynValInfo { curried_arg_infos, return_info } => {
+            let out = Vec.new<Vec<SynArgInfo>>()
+            if curried_arg_infos.len() == 0u64 {
+                out.push(syn_info_unnamed_top_arg())
+            } else if curried_arg_infos.len() == 1u64 {
+                let one = match curried_arg_infos.try_pop() { .Some(x) => x, .None => Vec.new<SynArgInfo>() }
+                one.push(syn_info_unnamed_top_arg1())
+                out.push(one)
+            } else {
+                assert false
+            }
+            SynValInfo.SynValInfo { curried_arg_infos: out, return_info }
+        }
+    }
+}
+
+pub fn syn_info_infer_syn_arg_info_from_simple_pat(move attribs: Vec<SynAttributeList>, move p: SynSimplePat) -> SynArgInfo {
+    match move p {
+        SynSimplePat.Id { ident, is_compiler_generated, is_optional, .. } => {
+            let ident_opt: Option<Ident> = if is_compiler_generated { .None } else { .Some(ident) }
+            SynArgInfo.SynArgInfo { attributes: attribs, optional: is_optional, ident: ident_opt }
+        }
+        SynSimplePat.Typed { pat: inner, .. } => {
+            syn_info_infer_syn_arg_info_from_simple_pat(move attribs, inner)
+        }
+        SynSimplePat.Attrib { pat: inner, attributes: attribs2, .. } => {
+            for l in move attribs2 { attribs.push(l) }
+            syn_info_infer_syn_arg_info_from_simple_pat(move attribs, inner)
+        }
+    }
+}
+
+pub fn syn_info_infer_syn_arg_info_from_simple_pats(move x: SynSimplePats) -> Vec<SynArgInfo> {
+    match move x {
+        SynSimplePats.SimplePats { pats, .. } => {
+            let out = Vec.with_capacity<SynArgInfo>(pats.len())
+            for p in move pats {
+                out.push(syn_info_infer_syn_arg_info_from_simple_pat(Vec.new<SynAttributeList>(), p))
+            }
+            out
+        }
+    }
+}
+
+pub fn syn_info_infer_syn_arg_info_from_pat(move p: SynPat) -> Vec<SynArgInfo> {
+    let gen = SynArgNameGenerator.new()
+    let (sp, _later) = simple_pats_of_pat(mut gen, p)
+    syn_info_infer_syn_arg_info_from_simple_pats(sp)
+}
+
+fn is_simple_pattern(move p: SynPat) -> bool {
+    let gen = SynArgNameGenerator.new()
+    let (_sp, later) = simple_pats_of_pat(mut gen, p)
+    later.matches.len() == 0u64
+}
+
+pub fn syn_info_adjust_args_for_unit_elimination(move infos_for_args: Vec<Vec<SynArgInfo>>) -> Vec<Vec<SynArgInfo>> {
+    if infos_for_args.len() == 1u64 && infos_for_args[0u64].len() == 0u64 {
+        return infos_for_args
+    }
+    let out = Vec.with_capacity<Vec<SynArgInfo>>(infos_for_args.len())
+    for g in move infos_for_args {
+        if g.len() == 0u64 {
+            out.push(syn_info_unit_arg_data())
+        } else {
+            out.push(g)
+        }
+    }
+    out
+}
+
+pub fn syn_info_adjust_member_args(mem_flags: SynMemberKind, move infos_for_args: Vec<Vec<SynArgInfo>>) -> Vec<Vec<SynArgInfo>> {
+    if infos_for_args.len() == 0u64 && mem_flags is .Member {
+        let out = Vec.with_capacity<Vec<SynArgInfo>>(1u64)
+        out.push(Vec.new<SynArgInfo>())
+        out
+    } else {
+        infos_for_args
+    }
+}
+
+fn infer_lambda_args_loop(move out: Vec<Vec<SynArgInfo>>, e: SynExpr) -> Vec<Vec<SynArgInfo>> {
+    match e {
+        SynExpr.Lambda { from_method, args: spats, body: rest, .. } => {
+            if !from_method {
+                out.push(syn_info_infer_syn_arg_info_from_simple_pats(spats.clone()))
+                return infer_lambda_args_loop(move out, rest)
+            }
+            out
+        }
+        _ => out
+    }
+}
+
+pub fn syn_info_infer_lambda_args(ret_info: SynArgInfo, orig_rhs_expr: SynExpr) -> Vec<Vec<SynArgInfo>> {
+    let has_attrs = match ret_info {
+        SynArgInfo.SynArgInfo { attributes, .. } => attributes.len() > 0u64
+    }
+    if has_attrs {
+        Vec.new<Vec<SynArgInfo>>()
+    } else {
+        let out = Vec.new<Vec<SynArgInfo>>()
+        infer_lambda_args_loop(move out, orig_rhs_expr)
+    }
+}
+
+pub fn syn_info_infer_syn_return_data(move ret_info: Option<SynReturnInfo>) -> SynArgInfo {
+    match move ret_info {
+        .None => syn_info_unnamed_ret_val()
+        .Some(ri) => match move ri {
+            SynReturnInfo.SynReturnInfo { return_type, .. } => {
+                let (_, arg_info) = return_type
+                arg_info
+            }
+        }
+    }
+}
+
+pub fn syn_info_empty_syn_val_data() -> SynValData {
+    SynValData.SynValData {
+        member_flags: .None
+        val_info: SynValInfo.SynValInfo { curried_arg_infos: Vec.new<Vec<SynArgInfo>>(), return_info: syn_info_unnamed_ret_val() }
+        this_id_opt: .None
+    }
+}
+
+pub fn syn_info_infer_syn_val_data(
+    member_flags_opt: Option<SynMemberFlags>,
+    pat: Option<SynPat>,
+    move ret_info: Option<SynReturnInfo>,
+    orig_rhs_expr: SynExpr,
+) -> SynValData {
+    let infos_for_explicit_args = Vec.new<Vec<SynArgInfo>>()
+    let explicit_args_are_simple = true
+    match pat {
+        .Some(p) => {
+            match p {
+                SynPat.LongIdent { arg_pats, .. } => {
+                    match arg_pats {
+                        SynArgPats.Pats { pats } => {
+                            for a in pats {
+                                infos_for_explicit_args.push(syn_info_infer_syn_arg_info_from_pat(a.clone()))
+                            }
+                            let all_simple = true
+                            for a in pats {
+                                if !is_simple_pattern(a.clone()) { all_simple = false }
+                            }
+                            explicit_args_are_simple = all_simple
+                        }
+                        _ => ()
+                    }
+                }
+                _ => ()
+            }
+        }
+        .None => ()
+    }
+    let ret_arg = syn_info_infer_syn_return_data(move ret_info)
+    match member_flags_opt {
+        .None => {
+            let infos_for_lambda_args = syn_info_infer_lambda_args(ret_arg.clone(), orig_rhs_expr)
+            let infos_for_args = infos_for_explicit_args
+            if explicit_args_are_simple {
+                for g in move infos_for_lambda_args { infos_for_args.push(g) }
+            }
+            let adjusted = syn_info_adjust_args_for_unit_elimination(infos_for_args)
+            SynValData.SynValData {
+                member_flags: .None
+                val_info: SynValInfo.SynValInfo { curried_arg_infos: adjusted, return_info: ret_arg }
+                this_id_opt: .None
+            }
+        }
+        .Some(mem_flags) => {
+            let infos_for_obj_args = Vec.new<Vec<SynArgInfo>>()
+            if mem_flags.is_instance {
+                infos_for_obj_args.push(syn_info_self_metadata())
+            }
+            let args0 = syn_info_adjust_member_args(mem_flags.member_kind, infos_for_explicit_args)
+            let args1 = syn_info_adjust_args_for_unit_elimination(args0)
+            let arg_infos = Vec.with_capacity<Vec<SynArgInfo>>(infos_for_obj_args.len() + args1.len())
+            for g in move infos_for_obj_args { arg_infos.push(g) }
+            for g in move args1 { arg_infos.push(g) }
+            SynValData.SynValData {
+                member_flags: .Some(mem_flags)
+                val_info: SynValInfo.SynValInfo { curried_arg_infos: arg_infos, return_info: ret_arg }
+                this_id_opt: .None
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Binding construction
+// ---------------------------------------------------------------------------
+
+pub fn mk_syn_binding_rhs(
+    move static_optimizations: Vec<(Vec<SynStaticOptimizationConstraint>, SynExpr)>,
+    move rhs_expr: SynExpr,
+    m_rhs: util.Range,
+    move ret_info: Option<(Option<util.Range>, SynReturnInfo)>,
+) -> (SynExpr, Option<SynBindingReturnInfo>) {
+    let expr = rhs_expr
+    let done = false
+    while !done {
+        match static_optimizations.try_pop() {
+            .Some(item) => {
+                let (c, e1) = item
+                expr = SynExpr.LibraryOnlyStaticOptimization {
+                    constraints: c
+                    expr: e1
+                    optimized_expr: expr
+                    range: m_rhs
+                }
+            }
+            .None => break
+        }
+    }
+    match move ret_info {
+        .Some(ri_pair) => {
+            let (m_colon, ri) = ri_pair
+            match move ri {
+                SynReturnInfo.SynReturnInfo { return_type, range: tym } => {
+                    let (ty, arg_info) = return_type
+                    let r = SynExpr.range(expr)
+                    let typed = SynExpr.Typed { expr, target_type: ty.clone(), range: r }
+                    let ret_attrs = match move arg_info {
+                        SynArgInfo.SynArgInfo { attributes, .. } => attributes
+                    }
+                    let info = SynBindingReturnInfo.SynBindingReturnInfo {
+                        type_name: ty
+                        range: tym
+                        attributes: ret_attrs
+                        trivia: SynBindingReturnInfoTrivia { colon_range: m_colon }
+                    }
+                    (typed, .Some(info))
+                }
+            }
+        }
+        .None => (expr, .None)
+    }
+}
+
+pub fn mk_syn_binding(
+    move xml_doc: PreXmlDoc,
+    move head_pat: SynPat,
+    vis: Option<SynAccess>,
+    is_inline: bool,
+    is_mutable: bool,
+    m_bind: util.Range,
+    sp_bind: DebugPointAtBinding,
+    move ret_info: Option<(Option<util.Range>, SynReturnInfo)>,
+    move orig_rhs_expr: SynExpr,
+    m_rhs: util.Range,
+    move static_optimizations: Vec<(Vec<SynStaticOptimizationConstraint>, SynExpr)>,
+    move attrs: Vec<SynAttributeList>,
+    member_flags_opt: Option<SynMemberFlags>,
+    trivia: SynBindingTrivia,
+) -> SynBinding {
+    let ret_for_infer: Option<SynReturnInfo> = match ret_info {
+        .Some(pair) => {
+            let (_, ri) = pair
+            .Some(ri.clone())
+        }
+        .None => .None
+    }
+    let pat_for_infer: Option<SynPat> = .Some(head_pat.clone())
+    let info = syn_info_infer_syn_val_data(member_flags_opt, pat_for_infer, move ret_for_infer, orig_rhs_expr)
+    let m_bind2 = union_range_with_xml_doc(xml_doc, m_bind)
+    let (rhs_expr, ret_ty_opt) = mk_syn_binding_rhs(static_optimizations, orig_rhs_expr, m_rhs, ret_info)
+    SynBinding.SynBinding {
+        accessibility: vis
+        kind: .Normal
+        is_inline
+        is_mutable
+        attributes: attrs
+        xml_doc
+        val_data: info
+        head_pat
+        return_info: ret_ty_opt
+        expr: rhs_expr
+        range: m_bind2
+        debug_point: sp_bind
+        trivia
+    }
+}
+
+pub fn mk_syn_let_bang_binding(m_keyword: util.Range, move head_pat: SynPat, move rhs: SynExpr, debug_point: DebugPointAtBinding, m_bind: util.Range) -> SynBinding {
+    SynBinding.SynBinding {
+        accessibility: .None
+        kind: .Normal
+        is_inline: false
+        is_mutable: false
+        attributes: Vec.new<SynAttributeList>()
+        xml_doc: PreXmlDoc.empty()
+        val_data: syn_info_empty_syn_val_data()
+        head_pat
+        return_info: .None
+        expr: rhs
+        range: m_bind
+        debug_point
+        trivia: SynBindingTrivia {
+            leading_keyword: SynLeadingKeyword.LetBang { let_bang_range: m_keyword }
+            inline_keyword: .None
+            equals_range: .None
+        }
+    }
+}
+
+pub fn mk_and_bang(m_keyword: util.Range, move pat: SynPat, move return_info: Option<SynBindingReturnInfo>, move rhs: SynExpr, m_whole: util.Range, m_equals: util.Range) -> SynBinding {
+    let rhs_range = SynExpr.range(rhs)
+    let sp_bind = DebugPointAtBinding.Yes { range: util.union_ranges(m_keyword, rhs_range) }
+    SynBinding.SynBinding {
+        accessibility: .None
+        kind: .Normal
+        is_inline: false
+        is_mutable: false
+        attributes: Vec.new<SynAttributeList>()
+        xml_doc: PreXmlDoc.empty()
+        val_data: syn_info_empty_syn_val_data()
+        head_pat: pat
+        return_info
+        expr: rhs
+        range: m_whole
+        debug_point: sp_bind
+        trivia: SynBindingTrivia {
+            leading_keyword: SynLeadingKeyword.AndBang { and_bang_range: m_keyword }
+            inline_keyword: .None
+            equals_range: .Some(m_equals)
+        }
+    }
+}
+
+pub fn mk_syn_let_bang_expression(
+    m_in: Option<util.Range>,
+    m_whole: util.Range,
+    move body: SynExpr,
+    move pat: SynPat,
+    move return_info: Option<SynBindingReturnInfo>,
+    move rhs: SynExpr,
+    move and_bangs: Vec<SynBinding>,
+    leading_keyword: SynLeadingKeyword,
+    m_equals: Option<util.Range>,
+    is_use: bool,
+) -> SynExpr {
+    let _ = is_use
+    let rhs_range = SynExpr.range(rhs)
+    let lk_range = SynLeadingKeyword.range(leading_keyword)
+    let sp_bind = DebugPointAtBinding.Yes { range: util.union_ranges(lk_range, rhs_range) }
+    let binding = SynBinding.SynBinding {
+        accessibility: .None
+        kind: .Normal
+        is_inline: false
+        is_mutable: false
+        attributes: Vec.new<SynAttributeList>()
+        xml_doc: PreXmlDoc.empty()
+        val_data: syn_info_empty_syn_val_data()
+        head_pat: pat
+        return_info
+        expr: rhs
+        range: util.union_ranges(lk_range, rhs_range)
+        debug_point: sp_bind
+        trivia: SynBindingTrivia { leading_keyword, inline_keyword: .None, equals_range: m_equals }
+    }
+    let bindings = Vec.with_capacity<SynBinding>(1u64 + and_bangs.len())
+    bindings.push(binding)
+    for b in move and_bangs { bindings.push(b) }
+    SynExpr.LetOrUse(SynLetOrUse {
+        is_recursive: false
+        bindings
+        body
+        range: m_whole
+        trivia: SynLetOrUseTrivia { in_keyword: m_in }
+        is_from_source: true
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Member flags
+// ---------------------------------------------------------------------------
+
+pub fn non_virtual_member_flags(kind: SynMemberKind) -> SynMemberFlags {
+    SynMemberFlags {
+        is_instance: true
+        is_dispatch_slot: false
+        is_override_or_explicit_impl: false
+        is_final: false
+        getter_or_setter_is_compiler_generated: false
+        member_kind: kind
+    }
+}
+
+pub fn ctor_member_flags() -> SynMemberFlags {
+    SynMemberFlags {
+        is_instance: false
+        is_dispatch_slot: false
+        is_override_or_explicit_impl: false
+        is_final: false
+        getter_or_setter_is_compiler_generated: false
+        member_kind: .Constructor
+    }
+}
+
+pub fn class_ctor_member_flags() -> SynMemberFlags {
+    SynMemberFlags {
+        is_instance: false
+        is_dispatch_slot: false
+        is_override_or_explicit_impl: false
+        is_final: false
+        getter_or_setter_is_compiler_generated: false
+        member_kind: .ClassConstructor
+    }
+}
+
+pub fn override_member_flags(kind: SynMemberKind) -> SynMemberFlags {
+    SynMemberFlags {
+        is_instance: true
+        is_dispatch_slot: false
+        is_override_or_explicit_impl: true
+        is_final: false
+        getter_or_setter_is_compiler_generated: false
+        member_kind: kind
+    }
+}
+
+pub fn abstract_member_flags(is_instance: bool, kind: SynMemberKind) -> SynMemberFlags {
+    SynMemberFlags {
+        is_instance
+        is_dispatch_slot: true
+        is_override_or_explicit_impl: false
+        is_final: false
+        getter_or_setter_is_compiler_generated: false
+        member_kind: kind
+    }
+}
+
+pub fn static_member_flags(kind: SynMemberKind) -> SynMemberFlags {
+    SynMemberFlags {
+        is_instance: false
+        is_dispatch_slot: false
+        is_override_or_explicit_impl: false
+        is_final: false
+        getter_or_setter_is_compiler_generated: false
+        member_kind: kind
+    }
+}
+
+pub fn implement_static_member_flags(kind: SynMemberKind) -> SynMemberFlags {
+    SynMemberFlags {
+        is_instance: false
+        is_dispatch_slot: false
+        is_override_or_explicit_impl: true
+        is_final: false
+        getter_or_setter_is_compiler_generated: false
+        member_kind: kind
+    }
+}
+
+pub fn inferred_typar_decls() -> SynValTyparDecls {
+    SynValTyparDecls.SynValTyparDecls { typars: .None, can_infer: true }
+}
+
+pub fn no_inferred_typars() -> SynValTyparDecls {
+    SynValTyparDecls.SynValTyparDecls { typars: .None, can_infer: false }
+}
+
+// ---------------------------------------------------------------------------
+// Misc SyntaxTreeOps
+// ---------------------------------------------------------------------------
+
+pub fn union_binding_and_members(move bindings: Vec<SynBinding>, move members: Vec<SynMemberDefn>) -> Vec<SynBinding> {
+    let out = Vec.with_capacity<SynBinding>(bindings.len() + members.len())
+    for b in move bindings { out.push(b) }
+    for md in move members {
+        match md {
+            SynMemberDefn.Member { member_defn, .. } => out.push(member_defn.get())
+            _ => ()
+        }
+    }
+    out
+}
+
+pub fn long_ident_to_string(ident: SynLongIdent) -> str {
+    let ids = SynLongIdent.long_ident(ident)
+    let parts = Vec.with_capacity<str>(ids.len())
+    for id in ids { parts.push(id.id_text.clone()) }
+    std.text.join(parts, ".")
+}
+
+pub fn mk_syn_type_tuple(move element_types: Vec<SynTupleTypeSegment>) -> SynType {
+    let range = if element_types.len() == 0u64 { range0() } else {
+        let head_r = SynTupleTypeSegment.range(element_types[0u64])
+        let r = head_r
+        for i in 1u64..element_types.len() {
+            r = util.union_ranges(r, SynTupleTypeSegment.range(element_types[i]))
+        }
+        r
+    }
+    SynType.Tuple { is_struct: false, path: element_types, range }
+}
+
+pub fn mk_recd_field(move lidwd: SynLongIdent) -> (SynLongIdent, bool) {
+    (lidwd, true)
+}
+
+pub fn mk_underscore_recd_field(m: util.Range) -> (SynLongIdent, bool) {
+    let ids = Vec.with_capacity<Ident>(1u64)
+    ids.push(ident("_", m))
+    let trivia = Vec.with_capacity<Option<IdentTrivia>>(1u64)
+    trivia.push(.None)
+    (SynLongIdent.SynLongIdent { id: ids, dot_ranges: Vec.new<util.Range>(), trivia }, false)
+}
+
+fn record_field_binding_range(lidwd: SynLongIdent, m_equals: Option<util.Range>, value: Option<SynExpr>) -> util.Range {
+    let lid_len = match lidwd {
+        SynLongIdent.SynLongIdent { id, .. } => id.len()
+    }
+    let value_range: Option<util.Range> = match value {
+        .Some(expr) => Option.Some(SynExpr.range(expr))
+        .None => Option.None
+    }
+    if lid_len == 0u64 {
+        match m_equals {
+            .Some(m_eq) => match value_range {
+                .Some(vr) => util.union_ranges(m_eq, vr)
+                .None => m_eq
+            }
+            .None => match value_range {
+                .Some(vr) => vr
+                .None => range0()
+            }
+        }
+    } else {
+        let lid_range = SynLongIdent.range(lidwd)
+        match value_range {
+            .Some(vr) => util.union_ranges(lid_range, vr),
+            .None => match m_equals {
+                .Some(m_eq) => util.union_ranges(lid_range, m_eq),
+                .None => lid_range
+            }
+        }
+    }
+}
+
+fn mk_field_or_spread(move rb: RecordBinding, sep: Option<(util.Range, Option<util.Position>)>) -> SynExprRecordFieldOrSpread {
+    match move rb {
+        RecordBinding.Field { name, equals_range, decl_expr } => {
+            let fr = record_field_binding_range(name.0.clone(), equals_range, decl_expr.clone())
+            let field = SynExprRecordField.SynExprRecordField {
+                field_name: name
+                equals_range
+                expr: decl_expr
+                range: fr
+            }
+            SynExprRecordFieldOrSpread.Field { field, block_separator: sep }
+        }
+        RecordBinding.Spread { spread } => {
+            SynExprRecordFieldOrSpread.Spread { spread, block_separator: sep }
+        }
+    }
+}
+
+pub fn rebind_ranges(
+    move cur: RecordBinding,
+    move fields: Vec<(RecordBinding, Option<(util.Range, Option<util.Position>)>)>,
+    last_sep: Option<(util.Range, Option<util.Position>)>,
+) -> Vec<SynExprRecordFieldOrSpread> {
+    match move cur {
+        RecordBinding.Spread { spread } => {
+            if fields.len() == 0u64 {
+                let out = Vec.with_capacity<SynExprRecordFieldOrSpread>(1u64)
+                out.push(SynExprRecordFieldOrSpread.Spread { spread, block_separator: last_sep })
+                out
+            } else {
+                let removed = match fields.try_remove(0u64) { .Some(x) => x, .None => { assert false } }
+                let (next, _) = removed
+                let tail = rebind_ranges(move next, move fields, last_sep)
+                let out = Vec.with_capacity<SynExprRecordFieldOrSpread>(tail.len() + 1u64)
+                out.push(SynExprRecordFieldOrSpread.Spread { spread, block_separator: last_sep })
+                for x in move tail { out.push(x) }
+                out
+            }
+        }
+        rb => {
+            if fields.len() == 0u64 {
+                let out = Vec.with_capacity<SynExprRecordFieldOrSpread>(1u64)
+                out.push(mk_field_or_spread(rb, last_sep))
+                out
+            } else {
+                let sep = fields[0u64].1.clone()
+                let removed = match fields.try_remove(0u64) { .Some(x) => x, .None => { assert false } }
+                let (next, _) = removed
+                let tail = rebind_ranges(move next, move fields, last_sep)
+                let out = Vec.with_capacity<SynExprRecordFieldOrSpread>(tail.len() + 1u64)
+                out.push(mk_field_or_spread(rb, sep))
+                for x in move tail { out.push(x) }
+                out
+            }
+        }
+    }
+}
+
+pub fn mk_syn_do_binding(mut env: ParseEnv, vis: Option<SynAccess>, m_do: util.Range, move expr: SynExpr, m: util.Range) -> SynBinding {
+    match vis {
+        .Some(v) => {
+            let msg = util.fscomp.pars_do_cannot_have_visibility_declarations(SynAccess.to_string(v))
+            report_error_r(mut env, m, msg)
+        }
+        .None => ()
+    }
+    SynBinding.SynBinding {
+        accessibility: .None
+        kind: .Do
+        is_inline: false
+        is_mutable: false
+        attributes: Vec.new<SynAttributeList>()
+        xml_doc: PreXmlDoc.empty()
+        val_data: syn_info_empty_syn_val_data()
+        head_pat: SynPat.Const { constant: SynConst.Unit, range: m }
+        return_info: .None
+        expr
+        range: m
+        debug_point: .NoneAtDo
+        trivia: SynBindingTrivia {
+            leading_keyword: SynLeadingKeyword.Do { do_range: m_do }
+            inline_keyword: .None
+            equals_range: .None
+        }
+    }
+}
+
+pub fn mk_syn_expr_decl(move e: SynExpr) -> SynModuleDecl {
+    let r = SynExpr.range(e)
+    SynModuleDecl.Expr { expr: e, range: r }
+}
+
+pub fn add_attribs(move attrs: Vec<SynAttributeList>, move p: SynPat) -> SynPat {
+    let r = SynPat.range(p)
+    SynPat.Attrib { pat: p, attributes: attrs, range: r }
+}
+
+pub fn union_range_with_pos(r: util.Range, p: util.Position) -> util.Range {
+    let r2 = util.with_start_end(p, p, r)
+    util.union_ranges(r, r2)
+}
+
+pub fn check_end_of_file_error(mut env: ParseEnv, move t: LexContinuation) {
+    match move t {
+        LexContinuation.IfDefSkip { range: m, .. } => report_parse_error_at(mut env, m, util.fscomp.pars_eof_in_hash_if()),
+        LexContinuation.String { style, kind, range: m, .. } => {
+            match style {
+                .SingleQuote => {
+                    if kind.is_interpolated {
+                        report_parse_error_at(mut env, m, util.fscomp.pars_eof_in_interpolated_string())
+                    } else {
+                        report_parse_error_at(mut env, m, util.fscomp.pars_eof_in_string())
+                    }
+                }
+                .ExtendedInterpolated => {
+                    if kind.is_interpolated {
+                        report_parse_error_at(mut env, m, util.fscomp.pars_eof_in_interpolated_triple_quote_string())
+                    } else {
+                        report_parse_error_at(mut env, m, util.fscomp.pars_eof_in_triple_quote_string())
+                    }
+                }
+                .TripleQuote => {
+                    if kind.is_interpolated {
+                        report_parse_error_at(mut env, m, util.fscomp.pars_eof_in_interpolated_triple_quote_string())
+                    } else {
+                        report_parse_error_at(mut env, m, util.fscomp.pars_eof_in_triple_quote_string())
+                    }
+                }
+                .Verbatim => {
+                    if kind.is_interpolated {
+                        report_parse_error_at(mut env, m, util.fscomp.pars_eof_in_interpolated_verbatim_string())
+                    } else {
+                        report_parse_error_at(mut env, m, util.fscomp.pars_eof_in_verbatim_string())
+                    }
+                }
+            }
+        }
+        LexContinuation.Comment { range: m, .. } => report_parse_error_at(mut env, m, util.fscomp.pars_eof_in_comment()),
+        LexContinuation.SingleLineComment { range: m, .. } => report_parse_error_at(mut env, m, util.fscomp.pars_eof_in_comment()),
+        LexContinuation.StringInComment { style, range: m, .. } => {
+            match style {
+                .SingleQuote => report_parse_error_at(mut env, m, util.fscomp.pars_eof_in_string_in_comment()),
+                .Verbatim => report_parse_error_at(mut env, m, util.fscomp.pars_eof_in_verbatim_string_in_comment()),
+                .ExtendedInterpolated | .TripleQuote => report_parse_error_at(mut env, m, util.fscomp.pars_eof_in_triple_quote_string_in_comment())
+            }
+        }
+        LexContinuation.EndLine { ifdef, nesting, cont } => {
+            match cont {
+                .IfDefSkip { range: m, .. } => report_parse_error_at(mut env, m, util.fscomp.pars_eof_in_directive()),
+                .Token => check_eof_token_continuation(mut env, ifdef, nesting)
+            }
+        }
+        LexContinuation.Token { ifdef, nesting } => check_eof_token_continuation(mut env, ifdef, nesting)
+    }
+}
+
+fn check_eof_token_continuation(mut env: ParseEnv, ifdef: Vec<IfDefStackEntry>, nesting: Vec<StringNestEntry>) {
+    if ifdef.len() > 0u64 {
+        report_parse_error_at(mut env, ifdef[0u64].range, util.fscomp.pars_no_hash_end_if_found())
+    }
+    if nesting.len() > 0u64 {
+        report_parse_error_at(mut env, nesting[0u64].start_range, util.fscomp.pars_eof_in_interpolated_string_fill())
+    }
+}
+
+pub fn union_range_with_xml_doc_local(move doc: PreXmlDoc, range: util.Range) -> util.Range {
+    union_range_with_xml_doc(doc, range)
+}
+
+// ---------------------------------------------------------------------------
+// ParseHelpers: union cases, fields, properties, abstract members
+// ---------------------------------------------------------------------------
+
+pub fn leading_keyword_is_abstract(k: SynLeadingKeyword) -> bool {
+    match k {
+        .Abstract { .. } | .AbstractMember { .. } | .StaticAbstract { .. } | .StaticAbstractMember { .. } => true
+        _ => false
+    }
+}
+
+pub fn append_val_to_leading_keyword(m_val: util.Range, leading_keyword: SynLeadingKeyword) -> SynLeadingKeyword {
+    match leading_keyword {
+        .StaticMember { static_range, member_range } => .StaticMemberVal { static_range, member_range, val_range: m_val },
+        .Member { member_range } => .MemberVal { member_range, val_range: m_val },
+        .Override { override_range } => .OverrideVal { override_range, val_range: m_val },
+        .Default { default_range } => .DefaultVal { default_range, val_range: m_val },
+        other => other
+    }
+}
+
+pub fn range_of_long_ident(lid: Vec<Ident>) -> util.Range {
+    if lid.len() == 0u64 { assert false; return range0() }
+    let r = lid[0u64].id_range
+    for i in 1u64..lid.len() { r = util.union_ranges(r, lid[i].id_range) }
+    r
+}
+
+pub fn check_for_multiple_augmentations(mut env: ParseEnv, m: util.Range, move a1: Vec<SynMemberDefn>, move a2: Vec<SynMemberDefn>) -> Vec<SynMemberDefn> fails { ParseAbort } {
+    if a1.len() > 0u64 && a2.len() > 0u64 {
+        let _: () = raise_parse_error_at(mut env, m, util.fscomp.pars_only_one_with_augmentation_allowed())?
+    }
+    let out = Vec.with_capacity<SynMemberDefn>(a1.len() + a2.len())
+    for x in move a1 { out.push(x) }
+    for x in move a2 { out.push(x) }
+    out
+}
+
+pub fn check_for_multiple_augmentations_sig(mut env: ParseEnv, m: util.Range, move a1: Vec<SynMemberSig>, move a2: Vec<SynMemberSig>) -> Vec<SynMemberSig> fails { ParseAbort } {
+    if a1.len() > 0u64 && a2.len() > 0u64 {
+        let _: () = raise_parse_error_at(mut env, m, util.fscomp.pars_only_one_with_augmentation_allowed())?
+    }
+    let out = Vec.with_capacity<SynMemberSig>(a1.len() + a2.len())
+    for x in move a1 { out.push(x) }
+    for x in move a2 { out.push(x) }
+    out
+}
+
+pub fn mk_syn_union_case(
+    mut env: ParseEnv,
+    move attributes: Vec<SynAttributeList>,
+    access: Option<SynAccess>,
+    move id: SynIdent,
+    move kind: SynUnionCaseKind,
+    m_of: Option<util.Range>,
+    m_decl: util.Range,
+    move xml_doc: PreXmlDoc,
+    m_bar: util.Range,
+) -> SynUnionCase {
+    match access {
+        .Some(a) => report_error_r(mut env, SynAccess.range(a), util.fscomp.pars_union_cases_cannot_have_visibility_declarations()),
+        .None => ()
+    }
+    let m_decl2 = union_range_with_xml_doc(xml_doc, m_decl)
+    SynUnionCase.SynUnionCase {
+        attributes
+        ident: id
+        case_type: kind
+        xml_doc
+        accessibility: .None
+        range: m_decl2
+        trivia: SynUnionCaseTrivia { bar_range: .Some(m_bar), of_keyword: m_of }
+    }
+}
+
+pub fn mk_syn_field(
+    mut env: ParseEnv,
+    move id_opt: Option<Ident>,
+    move typ_opt: Option<SynType>,
+    is_mutable: Option<util.Range>,
+    vis: Option<SynAccess>,
+    move attributes: Vec<SynAttributeList>,
+    m_static: Option<util.Range>,
+    range_start: util.Range,
+    leading_keyword: Option<SynLeadingKeyword>,
+) -> SynField {
+    let computed = match move typ_opt {
+        .Some(value) => (value, range_start),
+        .None => {
+            let chosen: Option<util.Range> = match id_opt {
+                .Some(x) => .Some(x.id_range),
+                .None => match vis {
+                    .Some(v) => .Some(SynAccess.range(v)),
+                    .None => match is_mutable {
+                        .Some(r) => .Some(r),
+                        .None => match leading_keyword {
+                            .Some(k) => .Some(SynLeadingKeyword.range(k)),
+                            .None => if attributes.len() > 0u64 { .Some(attributes[attributes.len() - 1u64].range) } else { .None }
+                        }
+                    }
+                }
+            }
+            let (m_type, m_start) = match chosen {
+                .Some(m) => (m, range_start),
+                .None => (util.Range.start_range(range_start), util.Range.start_range(range_start))
+            }
+            (SynType.FromParseError { range: util.Range.end_range(m_type) }, m_start)
+        }
+    }
+    let (ty, m_start) = computed
+    let m_whole = util.union_ranges(m_start, SynType.range(ty))
+    let xml_doc = grab_xml_doc_at_range_start(mut env, attributes, m_whole)
+    let m_whole2 = union_range_with_xml_doc(xml_doc, m_whole)
+    SynField.SynField {
+        attributes
+        is_static: m_static.is_some()
+        id_opt
+        field_type: ty
+        is_mutable: is_mutable.is_some()
+        xml_doc
+        accessibility: vis
+        range: m_whole2
+        trivia: SynFieldTrivia { leading_keyword, mutable_keyword: is_mutable }
+    }
+}
+
+pub fn mk_val_field(
+    mut env: ParseEnv,
+    m_val: util.Range,
+    is_mutable: Option<util.Range>,
+    access: Option<SynAccess>,
+    move id_opt: Option<Ident>,
+    move typ: Option<SynType>,
+    range_start: util.Range,
+    move attribs: Vec<SynAttributeList>,
+    m_static_opt: Option<util.Range>,
+) -> SynMemberDefn {
+    let leading_keyword = match m_static_opt {
+        .None => SynLeadingKeyword.Val { val_range: m_val },
+        .Some(m_static) => SynLeadingKeyword.StaticVal { static_range: m_static, val_range: m_val }
+    }
+    let field = mk_syn_field(mut env, move id_opt, move typ, is_mutable, access, move attribs, m_static_opt, range_start, .Some(leading_keyword))
+    match field {
+        SynField.SynField { range, .. } => SynMemberDefn.ValField { field_info: field, range }
+    }
+}
+
+pub fn mk_auto_prop_defn(
+    m_val: util.Range,
+    access: Option<SynAccess>,
+    move id: Option<Ident>,
+    move typ: Option<SynType>,
+    m_equals: Option<util.Range>,
+    move expr: SynExpr,
+    m_with: Option<util.Range>,
+    get_set: SynMemberKind,
+    get_set_opt: Option<GetSetKeywords>,
+    getter_access: Option<SynAccess>,
+    setter_access: Option<SynAccess>,
+    move xml_doc: PreXmlDoc,
+    move attribs: Vec<SynAttributeList>,
+    flags: MemberFlagsBuilderAndLeading,
+    range_start: util.Range,
+) -> SynMemberDefn {
+    let expr_range = SynExpr.range(expr)
+    let access_val = SynValSigAccess.GetSet {
+        accessibility: access
+        getter_accessibility: getter_access
+        setter_accessibility: setter_access
+    }
+    let base_m = union_range_with_xml_doc(xml_doc, util.union_ranges(range_start, expr_range))
+    let member_range = match get_set_opt {
+        .None => base_m,
+        .Some(gs) => util.union_ranges(base_m, GetSetKeywords.range(gs))
+    }
+    let flags_builder = flags.builder
+    let leading_keyword = append_val_to_leading_keyword(m_val, flags.leading_keyword)
+    let member_flags = member_flags_of_builder(flags_builder, .Member)
+    let member_flags_for_set = member_flags_of_builder(flags_builder, .PropertySet)
+    let is_static = !member_flags.is_instance
+    let ident = match id { .Some(x) => x, .None => ident("_", m_val) }
+    let trivia = SynMemberDefnAutoPropertyTrivia {
+        leading_keyword
+        with_keyword: m_with
+        equals_range: m_equals
+        get_set_keywords: get_set_opt
+    }
+    SynMemberDefn.AutoProperty {
+        attributes: attribs
+        is_static
+        ident
+        type_opt: typ
+        prop_kind: get_set
+        member_flags
+        member_flags_for_set
+        xml_doc
+        accessibility: access_val
+        syn_expr: expr
+        range: member_range
+        trivia
+    }
+}
+
+pub fn id_of_pat(mut env: ParseEnv, m: util.Range, move p: SynPat) -> Ident fails { ParseAbort } {
+    match move p {
+        SynPat.Wild { range: r } => mk_syn_id(r, "_"),
+        SynPat.Named { ident: si, is_this_val, .. } => {
+            match si {
+                SynIdent.SynIdent { ident: id, .. } => {
+                    if !is_this_val { id } else {
+                        raise_parse_error_at(mut env, m, util.fscomp.pars_integer_for_loop_requires_simple_identifier())?
+                    }
+                }
+            }
+        }
+        SynPat.LongIdent { long_dot_id, typar_decls, arg_pats, accessibility, .. } => {
+            let single: Option<Ident> = match long_dot_id {
+                SynLongIdent.SynLongIdent { id, .. } => if id.len() == 1u64 { Option.Some(id[0u64].clone()) } else { Option.None }
+            }
+            let args_empty = match arg_pats {
+                SynArgPats.Pats { pats } => pats.len() == 0u64,
+                _ => false
+            }
+            match single {
+                .Some(id) if typar_decls.is_none() && args_empty && accessibility.is_none() => id,
+                _ => raise_parse_error_at(mut env, m, util.fscomp.pars_integer_for_loop_requires_simple_identifier())?
+            }
+        }
+        _ => raise_parse_error_at(mut env, m, util.fscomp.pars_integer_for_loop_requires_simple_identifier())?
+    }
+}
+
+pub fn mk_abstract_member(
+    mut env: ParseEnv,
+    move attrs: Vec<SynAttributeList>,
+    access_before_keyword: Option<SynAccess>,
+    m_access_before_keyword: util.Range,
+    member_flags: MemberFlagsBuilderAndLeading,
+    access_before_id: Option<SynAccess>,
+    m_inline: Option<util.Range>,
+    move id: SynIdent,
+    move type_params: SynValTyparDecls,
+    move type_with_constraints: (SynType, SynValInfo),
+    m_attrs: util.Range,
+    m_with: util.Range,
+    get_set: SynMemberKind,
+    get_set_range_opt: Option<GetSetKeywords>,
+    getter_access: Option<SynAccess>,
+    setter_access: Option<SynAccess>,
+) -> Vec<SynMemberDefn> {
+    match access_before_keyword {
+        .Some(_) => report_error_r(mut env, m_access_before_keyword, util.fscomp.pars_visibility_declarations_should_come_prior_to_identifier()),
+        .None => ()
+    }
+    let (ty, arity) = type_with_constraints
+    let is_inline = m_inline.is_some()
+    let doc = grab_xml_doc_at_range_start(mut env, attrs, m_attrs)
+    let get_set_adjuster: SynMemberKind = match arity {
+        SynValInfo.SynValInfo { curried_arg_infos, .. } => match get_set {
+            .Member => if curried_arg_infos.len() == 0u64 { SynMemberKind.PropertyGet } else { get_set }
+            _ => get_set
+        }
+    }
+    match access_before_id {
+        .Some(a) => report_error_r(mut env, SynAccess.range(a), util.fscomp.pars_accessibility_mods_illegal_for_abstract()),
+        .None => ()
+    }
+    match getter_access {
+        .Some(a) => report_error_r(mut env, SynAccess.range(a), util.fscomp.pars_accessibility_mods_illegal_for_abstract()),
+        .None => ()
+    }
+    match setter_access {
+        .Some(a) => report_error_r(mut env, SynAccess.range(a), util.fscomp.pars_accessibility_mods_illegal_for_abstract()),
+        .None => ()
+    }
+    let ty_range = SynType.range(ty)
+    let raw_m = match get_set_range_opt {
+        .None => util.union_ranges(m_attrs, ty_range),
+        .Some(gs) => util.union_ranges(m_attrs, GetSetKeywords.range(gs))
+    }
+    let m_whole = union_range_with_xml_doc(doc, raw_m)
+    let leading_keyword = member_flags.leading_keyword
+    let trivia = SynValSigTrivia { leading_keyword, inline_keyword: m_inline, with_keyword: .Some(m_with), equals_range: .None }
+    let vis2 = SynValSigAccess.Single { accessibility: .None }
+    let val_spfn = SynValSig.SynValSig {
+        attributes: attrs
+        ident: id
+        explicit_type_params: type_params
+        syn_type: ty
+        arity
+        is_inline
+        is_mutable: false
+        xml_doc: doc
+        accessibility: vis2
+        syn_expr: .None
+        range: m_whole
+        trivia
+    }
+    let flags = member_flags_of_builder(member_flags.builder, get_set_adjuster)
+    let out = Vec.with_capacity<SynMemberDefn>(1u64)
+    out.push(SynMemberDefn.AbstractSlot {
+        slot_sig: val_spfn
+        flags
+        range: m_whole
+        trivia: SynMemberDefnAbstractSlotTrivia { get_set_keywords: get_set_range_opt }
+    })
+    out
+}
+
+fn rhs_range_placeholder() -> util.Range {
+    range0()
+}
+
+fn attrs_range_or_zero(attrs: Vec<SynAttributeList>) -> util.Range {
+    if attrs.len() == 0u64 { range0() } else { attrs[0u64].range }
+}
+
+// ---------------------------------------------------------------------------
+// Hat-prefix typar lookup adjustment
+// ---------------------------------------------------------------------------
+
+fn hat_take(mut env: ParseEnv, m_full: util.Range, move inp: SynExpr) -> SynExpr fails { ParseAbort } {
+    match move inp {
+        SynExpr.Ident { ident } => {
+            let typar = SynTypar.SynTypar { ident, static_req: .HeadType, is_comp_gen: false }
+            SynExpr.Typar { typar, range: m_full }
+        }
+        SynExpr.LongIdent { is_optional, long_dot_id: lid_obj, alt_name_ref_cell, range: _lr } => {
+            if !is_optional && alt_name_ref_cell.is_none() {
+                match move lid_obj {
+                    SynLongIdent.SynLongIdent { id, dot_ranges, trivia } => {
+                        if id.len() == 1u64 {
+                            let id0 = id[0u64].clone()
+                            let typar = SynTypar.SynTypar { ident: id0, static_req: .HeadType, is_comp_gen: false }
+                            SynExpr.Typar { typar, range: m_full }
+                        } else if id.len() >= 1u64 && dot_ranges.len() >= 1u64 && trivia.len() >= 1u64 && id.len() > 1u64 {
+                            let id0 = id[0u64].clone()
+                            let items = Vec.with_capacity<Ident>(id.len() - 1u64)
+                            for i in 1u64..id.len() { items.push(id[i].clone()) }
+                            let dots = Vec.with_capacity<util.Range>(dot_ranges.len() - 1u64)
+                            for i in 1u64..dot_ranges.len() { dots.push(dot_ranges[i].clone()) }
+                            let trivias = Vec.with_capacity<Option<IdentTrivia>>(trivia.len() - 1u64)
+                            for i in 1u64..trivia.len() { trivias.push(trivia[i].clone()) }
+                            let dotm = dot_ranges[0u64].clone()
+                            let typar = SynTypar.SynTypar { ident: id0, static_req: .HeadType, is_comp_gen: false }
+                            let lookup = SynLongIdent.SynLongIdent { id: items, dot_ranges: dots, trivia: trivias }
+                            SynExpr.DotGet {
+                                expr: SynExpr.Typar { typar, range: m_full }
+                                range_of_dot: dotm
+                                long_dot_id: lookup
+                                range: m_full
+                            }
+                        } else {
+                            report_parse_error_at(mut env, m_full, util.fscomp.pars_incomplete_typar_expr2())
+                            arb_expr("hatExpr1", m_full)
+                        }
+                    }
+                }
+            } else {
+                report_parse_error_at(mut env, m_full, util.fscomp.pars_incomplete_typar_expr2())
+                arb_expr("hatExpr1", m_full)
+            }
+        }
+        SynExpr.App { flag: is_atomic, is_infix, func_expr, arg_expr, range: m } => {
+            if !is_infix {
+                let fe2 = hat_take(mut env, m_full, func_expr)?
+                let r = util.union_ranges(SynExpr.range(fe2), m)
+                SynExpr.App { flag: is_atomic, is_infix: false, func_expr: fe2, arg_expr, range: r }
+            } else {
+                report_parse_error_at(mut env, m_full, util.fscomp.pars_incomplete_typar_expr2())
+                arb_expr("hatExpr1", m_full)
+            }
+        }
+        SynExpr.DotGet { expr: left_expr, range_of_dot, long_dot_id, range } => {
+            let l2 = hat_take(mut env, m_full, left_expr)?
+            SynExpr.DotGet { expr: l2, range_of_dot, long_dot_id, range }
+        }
+        SynExpr.DotIndexedGet { object_expr, index_args, dot_range, range } => {
+            let l2 = hat_take(mut env, m_full, object_expr)?
+            SynExpr.DotIndexedGet { object_expr: l2, index_args, dot_range, range }
+        }
+        _ => {
+            report_parse_error_at(mut env, m_full, util.fscomp.pars_incomplete_typar_expr2())
+            arb_expr("hatExpr1", m_full)
+        }
+    }
+}
+
+pub fn adjust_hat_prefix_to_typar_lookup(mut env: ParseEnv, m_full: util.Range, move right_expr: SynExpr) -> SynExpr fails { ParseAbort } {
+    hat_take(mut env, m_full, right_expr)?
+}
+
+// ---------------------------------------------------------------------------
+// Inline IL parsing stubs (full AsciiParser port is outside M2)
+// ---------------------------------------------------------------------------
+
+pub fn parse_assembly_code_instructions(s: str, report_library_only_features: bool, lang_version: str, m: util.Range) -> ILObject {
+    let _ = s
+    let _ = report_library_only_features
+    let _ = lang_version
+    let _ = m
+    ILObject.Opaque
+}
+
+pub fn parse_assembly_code_type(s: str, report_library_only_features: bool, lang_version: str, m: util.Range) -> ILObject {
+    let _ = s
+    let _ = report_library_only_features
+    let _ = lang_version
+    let _ = m
+    ILObject.Opaque
+}
+
+pub fn is_nil<T: ?Discard>(xs: Vec<T>) -> bool {
+    xs.len() == 0u64
+}
+
+pub fn is_singleton<T: ?Discard>(xs: Vec<T>) -> bool {
+    xs.len() == 1u64
+}
+
+pub fn is_nil_or_singleton<T: ?Discard>(xs: Vec<T>) -> bool {
+    xs.len() <= 1u64
+}
+
+pub fn syn_info_empty_syn_arg_info() -> SynArgInfo {
+    SynArgInfo.SynArgInfo { attributes: Vec.new<SynAttributeList>(), optional: false, ident: .None }
+}
+
+pub fn range_of_non_nil_attrs(attrs: Vec<SynAttributeList>) -> util.Range {
+    if attrs.len() == 0u64 { return range0() }
+    let r = attrs[0u64].range
+    for i in 1u64..attrs.len() {
+        r = util.union_ranges(r, attrs[i].range)
+    }
+    r
+}
+
+pub fn debug_print(s: str) {
+    let _ = s
+}
+
+fn approx_is_upper_scalar(c: u32) -> bool {
+    (c >= 65u32 && c <= 90u32)
+        || (c >= 192u32 && c <= 214u32)
+        || (c >= 216u32 && c <= 222u32)
+        || (c >= 256u32 && c <= 382u32 && (c % 2u32) == 0u32)
+        || (c >= 913u32 && c <= 929u32)
+        || (c >= 931u32 && c <= 939u32)
+        || (c >= 1040u32 && c <= 1071u32)
+        || (c >= 65313u32 && c <= 65338u32)
+}
+
+fn approx_is_lower_scalar(c: u32) -> bool {
+    (c >= 97u32 && c <= 122u32)
+        || (c >= 223u32 && c <= 246u32)
+        || (c >= 248u32 && c <= 255u32)
+        || (c >= 256u32 && c <= 382u32 && (c % 2u32) == 1u32)
+        || (c >= 945u32 && c <= 969u32)
+        || (c >= 1072u32 && c <= 1103u32)
+        || (c >= 65345u32 && c <= 65370u32)
+}
+
+fn approx_is_letter_scalar(c: u32) -> bool {
+    approx_is_upper_scalar(c) || approx_is_lower_scalar(c)
+}
+
+pub fn is_leading_identifier_character_upper_case(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    let c = std.text.scalar_at(s, 0u64)
+    let is_upper = approx_is_upper_scalar(c)
+    let is_lower = approx_is_lower_scalar(c)
+    if is_upper == is_lower {
+        approx_is_letter_scalar(c)
+    } else {
+        is_upper
+    }
+}

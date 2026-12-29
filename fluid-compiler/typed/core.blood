@@ -1,0 +1,280 @@
+/// Core identifiers, ranges, flags and error types shared by the typed tree and the checker.
+/// Spike stage (M0.5): these are the minimal shapes needed to settle the arena/id model.
+namespace typed
+
+/// Source file index within a build. Stable because it follows project + declaration order.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct FileId {
+    pub raw: u32
+}
+
+/// A 1-based line/column range, matching F# range conventions (columns in UTF-16 units later).
+@derive(Copy, Eq, Show)
+pub struct Range {
+    pub file: FileId
+    pub start_line: u32
+    pub start_col: u32
+    pub end_line: u32
+    pub end_col: u32
+}
+
+pub fn Range.zero() -> Range {
+    Range { file: FileId { raw: 0 }, start_line: 1, start_col: 0, end_line: 1, end_col: 0 }
+}
+
+pub fn Range.make(file: FileId, start_line: u32, start_col: u32, end_line: u32, end_col: u32) -> Range {
+    Range { file, start_line, start_col, end_line, end_col }
+}
+
+/// Identifier spelling is UTF-8; the range carries UTF-16 columns.
+@derive(Eq, Show)
+pub struct Ident {
+    pub text: str
+    pub range: Range
+}
+
+pub fn Ident.make(text: str, range: Range) -> Ident {
+    Ident { text: text.clone(), range }
+}
+
+/// Unique stamp inside the owning unit. File-local counters, never a global counter.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Stamp {
+    pub raw: u64
+}
+
+pub fn Stamp.next(prev: u64) -> (Stamp, u64) {
+    (Stamp { raw: prev }, prev + 1)
+}
+
+/// Index into a file-local arena.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct TyparId { pub raw: u32 }
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct EntityId { pub raw: u32 }
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct ValId { pub raw: u32 }
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct UnionCaseId { pub raw: u32 }
+
+/// Identifies the arena a reference points into: `0` is the file currently being checked,
+/// non-zero are frozen file results or imported assemblies registered in the file's import table.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct ScopeId { pub raw: u32 }
+
+pub const LOCAL_SCOPE: ScopeId = ScopeId { raw: 0 }
+
+/// A reference to an entity, stored as `(scope, id)` rather than a pointer.
+/// Non-local references resolve through the frozen import table owned by the checking task.
+@derive(Copy, Eq, Hash, Show)
+pub struct EntityRef {
+    pub scope: ScopeId
+    pub id: EntityId
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct ValRef {
+    pub scope: ScopeId
+    pub id: ValId
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct UnionCaseRef {
+    pub entity: EntityRef
+    pub id: UnionCaseId
+}
+
+pub fn EntityRef.local(id: EntityId) -> EntityRef {
+    EntityRef { scope: LOCAL_SCOPE, id }
+}
+
+pub fn EntityRef.is_local(r: EntityRef) -> bool {
+    r.scope.raw == 0
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Accessibility {
+    Public
+    Internal
+    Private
+}
+
+@derive(Copy, Eq, Show)
+pub enum TyparKind {
+    Type
+    Measure
+}
+
+@derive(Copy, Eq, Show)
+pub enum TyparRigidity {
+    Rigid
+    WillBeRigid
+    WarnIfNotRigid
+    Flexible
+    Anon
+}
+
+@derive(Copy, Eq, Show)
+pub enum TyparStaticReq {
+    None
+    HeadType
+}
+
+@derive(Copy, Eq, Show)
+pub struct TyparFlags {
+    pub kind: TyparKind
+    pub rigidity: TyparRigidity
+    pub is_from_error: bool
+    pub is_comp_gen: bool
+    pub static_req: TyparStaticReq
+    pub dynamic_req: bool
+    pub equality_depends_on: bool
+    pub comparison_depends_on: bool
+    pub compat_flex: bool
+    pub supports_null_flex: bool
+}
+
+pub fn TyparFlags.default_flexible() -> TyparFlags {
+    TyparFlags {
+        kind: .Type
+        rigidity: .Flexible
+        is_from_error: false
+        is_comp_gen: true
+        static_req: .None
+        dynamic_req: false
+        equality_depends_on: false
+        comparison_depends_on: false
+        compat_flex: false
+        supports_null_flex: false
+    }
+}
+
+pub fn TyparFlags.rigid() -> TyparFlags {
+    TyparFlags {
+        kind: .Type
+        rigidity: .Rigid
+        is_from_error: false
+        is_comp_gen: false
+        static_req: .None
+        dynamic_req: false
+        equality_depends_on: false
+        comparison_depends_on: false
+        compat_flex: false
+        supports_null_flex: false
+    }
+}
+
+pub fn TyparFlags.is_flexible(f: TyparFlags) -> bool {
+    f.rigidity is .Flexible || f.rigidity is .Anon || f.rigidity is .WarnIfNotRigid
+}
+
+@derive(Copy, Eq, Show)
+pub enum ValInline {
+    Always
+    Optional
+    Never
+    InlinedDefinition
+}
+
+@derive(Copy, Eq, Show)
+pub enum ValMutability {
+    Immutable
+    Mutable
+}
+
+@derive(Copy, Eq, Show)
+pub struct ValFlags {
+    pub inline_info: ValInline
+    pub mutability: ValMutability
+    pub is_comp_gen: bool
+    pub is_module_or_member_binding: bool
+    pub is_extension_member: bool
+    pub is_member_this_val: bool
+    pub is_base_val: bool
+    pub is_ctor_this_val: bool
+}
+
+pub fn ValFlags.normal() -> ValFlags {
+    ValFlags {
+        inline_info: .InlinedDefinition
+        mutability: .Immutable
+        is_comp_gen: false
+        is_module_or_member_binding: false
+        is_extension_member: false
+        is_member_this_val: false
+        is_base_val: false
+        is_ctor_this_val: false
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum EntityKind {
+    Module
+    Namespace
+    Class
+    Struct
+    Interface
+    Enum
+    Delegate
+    Union
+    Record
+    Exception
+    Measure
+    FSharpFunc
+    Abbreviation
+    ImportedType
+}
+
+@derive(Copy, Eq, Show)
+pub enum ValKind {
+    Local
+    ModuleBinding
+    Member
+    Imported
+}
+
+/// Diagnostic number mirroring the reference `FSComp.txt` numbering.
+@derive(Copy, Eq, Ord, Show)
+pub struct ErrorNumber { pub raw: u32 }
+
+/// Recoverable type error raised through `fails`. Caught at checker recovery sites so
+/// independent errors in the same file are still reported.
+@derive(Eq, Show)
+pub struct CompileError {
+    pub number: ErrorNumber
+    pub range: Range
+    pub message: str
+    pub detail: str
+}
+
+/// Fatal stop (cancellation, too many errors, parser abort): never recovered locally,
+/// only caught at the task boundary.
+@derive(Eq, Show)
+pub struct Stop {
+    pub range: Range
+    pub reason: str
+}
+
+pub fn CompileError.number(e: CompileError) -> ErrorNumber {
+    e.number
+}
+
+pub fn CompileError.range(e: CompileError) -> Range {
+    e.range
+}
+
+pub fn type_error(number: u32, range: Range, message: str, detail: str) -> CompileError {
+    CompileError {
+        number: ErrorNumber { raw: number }
+        range
+        message: message.clone()
+        detail: detail.clone()
+    }
+}
+
+/// Reference FSComp numbers used by the solver slice in the spike.
+pub const ERROR_TYPE_MISMATCH: u32 = 1
+pub const ERROR_VALUE_RESTRICTION: u32 = 173
+pub const ERROR_RIGID_TYPAR: u32 = 1
+pub const ERROR_OCCURS_CHECK: u32 = 1
+pub const ERROR_TYPE_CONSTRUCTOR_ARITY: u32 = 1

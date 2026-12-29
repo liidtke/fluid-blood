@@ -1,0 +1,178 @@
+/// Constant-term type checking foundation (port slice of `TcConst` from
+/// CheckExpressions.fs) and rational measure constant evaluation.
+namespace check.m5
+
+fn tcc_core_ty(w: typed.tt.ImportWorld, name: str) -> typed.tt.TType {
+    let asm = match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name.clone())
+    typed.tt.TType.App {
+        tcref: typed.tt.EntityRef.NonLocal { nlr: typed.tt.NonLocalName { assembly: asm, path } }
+        tinst: Vec.new<typed.tt.TType>()
+        nullness: typed.tt.known_without_null(w)
+    }
+}
+
+pub fn tc_syn_rational_const(c: syntax.SynRationalConst) -> typed.tt.Rat {
+    match c {
+        syntax.SynRationalConst.Integer { value, .. } => typed.tt.Rat { numerator: value.to_i64(), denominator: 1i64 }
+        syntax.SynRationalConst.Rational { numerator, denominator, .. } =>
+            typed.tt.Rat.make(numerator.to_i64(), denominator.to_i64())
+        syntax.SynRationalConst.Negate { rational_const, .. } =>
+            typed.tt.Rat.neg(tc_syn_rational_const(rational_const))
+        syntax.SynRationalConst.Paren { rational_const, .. } =>
+            tc_syn_rational_const(rational_const)
+    }
+}
+
+pub fn tc_syn_measure_ones(w: typed.tt.ImportWorld, ms: syntax.SynMeasure) -> Option<typed.tt.Measure> {
+    match ms {
+        syntax.SynMeasure.One { .. } => Option.Some(typed.tt.Measure.One)
+        syntax.SynMeasure.Paren { measure, .. } => tc_syn_measure_ones(w, measure)
+        syntax.SynMeasure.Product { measure1, measure2, .. } => {
+            match tc_syn_measure_ones(w, measure1) {
+                .Some(a) => match tc_syn_measure_ones(w, measure2) {
+                    .Some(b) => Option.Some(typed.tt.Measure.Prod { left: Box.new(a), right: Box.new(b) }),
+                    .None => Option.None
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynMeasure.Seq { measures, .. } => {
+            let acc: Option<typed.tt.Measure> = Option.None
+            for m in measures {
+                match tc_syn_measure_ones(w, m) {
+                    .Some(x) => match acc {
+                        .None => acc = Option.Some(x),
+                        .Some(a) => acc = Option.Some(typed.tt.Measure.Prod { left: Box.new(a), right: Box.new(x) })
+                    }
+                    .None => return Option.None
+                }
+            }
+            acc
+        }
+        syntax.SynMeasure.Divide { measure1, measure2, .. } => {
+            let factor = match measure1 {
+                .Some(m1) => match tc_syn_measure_ones(w, m1) {
+                    .Some(m1v) => m1v,
+                    .None => return Option.None
+                }
+                .None => typed.tt.Measure.One
+            }
+            match tc_syn_measure_ones(w, measure2) {
+                .Some(m2v) => Option.Some(typed.tt.Measure.Prod {
+                    left: Box.new(factor)
+                    right: Box.new(typed.tt.Measure.Inv { arg: Box.new(m2v) })
+                })
+                .None => Option.None
+            }
+        }
+        syntax.SynMeasure.Power { measure, power, .. } => {
+            match tc_syn_measure_ones(w, measure) {
+                .Some(m) => Option.Some(typed.tt.Measure.RationalPower {
+                    arg: Box.new(m)
+                    power: tc_syn_rational_const(power)
+                })
+                .None => Option.None
+            }
+        }
+        _ => Option.None
+    }
+}
+
+fn tcc_prim_type(w: typed.tt.ImportWorld, name: str) -> typed.tt.TType {
+    tcc_core_ty(w, name.clone())
+}
+
+fn tcc_table_const(w: typed.tt.ImportWorld, c: syntax.SynConst) -> Option<(typed.tt.Const, typed.tt.TType)> {
+    match c.clone() {
+        syntax.SynConst.Unit => Option.Some((typed.tt.Const.Unit, tcc_prim_type(w, "unit".clone())))
+        syntax.SynConst.Bool(b) => Option.Some((typed.tt.Const.Bool { value: b }, tcc_prim_type(w, "bool".clone())))
+        syntax.SynConst.SByte(i) => Option.Some((typed.tt.Const.SByte { value: i }, tcc_prim_type(w, "sbyte".clone())))
+        syntax.SynConst.Byte(i) => Option.Some((typed.tt.Const.Byte { value: i }, tcc_prim_type(w, "byte".clone())))
+        syntax.SynConst.Int16(i) => Option.Some((typed.tt.Const.Int16 { value: i }, tcc_prim_type(w, "int16".clone())))
+        syntax.SynConst.UInt16(i) => Option.Some((typed.tt.Const.UInt16 { value: i }, tcc_prim_type(w, "uint16".clone())))
+        syntax.SynConst.Int32(i) => Option.Some((typed.tt.Const.Int32 { value: i }, tcc_prim_type(w, "int".clone())))
+        syntax.SynConst.UInt32(i) => Option.Some((typed.tt.Const.UInt32 { value: i }, tcc_prim_type(w, "uint32".clone())))
+        syntax.SynConst.Int64(i) => Option.Some((typed.tt.Const.Int64 { value: i }, tcc_prim_type(w, "int64".clone())))
+        syntax.SynConst.UInt64(i) => Option.Some((typed.tt.Const.UInt64 { value: i }, tcc_prim_type(w, "uint64".clone())))
+        syntax.SynConst.IntPtr(i) => Option.Some((typed.tt.Const.IntPtr { value: i }, tcc_prim_type(w, "nativeint".clone())))
+        syntax.SynConst.UIntPtr(i) => Option.Some((typed.tt.Const.UIntPtr { value: i }, tcc_prim_type(w, "unativeint".clone())))
+        syntax.SynConst.Single(f) => Option.Some((typed.tt.Const.Single { bits: f.to_bits() }, tcc_prim_type(w, "float32".clone())))
+        syntax.SynConst.Double(f) => Option.Some((typed.tt.Const.Double { bits: f.to_bits() }, tcc_prim_type(w, "float".clone())))
+        syntax.SynConst.Char(c) => Option.Some((typed.tt.Const.Char { value: c }, tcc_prim_type(w, "char".clone())))
+        syntax.SynConst.String { text, .. } => Option.Some((typed.tt.Const.String { value: text.clone() }, tcc_prim_type(w, "string".clone())))
+        syntax.SynConst.SourceIdentifier { value, .. } => Option.Some((typed.tt.Const.String { value: value.clone() }, tcc_prim_type(w, "string".clone())))
+        syntax.SynConst.Decimal(dec) => {
+            let bits = tcc_decimal_bits(dec)
+            Option.Some((typed.tt.Const.Decimal { bits }, tcc_prim_type(w, "decimal".clone())))
+        }
+        syntax.SynConst.Measure { .. } => Option.None
+        _ => Option.None
+    }
+}
+
+fn tcc_decimal_bits(d: util.Decimal) -> Vec<i32> {
+    let b = d.bits()
+    let out = Vec.with_capacity<i32>(4u64)
+    out.push(b.lo.to_i32())
+    out.push(b.mid.to_i32())
+    out.push(b.hi.to_i32())
+    out.push(b.flags.to_i32())
+    out
+}
+
+/// Convert a syntax constant to a typed constant and its inferred type.
+pub fn tc_const(w: typed.tt.ImportWorld, syn_const: syntax.SynConst) -> Option<(typed.tt.Const, typed.tt.TType)> {
+    tcc_table_const(w, syn_const)
+}
+
+/// Convert a syntax constant to a typed constant expression.
+pub fn tc_const_expr(w: typed.tt.ImportWorld, syn_const: syntax.SynConst) -> Option<typed.tt.Expr> {
+    match tc_const(w, syn_const) {
+        .Some((c, ty)) => Option.Some(typed.tt.Expr.Const { value: c, ty })
+        .None => Option.None
+    }
+}
+
+/// Type-check a constant against an expected type, returning the constant
+/// expression and whether the type matches (nullness-insensitive).
+pub fn tc_const_with_expected(
+    w: typed.tt.ImportWorld,
+    expected_ty: typed.tt.TType,
+    syn_const: syntax.SynConst,
+) -> Option<(typed.tt.Expr, bool)> {
+    match tc_const(w, syn_const) {
+        .Some((c, ty)) => {
+            let ok = typed.tt.type_equiv(w, ty.clone(), expected_ty)
+            Option.Some((typed.tt.Expr.Const { value: c, ty }, ok))
+        }
+        .None => Option.None
+    }
+}
+
+/// Convert an IL field initializer to a typed constant and its type (`TcFieldInit`).
+pub fn tc_field_init(w: typed.tt.ImportWorld, lit: il.ILFieldInit) -> Option<(typed.tt.Const, typed.tt.TType)> {
+    match lit.clone() {
+        .Null => Option.None
+        .Bool { value } => Option.Some((typed.tt.Const.Bool { value }, tcc_core_ty(w, "bool".clone())))
+        .Char { value } => Option.Some((typed.tt.Const.Char { value }, tcc_core_ty(w, "char".clone())))
+        .String { value } => Option.Some((typed.tt.Const.String { value }, tcc_core_ty(w, "string".clone())))
+        .Int8 { value } => Option.Some((typed.tt.Const.SByte { value }, tcc_core_ty(w, "sbyte".clone())))
+        .Int16 { value } => Option.Some((typed.tt.Const.Int16 { value }, tcc_core_ty(w, "int16".clone())))
+        .Int32 { value } => Option.Some((typed.tt.Const.Int32 { value }, tcc_core_ty(w, "int".clone())))
+        .Int64 { value } => Option.Some((typed.tt.Const.Int64 { value }, tcc_core_ty(w, "int64".clone())))
+        .UInt8 { value } => Option.Some((typed.tt.Const.Byte { value }, tcc_core_ty(w, "byte".clone())))
+        .UInt16 { value } => Option.Some((typed.tt.Const.UInt16 { value }, tcc_core_ty(w, "uint16".clone())))
+        .UInt32 { value } => Option.Some((typed.tt.Const.UInt32 { value }, tcc_core_ty(w, "uint32".clone())))
+        .UInt64 { value } => Option.Some((typed.tt.Const.UInt64 { value }, tcc_core_ty(w, "uint64".clone())))
+        .Single { bits } => Option.Some((typed.tt.Const.Single { bits }, tcc_core_ty(w, "float32".clone())))
+        .Double { bits } => Option.Some((typed.tt.Const.Double { bits }, tcc_core_ty(w, "float".clone())))
+    }
+}

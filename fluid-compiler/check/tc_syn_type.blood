@@ -1,0 +1,294 @@
+/// Type-syntax checking foundation: converts `syntax.SynType` annotations to
+/// typed-tree `TType` values using the name-resolution environment and a typar map.
+namespace check.m5
+
+pub struct TcTypeContext {
+    pub typars: Vec<(str, u32)>
+}
+
+pub fn TcTypeContext.empty() -> TcTypeContext {
+    TcTypeContext { typars: Vec.new<(str, u32)>() }
+}
+
+pub fn TcTypeContext.bind(mut ctx: TcTypeContext, name: str, id: u32) {
+    let i = 0u64
+    while i < ctx.typars.len() {
+        if ctx.typars[i].0 == name {
+            ctx.typars[i].1 = id
+            return
+        }
+        i += 1u64
+    }
+    ctx.typars.push((name.clone(), id))
+}
+
+pub fn TcTypeContext.try_find(ctx: TcTypeContext, name: str) -> Option<u32> {
+    let i = 0u64
+    while i < ctx.typars.len() {
+        if ctx.typars[i].0 == name { return Option.Some(ctx.typars[i].1) }
+        i += 1u64
+    }
+    Option.None
+}
+
+fn tc_add_typar(mut w: typed.tt.ImportWorld, ctx: TcTypeContext, name: str) -> u32 {
+    match ctx.try_find(name.clone()) {
+        .Some(id) => id
+        .None => {
+            let id = w.model.typars.len().to_u32()
+            let tp = typed.tt.default_typar()
+            tp.id = typed.tt.PIdent { text: name.clone(), range: typed.tt.PRange.dummy() }
+            tp.flags = 1028u32
+            tp.stamp = w.model.new_stamp()
+            w.model.set_typar(id, tp)
+            id
+        }
+    }
+}
+
+fn tc_syn_long_ident_segments(li: syntax.SynLongIdent) -> Vec<str> {
+    let out = Vec.new<str>()
+    match li {
+        syntax.SynLongIdent.SynLongIdent { id, .. } => {
+            for i in id { out.push(i.id_text.clone()) }
+        }
+    }
+    out
+}
+
+fn tc_core_array_tcref(w: typed.tt.ImportWorld, rank: u64) -> typed.tt.EntityRef {
+    let name = typed.tt.array_tcr_name(rank)
+    let asm = match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push(name)
+    typed.tt.EntityRef.NonLocal { nlr: typed.tt.NonLocalName { assembly: asm, path } }
+}
+
+fn tc_unit_ty(w: typed.tt.ImportWorld) -> typed.tt.TType {
+    let path = Vec.with_capacity<str>(4u64)
+    path.push("Microsoft".clone())
+    path.push("FSharp".clone())
+    path.push("Core".clone())
+    path.push("unit".clone())
+    let asm = match w.fsharp_core_assembly {
+        .Some(i) => w.assemblies[i.to_u64()].name.clone()
+        .None => "FSharp.Core".clone()
+    }
+    typed.tt.TType.App {
+        tcref: typed.tt.EntityRef.NonLocal { nlr: typed.tt.NonLocalName { assembly: asm, path } }
+        tinst: Vec.new<typed.tt.TType>()
+        nullness: typed.tt.known_without_null(w)
+    }
+}
+
+fn tc_resolve_type_head(
+    w: typed.tt.ImportWorld,
+    nenv: typed.tt.NameResolutionEnv,
+    segments: Vec<str>,
+    arity: Option<u64>,
+) -> Option<typed.tt.EntityRef> {
+    let cands = typed.tt.resolve_type_long_ident(w, nenv, segments, arity.clone())
+    if cands.len() == 1u64 { return Option.Some(cands[0u64].clone()) }
+    if cands.len() > 1u64 {
+        // Prefer a zero-arity candidate when none was explicitly requested.
+        if arity.is_none() {
+            for c in cands.clone() {
+                match w.resolve_entity_id(c.clone()) {
+                    .Some(id) => if w.model.entity(id).typars.len() == 0u64 { return Option.Some(c.clone()) }
+                    .None => ()
+                }
+            }
+        }
+        return Option.Some(cands[0u64].clone())
+    }
+    Option.None
+}
+
+fn tc_syn_type_long_ident(
+    mut w: typed.tt.ImportWorld,
+    nenv: typed.tt.NameResolutionEnv,
+    segments: Vec<str>,
+    arity: Option<u64>,
+) -> Option<typed.tt.TType> {
+    match tc_resolve_type_head(w, nenv, segments, arity) {
+        .Some(tcref) => Option.Some(typed.tt.TType.App {
+            tcref
+            tinst: Vec.new<typed.tt.TType>()
+            nullness: typed.tt.NullnessInfo.Ambivalent
+        })
+        .None => Option.None
+    }
+}
+
+/// Convert a syntax type annotation to a `TType`. Allocates inference typars in
+/// the model for unknown `'a` and `_` annotations. Returns None for unsupported
+/// measure/static-constant/SRTP type forms in this slice.
+pub fn tc_syn_type(
+    mut w: typed.tt.ImportWorld,
+    nenv: typed.tt.NameResolutionEnv,
+    mut ctx: TcTypeContext,
+    syn: syntax.SynType,
+) -> Option<typed.tt.TType> fails { typed.tt.ImportError } {
+    match syn.clone() {
+        syntax.SynType.LongIdent { long_dot_id } => {
+            let segs = tc_syn_long_ident_segments(long_dot_id)
+            tc_syn_type_long_ident(mut w, nenv, segs, Option.None)
+        }
+        syntax.SynType.Var { typar, .. } => {
+            match typar {
+                syntax.SynTypar.SynTypar { ident, .. } => {
+                    let name = ident.id_text.clone()
+                    let id = tc_add_typar(mut w, ctx.clone(), name.clone())
+                    ctx.bind(name, id)
+                    Option.Some(typed.tt.TType.Var { typar: id, nullness: typed.tt.NullnessInfo.Ambivalent })
+                }
+            }
+        }
+        syntax.SynType.Anon { .. } => {
+            let id = typed.tt.PIdent { text: "_".clone(), range: typed.tt.PRange.dummy() }
+            let tp_id = tc_add_typar(mut w, ctx.clone(), "?".clone())
+            Option.Some(typed.tt.TType.Var { typar: tp_id, nullness: typed.tt.NullnessInfo.Ambivalent })
+        }
+        syntax.SynType.Paren { inner_type, .. } => {
+            tc_syn_type(mut w, nenv, mut ctx, inner_type.clone())?
+        }
+        syntax.SynType.WithNull { inner_type, ambivalent, .. } => {
+            match tc_syn_type(mut w, nenv, mut ctx, inner_type.clone())? {
+                .Some(t) => {
+                    let n = if ambivalent { typed.tt.NullnessInfo.Ambivalent } else { typed.tt.NullnessInfo.WithNull }
+                    Option.Some(typed.tt.add_nullness_to_ty(w, t, n))
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynType.HashConstraint { inner_type, .. } => {
+            tc_syn_type(mut w, nenv, mut ctx, inner_type.clone())?
+        }
+        syntax.SynType.WithGlobalConstraints { type_name, .. } => {
+            tc_syn_type(mut w, nenv, mut ctx, type_name.clone())?
+        }
+        syntax.SynType.Array { rank, element_type, .. } => {
+            match tc_syn_type(mut w, nenv, mut ctx, element_type.clone())? {
+                .Some(elem) => {
+                    let r = if rank <= 0i32 { 1u64 } else { rank.to_u64() }
+                    Option.Some(typed.tt.TType.App {
+                        tcref: tc_core_array_tcref(w, r)
+                        tinst: {
+                            let v = Vec.with_capacity<typed.tt.TType>(1u64)
+                            v.push(elem)
+                            v
+                        }
+                        nullness: typed.tt.NullnessInfo.Ambivalent
+                    })
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynType.Fun { arg_type, return_type, .. } => {
+            match tc_syn_type(mut w, nenv, mut ctx, arg_type.clone())? {
+                .Some(a) => match tc_syn_type(mut w, nenv, mut ctx, return_type.clone())? {
+                    .Some(r) => Option.Some(typed.tt.mk_fun_ty(w, a, r))
+                    .None => Option.None
+                }
+                .None => Option.None
+            }
+        }
+        syntax.SynType.Tuple { is_struct, path, .. } => {
+            let tys = Vec.new<typed.tt.TType>()
+            for seg in path {
+                match seg {
+                    syntax.SynTupleTypeSegment.Type { type_name } => {
+                        match tc_syn_type(mut w, nenv, mut ctx, type_name.clone())? {
+                            .Some(t) => tys.push(t),
+                            .None => return Option.None
+                        }
+                    }
+                    _ => ()
+                }
+            }
+            if tys.len() == 0u64 {
+                Option.Some(tc_unit_ty(w))
+            } else if tys.len() == 1u64 {
+                Option.Some(tys[0u64].clone())
+            } else {
+                Option.Some(typed.tt.TType.Tuple { is_struct, tys })
+            }
+        }
+        syntax.SynType.AnonRecd { is_struct, fields, .. } => {
+            let tys = Vec.with_capacity<typed.tt.TType>(fields.len())
+            let names = Vec.with_capacity<typed.tt.PIdent>(fields.len())
+            for pair in fields {
+                names.push(typed.tt.PIdent { text: pair.0.id_text.clone(), range: typed.tt.PRange.dummy() })
+                match tc_syn_type(mut w, nenv, mut ctx, pair.1.clone())? {
+                    .Some(t) => tys.push(t),
+                    .None => return Option.None
+                }
+            }
+            let id = w.model.anon_infos.len().to_u32()
+            w.model.set_anon(id, typed.tt.AnonInfoData {
+                assembly: "".clone()
+                is_struct
+                names
+                stamp: w.model.new_stamp()
+            })
+            Option.Some(typed.tt.TType.Anon { anon_info: id, tys })
+        }
+        syntax.SynType.App { type_name, type_args, .. } => {
+            let arg_tys = Vec.with_capacity<typed.tt.TType>(type_args.len())
+            for a in type_args {
+                match tc_syn_type(mut w, nenv, mut ctx, a.clone())? {
+                    .Some(t) => arg_tys.push(t),
+                    .None => return Option.None
+                }
+            }
+            match type_name.clone() {
+                syntax.SynType.LongIdent { long_dot_id } => {
+                    let segs = tc_syn_long_ident_segments(long_dot_id)
+                    match tc_resolve_type_head(w, nenv, segs, Option.Some(arg_tys.len())) {
+                        .Some(tcref) => Option.Some(typed.tt.TType.App {
+                            tcref
+                            tinst: arg_tys.clone()
+                            nullness: typed.tt.NullnessInfo.Ambivalent
+                        })
+                        .None => Option.None
+                    }
+                }
+                _ => {
+                    match tc_syn_type(mut w, nenv, mut ctx, type_name.clone())? {
+                        .Some(.App { tcref, .. }) => Option.Some(typed.tt.TType.App {
+                            tcref
+                            tinst: arg_tys.clone()
+                            nullness: typed.tt.NullnessInfo.Ambivalent
+                        })
+                        _ => Option.None
+                    }
+                }
+            }
+        }
+        syntax.SynType.LongIdentApp { long_dot_id, type_args, .. } => {
+            let arg_tys = Vec.with_capacity<typed.tt.TType>(type_args.len())
+            for a in type_args {
+                match tc_syn_type(mut w, nenv, mut ctx, a.clone())? {
+                    .Some(t) => arg_tys.push(t),
+                    .None => return Option.None
+                }
+            }
+            let segs = tc_syn_long_ident_segments(long_dot_id)
+            match tc_resolve_type_head(w, nenv, segs, Option.Some(arg_tys.len())) {
+                .Some(tcref) => Option.Some(typed.tt.TType.App {
+                    tcref
+                    tinst: arg_tys
+                    nullness: typed.tt.NullnessInfo.Ambivalent
+                })
+                .None => Option.None
+            }
+        }
+        _ => Option.None
+    }
+}

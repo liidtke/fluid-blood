@@ -1,0 +1,693 @@
+/// Combined F# and IL member/type lookup over imported metadata (slice of
+/// `Checking/InfoReader.fs`: immediate method/property/event/field lookups,
+/// record/union member extraction and hierarchy collection).
+namespace typed.tt
+
+pub struct M5TypeMembers {
+    pub base_type: TType
+    pub il_methods: Vec<ILMethInfo>
+    pub il_properties: Vec<ILPropInfo>
+    pub il_events: Vec<ILEventInfo>
+    pub il_fields: Vec<ILFieldInfo>
+    pub fs_methods: Vec<ValRef>
+    pub fs_properties: Vec<PropInfo>
+    pub fs_getters: Vec<ValRef>
+    pub fs_setters: Vec<ValRef>
+    pub fs_fields: Vec<RecdFieldInfo>
+    pub fs_cases: Vec<UnionCaseInfo>
+}
+
+fn mla_empty_members(ty: TType) -> M5TypeMembers {
+    M5TypeMembers {
+        base_type: ty.clone()
+        il_methods: Vec.new<ILMethInfo>()
+        il_properties: Vec.new<ILPropInfo>()
+        il_events: Vec.new<ILEventInfo>()
+        il_fields: Vec.new<ILFieldInfo>()
+        fs_methods: Vec.new<ValRef>()
+        fs_properties: Vec.new<PropInfo>()
+        fs_getters: Vec.new<ValRef>()
+        fs_setters: Vec.new<ValRef>()
+        fs_fields: Vec.new<RecdFieldInfo>()
+        fs_cases: Vec.new<UnionCaseInfo>()
+    }
+}
+
+fn mla_filter_matches(opt_filter: Option<str>, name: str) -> bool {
+    match opt_filter {
+        .None => true
+        .Some(n) => n == name
+    }
+}
+
+fn mla_try_chop_property_name(s: str) -> Option<str> {
+    if s.len() <= 4u64 { return Option.None }
+    if s[0u64..4u64] == "get_" || s[0u64..4u64] == "set_" {
+        return Option.Some(s[4u64..s.len()].clone())
+    }
+    let n = s.len()
+    let i = 0u64
+    while i < n {
+        if s.byte(i) == 46u8 {
+            let rest = s[i + 1u64..n].clone()
+            if rest.len() > 4u64 &&
+               (rest[0u64..4u64] == "get_" || rest[0u64..4u64] == "set_") {
+                return Option.Some(rest[4u64..rest.len()].clone())
+            }
+        }
+        i += 1u64
+    }
+    Option.None
+}
+
+fn mla_chop_property_name(s: str) -> str {
+    match mla_try_chop_property_name(s.clone()) {
+        .Some(r) => r
+        .None => s
+    }
+}
+
+fn mla_fs_val_logical_name(w: ImportWorld, vref: ValRef, fallback: str) -> str {
+    match val_data_of_val_ref(w, vref) {
+        .Some(v) => val_data_logical_name_of(v)
+        .None => fallback
+    }
+}
+
+fn mla_fs_val_member_kind(w: ImportWorld, vref: ValRef) -> Option<MemberKind> {
+    match val_data_of_val_ref(w, vref) {
+        .Some(v) => match v.member_info.clone() {
+            .Some(mi) => Option.Some(mi.member_flags.member_kind)
+            .None => Option.None
+        }
+        .None => Option.None
+    }
+}
+
+fn mla_merge_fs_property(
+    mut names: Vec<str>,
+    mut getters: Vec<Option<ValRef>>,
+    mut setters: Vec<Option<ValRef>>,
+    name: str,
+    is_getter: bool,
+    vref: ValRef,
+) {
+    let idx = -1i64
+    let i = 0u64
+    while i < names.len() {
+        if names[i] == name {
+            idx = i.to_i64()
+            break
+        }
+        i += 1u64
+    }
+    if idx < 0i64 {
+        names.push(name.clone())
+        if is_getter {
+            getters.push(Option.Some(vref.clone()))
+            setters.push(Option.None)
+        } else {
+            getters.push(Option.None)
+            setters.push(Option.Some(vref.clone()))
+        }
+        return
+    }
+    let k = idx.to_u64()
+    if is_getter {
+        getters[k] = Option.Some(vref.clone())
+    } else {
+        setters[k] = Option.Some(vref.clone())
+    }
+}
+
+fn mla_fs_entity_members(
+    w: ImportWorld,
+    tcref: EntityRef,
+    tinst: Vec<TType>,
+    base_ty: TType,
+    opt_filter: Option<str>,
+) -> M5TypeMembers {
+    let out = mla_empty_members(base_ty.clone())
+    match resolve_entity_ref_id(w, tcref.clone(), 0i64) {
+        .Some(id) => {
+            let e = w.model.entity(id)
+            let prop_names = Vec.new<str>()
+            let prop_getters = Vec.new<Option<ValRef>>()
+            let prop_setters = Vec.new<Option<ValRef>>()
+
+            for pair in e.tcaug.adhoc.clone() {
+                let adhoc_name = pair.0.clone()
+                let vref = pair.1.clone()
+                let logical = mla_fs_val_logical_name(w, vref.clone(), adhoc_name.clone())
+                let kind_opt = mla_fs_val_member_kind(w, vref.clone())
+                if mla_filter_matches(opt_filter.clone(), logical.clone()) {
+                    out.fs_methods.push(vref.clone())
+                }
+                let prop_name = mla_chop_property_name(logical.clone())
+                let prop_match = match opt_filter.clone() {
+                    .None => true
+                    .Some(f) => prop_name == f || logical == f
+                }
+                match kind_opt {
+                    .Some(.PropertyGet) => {
+                        if prop_match {
+                            out.fs_getters.push(vref.clone())
+                            mla_merge_fs_property(
+                                mut prop_names,
+                                mut prop_getters,
+                                mut prop_setters,
+                                prop_name.clone(),
+                                true,
+                                vref.clone(),
+                            )
+                        }
+                    }
+                    .Some(.PropertySet) => {
+                        if prop_match {
+                            out.fs_setters.push(vref.clone())
+                            mla_merge_fs_property(
+                                mut prop_names,
+                                mut prop_getters,
+                                mut prop_setters,
+                                prop_name.clone(),
+                                false,
+                                vref.clone(),
+                            )
+                        }
+                    }
+                    .Some(.PropertyGetSet) => {
+                        if prop_match {
+                            out.fs_getters.push(vref.clone())
+                            out.fs_setters.push(vref.clone())
+                            mla_merge_fs_property(
+                                mut prop_names,
+                                mut prop_getters,
+                                mut prop_setters,
+                                prop_name.clone(),
+                                true,
+                                vref.clone(),
+                            )
+                            mla_merge_fs_property(
+                                mut prop_names,
+                                mut prop_getters,
+                                mut prop_setters,
+                                prop_name.clone(),
+                                false,
+                                vref.clone(),
+                            )
+                        }
+                    }
+                    _ => ()
+                }
+            }
+
+            let pi = 0u64
+            while pi < prop_names.len() {
+                out.fs_properties.push(PropInfo.FSProp {
+                    apparent_encl_ty: base_ty.clone()
+                    getter: prop_getters[pi].clone()
+                    setter: prop_setters[pi].clone()
+                })
+                pi += 1u64
+            }
+
+            match e.tycon_repr {
+                .FSharp { rfields, cases, .. } => {
+                    for f in rfields {
+                        let fname = f.id.text.clone()
+                        if mla_filter_matches(opt_filter.clone(), fname.clone()) {
+                            out.fs_fields.push(RecdFieldInfo {
+                                tinst: tinst.clone()
+                                rfref: RecdFieldRef { tycon: tcref.clone(), field_name: fname }
+                            })
+                        }
+                    }
+                    for c in cases {
+                        let cname = c.id.text.clone()
+                        if mla_filter_matches(opt_filter.clone(), cname.clone()) {
+                            out.fs_cases.push(UnionCaseInfo {
+                                tinst: tinst.clone()
+                                ucref: UnionCaseRef { tycon: tcref.clone(), case_name: cname }
+                            })
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+        .None => ()
+    }
+    out
+}
+
+/// Collect immediate F# members of an entity (ad-hoc methods/property accessors,
+/// record fields and union cases), with the given type instantiation.
+pub fn get_fs_entity_members(
+    w: ImportWorld,
+    tcref: EntityRef,
+    tinst: Vec<TType>,
+) -> M5TypeMembers {
+    let base_ty = TType.App {
+        tcref: tcref.clone()
+        tinst: tinst.clone()
+        nullness: known_without_null(w)
+    }
+    mla_fs_entity_members(w, tcref, tinst, base_ty, Option.None)
+}
+
+/// Lookup immediate intrinsic members of a type over both IL metadata and F#
+/// entity data, optionally filtered by member name.
+pub fn get_type_members(
+    mut w: ImportWorld,
+    ty: TType,
+    opt_filter: Option<str>,
+) -> M5TypeMembers fails { ImportError } {
+    let out = mla_empty_members(ty.clone())
+
+    // IL metadata (including tuple/compiled metadata conversion inside
+    // il_type_info_from_type).
+    match get_il_type_members(mut w, ty.clone(), opt_filter.clone())? {
+        .Some(ilm) => {
+            out.il_methods = ilm.methods.clone()
+            out.il_properties = ilm.properties.clone()
+            out.il_events = ilm.events.clone()
+            out.il_fields = ilm.fields.clone()
+        }
+        .None => ()
+    }
+
+    // F# entity members (record fields, union cases, ad-hoc members).
+    match try_app_ty(w, ty.clone()) {
+        .Some((tcref, tinst)) => {
+            let fs = mla_fs_entity_members(
+                w,
+                tcref,
+                tinst,
+                ty.clone(),
+                opt_filter,
+            )
+            for v in fs.fs_methods { out.fs_methods.push(v.clone()) }
+            for p in fs.fs_properties { out.fs_properties.push(p.clone()) }
+            for g in fs.fs_getters { out.fs_getters.push(g.clone()) }
+            for s in fs.fs_setters { out.fs_setters.push(s.clone()) }
+            for f in fs.fs_fields { out.fs_fields.push(f.clone()) }
+            for c in fs.fs_cases { out.fs_cases.push(c.clone()) }
+        }
+        .None => ()
+    }
+    out
+}
+
+fn mla_fs_val_declaring_entity(w: ImportWorld, vref: ValRef) -> Option<EntityRef> {
+    match val_data_of_val_ref(w, vref) {
+        .Some(v) => match v.declaring_entity {
+            .Parent { entity } => Option.Some(entity)
+            .ParentNone => Option.None
+        }
+        .None => Option.None
+    }
+}
+
+fn mla_same_declaring_entity(w: ImportWorld, a: Option<EntityRef>, b: Option<EntityRef>) -> bool {
+    match (a, b) {
+        (.Some(x), .Some(y)) => tycon_ref_eq(w, x, y)
+        _ => false
+    }
+}
+
+fn mla_il_method_dup(w: ImportWorld, xs: Vec<ILMethInfo>, cand: ILMethInfo) -> bool {
+    let nm = il_meth_info_il_name(cand.clone())
+    let np = il_meth_info_num_params(cand.clone())
+    let ng = il_meth_info_formal_method_typars(cand.clone()).len()
+    let cand_decl = il_meth_info_declaring_tycon_ref(w, cand)
+    let i = 0u64
+    while i < xs.len() {
+        let m = xs[i].clone()
+        if il_meth_info_il_name(m.clone()) == nm &&
+           il_meth_info_num_params(m.clone()) == np &&
+           il_meth_info_formal_method_typars(m.clone()).len() == ng {
+            let decl = il_meth_info_declaring_tycon_ref(w, m)
+            if !mla_same_declaring_entity(
+                w,
+                Option.Some(decl),
+                Option.Some(cand_decl.clone()),
+            ) {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+fn mla_il_property_dup(xs: Vec<ILPropInfo>, cand: ILPropInfo) -> bool {
+    let nm = il_prop_info_property_name(cand.clone())
+    let ct = il_type_info_name(cand.il_type_info.clone())
+    let i = 0u64
+    while i < xs.len() {
+        let x = xs[i].clone()
+        if il_prop_info_property_name(x.clone()) == nm &&
+           il_type_info_name(x.il_type_info.clone()) != ct {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+fn mla_il_event_dup(xs: Vec<ILEventInfo>, cand: ILEventInfo) -> bool {
+    let nm = il_event_info_event_name(cand.clone())
+    let ct = il_type_info_name(cand.il_type_info.clone())
+    let i = 0u64
+    while i < xs.len() {
+        let x = xs[i].clone()
+        if il_event_info_event_name(x.clone()) == nm &&
+           il_type_info_name(x.il_type_info.clone()) != ct {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+fn mla_il_field_dup(xs: Vec<ILFieldInfo>, cand: ILFieldInfo) -> bool {
+    let nm = ILFieldInfo.field_name(cand.clone())
+    let ct = il_type_info_name(cand.il_type_info.clone())
+    let i = 0u64
+    while i < xs.len() {
+        let x = xs[i].clone()
+        if ILFieldInfo.field_name(x.clone()) == nm &&
+           il_type_info_name(x.il_type_info.clone()) != ct {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+fn mla_fs_method_dup(w: ImportWorld, xs: Vec<ValRef>, cand: ValRef) -> bool {
+    let nm = mla_fs_val_logical_name(w, cand.clone(), "".clone())
+    let cand_ent = mla_fs_val_declaring_entity(w, cand)
+    let i = 0u64
+    while i < xs.len() {
+        let x = xs[i].clone()
+        if mla_fs_val_logical_name(w, x.clone(), "".clone()) == nm {
+            let x_ent = mla_fs_val_declaring_entity(w, x)
+            if !mla_same_declaring_entity(w, x_ent, cand_ent.clone()) {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+fn mla_fs_property_dup(w: ImportWorld, xs: Vec<PropInfo>, cand: PropInfo) -> bool {
+    let nm = prop_info_property_name(w, cand.clone())
+    let cand_ent: Option<EntityRef> = match prop_info_arbitrary_val_ref(w, cand) {
+        .Some(v) => mla_fs_val_declaring_entity(w, v)
+        .None => Option.None
+    }
+    let i = 0u64
+    while i < xs.len() {
+        let x = xs[i].clone()
+        if prop_info_property_name(w, x.clone()) == nm {
+            let x_ent: Option<EntityRef> = match prop_info_arbitrary_val_ref(w, x) {
+                .Some(v) => mla_fs_val_declaring_entity(w, v)
+                .None => Option.None
+            }
+            if !mla_same_declaring_entity(w, x_ent, cand_ent.clone()) {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+fn mla_fs_field_dup(xs: Vec<RecdFieldInfo>, cand: RecdFieldInfo) -> bool {
+    let nm = RecdFieldInfo.field_name(cand)
+    let i = 0u64
+    while i < xs.len() {
+        if RecdFieldInfo.field_name(xs[i].clone()) == nm { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn mla_fs_case_dup(xs: Vec<UnionCaseInfo>, cand: UnionCaseInfo) -> bool {
+    let nm = UnionCaseInfo.case_name(cand)
+    let i = 0u64
+    while i < xs.len() {
+        if UnionCaseInfo.case_name(xs[i].clone()) == nm { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn mla_merge_members(w: ImportWorld, mut out: M5TypeMembers, src: M5TypeMembers) {
+    for m in src.il_methods {
+        if !mla_il_method_dup(w, out.il_methods.clone(), m.clone()) {
+            out.il_methods.push(m.clone())
+        }
+    }
+    for p in src.il_properties {
+        if !mla_il_property_dup(out.il_properties.clone(), p.clone()) {
+            out.il_properties.push(p.clone())
+        }
+    }
+    for e in src.il_events {
+        if !mla_il_event_dup(out.il_events.clone(), e.clone()) {
+            out.il_events.push(e.clone())
+        }
+    }
+    for f in src.il_fields {
+        if !mla_il_field_dup(out.il_fields.clone(), f.clone()) {
+            out.il_fields.push(f.clone())
+        }
+    }
+    for v in src.fs_methods {
+        if !mla_fs_method_dup(w, out.fs_methods.clone(), v.clone()) {
+            out.fs_methods.push(v.clone())
+        }
+    }
+    for p in src.fs_properties {
+        if !mla_fs_property_dup(w, out.fs_properties.clone(), p.clone()) {
+            out.fs_properties.push(p.clone())
+        }
+    }
+    for g in src.fs_getters {
+        if !mla_fs_method_dup(w, out.fs_getters.clone(), g.clone()) {
+            out.fs_getters.push(g.clone())
+        }
+    }
+    for s in src.fs_setters {
+        if !mla_fs_method_dup(w, out.fs_setters.clone(), s.clone()) {
+            out.fs_setters.push(s.clone())
+        }
+    }
+    for f in src.fs_fields {
+        if !mla_fs_field_dup(out.fs_fields.clone(), f.clone()) {
+            out.fs_fields.push(f.clone())
+        }
+    }
+    for c in src.fs_cases {
+        if !mla_fs_case_dup(out.fs_cases.clone(), c.clone()) {
+            out.fs_cases.push(c.clone())
+        }
+    }
+}
+
+/// Lookup members of a type including inherited base types and interfaces.
+/// Results are ordered derived type first and deduplicated by name/arity.
+pub fn get_type_members_including_inherited(
+    mut w: ImportWorld,
+    ty: TType,
+    opt_filter: Option<str>,
+) -> M5TypeMembers fails { ImportError } {
+    let out = mla_empty_members(ty.clone())
+    let hierarchy = all_super_types_of_type(w, .Yes, .Yes, ty.clone())?
+    // all_super_types_of_type is post-order (bases first, type last).
+    let i = hierarchy.len()
+    while i > 0u64 {
+        let cur = hierarchy[i - 1u64].clone()
+        let mem = get_type_members(mut w, cur, opt_filter.clone())?
+        mla_merge_members(w, mut out, mem)
+        i -= 1u64
+    }
+    out
+}
+
+/// Combine IL and F# immediate methods as `MethInfo` values.
+pub fn members_methods(w: ImportWorld, members: M5TypeMembers) -> Vec<MethInfo> {
+    let _ = w;
+    let out = Vec.new<MethInfo>()
+    for m in members.il_methods {
+        out.push(MethInfo.ILMeth {
+            il_meth_info: m.clone()
+            extension_method_priority: Option.None
+        })
+    }
+    for v in members.fs_methods {
+        out.push(MethInfo.FSMeth {
+            enclosing_type: members.base_type.clone()
+            val_ref: v.clone()
+            extension_method_priority: Option.None
+        })
+    }
+    out
+}
+
+/// Combined methods filtered by logical name (IL metadata name or F# logical name).
+pub fn members_methods_named(
+    w: ImportWorld,
+    members: M5TypeMembers,
+    name: str,
+) -> Vec<MethInfo> {
+    let out = Vec.new<MethInfo>()
+    for m in members_methods(w, members) {
+        if meth_info_logical_name(w, m.clone()) == name {
+            out.push(m.clone())
+        }
+    }
+    out
+}
+
+pub fn members_il_methods_named(members: M5TypeMembers, name: str) -> Vec<ILMethInfo> {
+    let out = Vec.new<ILMethInfo>()
+    for m in members.il_methods {
+        if il_meth_info_il_name(m.clone()) == name { out.push(m.clone()) }
+    }
+    out
+}
+
+pub fn members_fs_methods_named(
+    w: ImportWorld,
+    members: M5TypeMembers,
+    name: str,
+) -> Vec<ValRef> {
+    let out = Vec.new<ValRef>()
+    for v in members.fs_methods {
+        if mla_fs_val_logical_name(w, v.clone(), "".clone()) == name { out.push(v.clone()) }
+    }
+    out
+}
+
+/// Combine IL and F# immediate properties as `PropInfo` values.
+pub fn members_properties(w: ImportWorld, members: M5TypeMembers) -> Vec<PropInfo> {
+    let _ = w;
+    let out = Vec.new<PropInfo>()
+    for p in members.il_properties {
+        out.push(PropInfo.ILProp { il_prop_info: p.clone() })
+    }
+    for p in members.fs_properties {
+        out.push(p.clone())
+    }
+    out
+}
+
+pub fn members_properties_named(
+    w: ImportWorld,
+    members: M5TypeMembers,
+    name: str,
+) -> Vec<PropInfo> {
+    let out = Vec.new<PropInfo>()
+    for p in members_properties(w, members) {
+        if prop_info_property_name(w, p.clone()) == name {
+            out.push(p.clone())
+        }
+    }
+    out
+}
+
+pub fn members_il_fields_named(members: M5TypeMembers, name: str) -> Vec<ILFieldInfo> {
+    let out = Vec.new<ILFieldInfo>()
+    for f in members.il_fields {
+        if ILFieldInfo.field_name(f.clone()) == name { out.push(f.clone()) }
+    }
+    out
+}
+
+pub fn members_fs_fields_named(members: M5TypeMembers, name: str) -> Vec<RecdFieldInfo> {
+    let out = Vec.new<RecdFieldInfo>()
+    for f in members.fs_fields {
+        if RecdFieldInfo.field_name(f.clone()) == name { out.push(f.clone()) }
+    }
+    out
+}
+
+pub fn members_cases_named(members: M5TypeMembers, name: str) -> Vec<UnionCaseInfo> {
+    let out = Vec.new<UnionCaseInfo>()
+    for c in members.fs_cases {
+        if UnionCaseInfo.case_name(c.clone()) == name { out.push(c.clone()) }
+    }
+    out
+}
+
+pub fn members_il_events_named(members: M5TypeMembers, name: str) -> Vec<ILEventInfo> {
+    let out = Vec.new<ILEventInfo>()
+    for e in members.il_events {
+        if il_event_info_event_name(e.clone()) == name { out.push(e.clone()) }
+    }
+    out
+}
+
+pub fn members_fs_getters_named(
+    w: ImportWorld,
+    members: M5TypeMembers,
+    name: str,
+) -> Vec<ValRef> {
+    let out = Vec.new<ValRef>()
+    for v in members.fs_getters {
+        if mla_fs_val_logical_name(w, v.clone(), "".clone()) == name { out.push(v.clone()) }
+    }
+    out
+}
+
+pub fn members_fs_setters_named(
+    w: ImportWorld,
+    members: M5TypeMembers,
+    name: str,
+) -> Vec<ValRef> {
+    let out = Vec.new<ValRef>()
+    for v in members.fs_setters {
+        if mla_fs_val_logical_name(w, v.clone(), "".clone()) == name { out.push(v.clone()) }
+    }
+    out
+}
+
+/// Field labels (`RecdFieldRef`) associated with the immediate F# fields.
+pub fn members_field_labels(members: M5TypeMembers) -> Vec<RecdFieldRef> {
+    let out = Vec.new<RecdFieldRef>()
+    for f in members.fs_fields {
+        out.push(f.rfref.clone())
+    }
+    out
+}
+
+/// Lookup top-level values of an F# module or namespace entity.
+pub fn get_module_vals(
+    w: ImportWorld,
+    module_eref: EntityRef,
+    opt_filter: Option<str>,
+) -> Vec<ValRef> {
+    let out = Vec.new<ValRef>()
+    match resolve_entity_ref_id(w, module_eref, 0i64) {
+        .Some(id) => {
+            let e = w.model.entity(id)
+            for vid in e.modul_type.vals.clone() {
+                let vd = w.model.val_(vid)
+                let keep = match opt_filter.clone() {
+                    .None => true
+                    .Some(f) => vd.logical_name == f ||
+                        vd.compiled_name == Option.Some(f.clone())
+                }
+                if keep {
+                    out.push(ValRef.Local { id: vid })
+                }
+            }
+        }
+        .None => ()
+    }
+    out
+}

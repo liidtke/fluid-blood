@@ -1,0 +1,559 @@
+/// `<name>.deps.json` generation for M8 (project references and the implicit
+/// FSharp.Core package). M9 extends package asset discovery/selection.
+namespace project
+
+fn deps_prop_false(ev: ProjectEval, name: str) -> bool {
+    std.text.ascii_lower_str(ev.property(name).trim()) == "false"
+}
+
+fn deps_version_text(v: il.ILVersionInfo) -> str {
+    let out = ""
+    std.text.push_u64(mut out, v.major.to_u64())
+    out.push(".")
+    std.text.push_u64(mut out, v.minor.to_u64())
+    out.push(".")
+    std.text.push_u64(mut out, v.build.to_u64())
+    out.push(".")
+    std.text.push_u64(mut out, v.revision.to_u64())
+    out
+}
+
+/// Read AssemblyVersion/FileVersion from a PE assembly's metadata.
+pub fn pe_assembly_versions(path: str) -> Result<(str, str), str> needs { std.sys.Fs } {
+    let bytes = try {
+        std.sys.Fs.read(path.clone())?
+    } catch {
+        std.sys.IoError { .. } => return .Err("cannot read assembly: $path")
+    }
+    let res = try {
+        il.read_il_module_from_bytes(bytes, path.clone())?
+    } catch {
+        std.Malformed { .. } => return .Err("malformed assembly: $path")
+    }
+    let manifest = match res.module.manifest {
+        .Some(m) => m
+        .None => return .Err("assembly has no manifest: $path")
+    }
+    let asm_ver = match manifest.version.clone() {
+        .Some(v) => deps_version_text(v)
+        .None => "0.0.0.0".clone()
+    }
+    let file_ver = "0.0.0.0"
+    for attr in manifest.custom_attrs {
+        let name = il.il_attribute_type_name(attr.clone())
+        if name == "AssemblyFileVersionAttribute" || name == "System.Reflection.AssemblyFileVersionAttribute" {
+            let decoded = try { il.decode_il_attribute(attr.clone())? } catch { std.Malformed { .. } => continue }
+            match decoded {
+                .Decoded { fixed_args, .. } => {
+                    if fixed_args.len() > 0u64 {
+                        match fixed_args[0u64] {
+                            .String { value } => match value {
+                                .Some(s) => { file_ver = s.clone() }
+                                .None => ()
+                            }
+                            _ => ()
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+    .Ok((asm_ver, file_ver))
+}
+
+fn deps_nuget_root() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.Env.var_non_empty("NUGET_PACKAGES") {
+        .Some(p) => return Option.Some(p)
+        .None => ()
+    }
+    match std.sys.Env.var_non_empty("HOME") {
+        .Some(h) => {
+            let p = x_join_path(h, ".nuget/packages")
+            if x_safe_exists(p.clone()) { return Option.Some(p) }
+        }
+        .None => ()
+    }
+    match std.sys.Env.var_non_empty("USERPROFILE") {
+        .Some(h) => {
+            let p = x_join_path(h, ".nuget/packages")
+            if x_safe_exists(p.clone()) { return Option.Some(p) }
+        }
+        .None => ()
+    }
+    Option.None
+}
+
+fn deps_json_quote(value: str) -> str {
+    let out = ""
+    outputs_append_f_escape(mut out, value)
+    out
+}
+
+fn deps_has_project(sol: SolutionEval, path: str) -> Option<u32> {
+    let i = 0u64
+    while i < sol.projects.len() {
+        if sol.projects[i].path == path { return Option.Some(i.to_u32()) }
+        i += 1u64
+    }
+    Option.None
+}
+
+fn deps_collect_projects(sol: SolutionEval, idx: u32, seen_arg: Vec<u32>, out_arg: Vec<u32>) -> (Vec<u32>, Vec<u32>) {
+    let seen = seen_arg.clone()
+    let out = out_arg.clone()
+    if seen.contains(idx) { return (seen, out) }
+    seen.push(idx)
+    out.push(idx)
+    for r in sol.project_refs(idx) {
+        let (s2, o2) = deps_collect_projects(sol.clone(), r, seen.clone(), out.clone())
+        seen = s2
+        out = o2
+    }
+    (seen, out)
+}
+
+fn deps_ensure_unique(vec: Vec<u32>, x: u32) -> bool {
+    for v in vec { if v == x { return false } }
+    true
+}
+
+fn deps_project_key(ev: ProjectEval) -> str {
+    let asm = ev.property("AssemblyName")
+    let ver = ev.property("Version")
+    "${asm}/${ver}"
+}
+
+fn deps_project_ref_key(ref_ev: ProjectEval) -> str {
+    let asm = ref_ev.property("AssemblyName")
+    let av = computed_assembly_version(ref_ev)
+    "${asm}.Reference/${av}"
+}
+
+pub struct PackageRuntimeInfo {
+    pub version: str
+    pub sha512: str
+    pub hash_path: str
+    pub path: str
+    pub asset_path: str
+    pub assembly_version: str
+    pub file_version: str
+    pub resources: Vec<(str, str)>
+}
+
+fn deps_fsharp_core_info(version: str) -> Result<PackageRuntimeInfo, str> needs { std.sys.Env, std.sys.Fs } {
+    let root = match deps_nuget_root() {
+        .Some(r) => r
+        .None => return .Err("cannot locate global NuGet packages folder for FSharp.Core")
+    }
+    let pkg_dir = x_join_path(root, "fsharp.core/$version")
+    if !x_safe_exists(pkg_dir.clone()) {
+        return .Err("FSharp.Core $version is not in the package cache")
+    }
+    let meta_path = "${pkg_dir}/.nupkg.metadata"
+    let meta_text = try { std.sys.Fs.read_text(meta_path.clone())? } catch {
+        std.sys.IoError { .. } => return .Err("missing .nupkg.metadata for FSharp.Core")
+        std.Malformed { .. } => return .Err("invalid .nupkg.metadata for FSharp.Core")
+    }
+    let meta_bytes = std.bytes.of_str(meta_text)
+    let content_hash = try {
+        let c = std.json.Cursor.new(meta_bytes)
+        match c.opt_str("contentHash")? {
+            .Some(h) => h
+            .None => return .Err("missing contentHash in FSharp.Core .nupkg.metadata")
+        }
+    } catch {
+        std.json.Bad { .. } => return .Err("invalid FSharp.Core .nupkg.metadata")
+    }
+    let lib_dir = "${pkg_dir}/lib/net10.0"
+    let dll_path = "${lib_dir}/FSharp.Core.dll"
+    if !x_safe_exists(dll_path.clone()) {
+        return .Err("FSharp.Core does not contain lib/net10.0/FSharp.Core.dll")
+    }
+    let (asm_ver, file_ver) = match pe_assembly_versions(dll_path) {
+        .Ok(v) => v
+        .Err(e) => return .Err(e)
+    }
+    let locales = Vec.new<str>()
+    let entries = try { std.sys.Fs.list(lib_dir.clone())? } catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
+    for e in entries {
+        match e.kind {
+            .Dir => {
+                let res = "${lib_dir}/${e.name}/FSharp.Core.resources.dll"
+                if x_safe_exists(res) { locales.push(e.name.clone()) }
+            }
+            _ => ()
+        }
+    }
+    locales.sort()
+    let resources = Vec.new<(str, str)>()
+    for loc in locales {
+        resources.push((loc.clone(), "lib/net10.0/${loc}/FSharp.Core.resources.dll".clone()))
+    }
+    .Ok(PackageRuntimeInfo {
+        version: version.clone()
+        sha512: "sha512-$content_hash"
+        hash_path: "fsharp.core.$version.nupkg.sha512".clone()
+        path: "fsharp.core/$version".clone()
+        asset_path: "lib/net10.0/FSharp.Core.dll".clone()
+        assembly_version: asm_ver
+        file_version: file_ver
+        resources
+    })
+}
+
+struct DepsTarget {
+    key: str
+    name_sort: str
+    kind: str // "project" | "reference" | "package"
+    dependencies: Vec<(str, str)>
+    runtime_asset: str
+    runtime_assembly_version: Option<str>
+    runtime_file_version: Option<str>
+    runtime_is_empty: bool
+    resources: Vec<(str, str)>
+    sha512: str
+    path: str
+    hash_path: str
+}
+
+fn deps_target_from_project(ev: ProjectEval, is_root: bool) -> DepsTarget {
+    let asm = ev.property("AssemblyName")
+    let version = ev.property("Version")
+    let dll = "$asm.dll"
+    let a: Option<str> = Option.None
+    let f: Option<str> = if is_root { Option.None } else { Option.Some("0.0.0.0".clone()) }
+    let empty = is_root
+    DepsTarget {
+        key: "$asm/$version"
+        name_sort: asm.clone()
+        kind: "project".clone()
+        dependencies: Vec.new<(str, str)>()
+        runtime_asset: dll
+        runtime_assembly_version: a
+        runtime_file_version: f
+        runtime_is_empty: empty
+        resources: Vec.new<(str, str)>()
+        sha512: "".clone()
+        path: "".clone()
+        hash_path: "".clone()
+    }
+}
+
+fn deps_target_from_reference(ev: ProjectEval) -> DepsTarget {
+    let asm = ev.property("AssemblyName")
+    let av = computed_assembly_version(ev.clone())
+    let fv = computed_file_version(ev.clone())
+    DepsTarget {
+        key: "$asm.Reference/$av"
+        name_sort: "$asm.Reference"
+        kind: "reference".clone()
+        dependencies: Vec.new<(str, str)>()
+        runtime_asset: "$asm.dll"
+        runtime_assembly_version: Option.Some(av)
+        runtime_file_version: Option.Some(fv)
+        runtime_is_empty: false
+        resources: Vec.new<(str, str)>()
+        sha512: "".clone()
+        path: "".clone()
+        hash_path: "".clone()
+    }
+}
+
+fn deps_package_target(info: PackageRuntimeInfo) -> DepsTarget {
+    DepsTarget {
+        key: "FSharp.Core/${info.version}"
+        name_sort: "FSharp.Core".clone()
+        kind: "package".clone()
+        dependencies: Vec.new<(str, str)>()
+        runtime_asset: info.asset_path.clone()
+        runtime_assembly_version: Option.Some(info.assembly_version.clone())
+        runtime_file_version: Option.Some(info.file_version.clone())
+        runtime_is_empty: false
+        resources: info.resources.clone()
+        sha512: info.sha512.clone()
+        path: info.path.clone()
+        hash_path: info.hash_path.clone()
+    }
+}
+
+fn deps_has_package_ref(ev: ProjectEval, name: str) -> Option<str> {
+    for item in ev.items_of_kind("PackageReference") {
+        if x_str_eq_ci(item.identity.clone(), name.clone()) {
+            return Option.Some(item.meta("Version") ?? FSHARP_CORE_VERSION.clone())
+        }
+    }
+    Option.None
+}
+
+fn deps_project_deps(sol: SolutionEval, idx: u32, fsharp: Option<PackageRuntimeInfo>) -> Vec<(str, str)> {
+    let out = Vec.new<(str, str)>()
+    match fsharp {
+        .Some(info) => out.push(("FSharp.Core".clone(), info.version.clone()))
+        .None => ()
+    }
+    let ev = sol.projects[idx.to_u64()].clone()
+    for r in sol.project_refs(idx) {
+        let ref_ev = sol.projects[r.to_u64()].clone()
+        let _ = ref_ev
+        let ref_asm = ref_ev.property("AssemblyName")
+        out.push((ref_asm.clone(), ref_ev.property("Version")))
+        if !deps_prop_false(ref_ev.clone(), "ProduceReferenceAssembly") {
+            let ref_key = "${ref_asm}.Reference"
+            out.push((ref_key, computed_assembly_version(ref_ev)))
+        }
+    }
+    out.sort()
+    out
+}
+
+fn deps_write_target(mut out: str, t: DepsTarget, is_last: bool) {
+    out.push("      ")
+    out.push(deps_json_quote(t.key))
+    out.push(": {\n")
+    if t.dependencies.len() > 0u64 {
+        out.push("        \"dependencies\": {\n")
+        let j = 0u64
+        for d in t.dependencies {
+            out.push("          ")
+            out.push(deps_json_quote(d.0.clone()))
+            out.push(": ")
+            out.push(deps_json_quote(d.1.clone()))
+            if j + 1u64 < t.dependencies.len() { out.push(",") }
+            out.push("\n")
+            j += 1u64
+        }
+        out.push("        },\n")
+    }
+    out.push("        \"runtime\": {\n")
+    out.push("          ")
+    out.push(deps_json_quote(t.runtime_asset.clone()))
+    out.push(": ")
+    if t.runtime_is_empty {
+        out.push("{}\n")
+    } else {
+        out.push("{\n")
+        let first = true
+        match t.runtime_assembly_version {
+            .Some(av) => {
+                out.push("            \"assemblyVersion\": ")
+                out.push(deps_json_quote(av))
+                first = false
+            }
+            .None => ()
+        }
+        match t.runtime_file_version {
+            .Some(fv) => {
+                if !first { out.push(",\n") }
+                out.push("            \"fileVersion\": ")
+                out.push(deps_json_quote(fv))
+                out.push("\n")
+            }
+            .None => if !first { out.push("\n") }
+        }
+        out.push("          }\n")
+    }
+    out.push("        }")
+    if t.resources.len() > 0u64 {
+        out.push(",\n        \"resources\": {\n")
+        let j = 0u64
+        for r in t.resources {
+            out.push("          ")
+            out.push(deps_json_quote(r.1.clone()))
+            out.push(": {\n            \"locale\": ")
+            out.push(deps_json_quote(r.0.clone()))
+            out.push("\n          }")
+            if j + 1u64 < t.resources.len() { out.push(",") }
+            out.push("\n")
+            j += 1u64
+        }
+        out.push("        }")
+    }
+    out.push("\n      }")
+    if !is_last { out.push(",") }
+    out.push("\n")
+}
+
+fn deps_write_library(mut out: str, t: DepsTarget, is_last: bool) {
+    out.push("    ")
+    out.push(deps_json_quote(t.key))
+    out.push(": {\n")
+    out.push("      \"type\": ")
+    out.push(deps_json_quote(t.kind.clone()))
+    out.push(",\n      \"serviceable\": ")
+    out.push(if t.kind == "package" { "true" } else { "false" })
+    out.push(",\n      \"sha512\": ")
+    out.push(deps_json_quote(t.sha512.clone()))
+    if t.kind == "package" {
+        out.push(",\n      \"path\": ")
+        out.push(deps_json_quote(t.path.clone()))
+        out.push(",\n      \"hashPath\": ")
+        out.push(deps_json_quote(t.hash_path.clone()))
+    }
+    out.push("\n    }")
+    if !is_last { out.push(",") }
+    out.push("\n")
+}
+
+/// Generate the deps.json text for one project. Returns an error when an explicit
+/// package reference requires M9 restore/asset selection.
+pub fn generate_deps_json(
+    sol: SolutionEval,
+    project_index: u32,
+    packages_root: Option<str>,
+) -> Result<str, str> needs { std.sys.Env, std.sys.Fs } {
+    let _ = packages_root
+    if project_index.to_u64() >= sol.projects.len() { return .Err("project index out of range".clone()) }
+    // M8 supports no user packages; implicit FSharp.Core is resolved from the package cache.
+    for item in sol.projects[project_index.to_u64()].items_of_kind("PackageReference") {
+        if !x_str_eq_ci(item.identity.clone(), "FSharp.Core".clone()) {
+            return .Err("package reference '${item.identity}' requires restore (M9)")
+        }
+    }
+    let root_ev = sol.projects[project_index.to_u64()].clone()
+    let (seen, order) = deps_collect_projects(sol.clone(), project_index, Vec.new<u32>(), Vec.new<u32>())
+    let _ = seen
+    let fsharp_root = deps_has_package_ref(root_ev.clone(), "FSharp.Core")
+    let fsharp_info: Option<PackageRuntimeInfo> = match fsharp_root {
+        .Some(v) => match deps_fsharp_core_info(v) {
+            .Ok(info) => Option.Some(info)
+            .Err(e) => return .Err(e)
+        }
+        .None => Option.None
+    }
+
+    let targets = Vec.new<DepsTarget>()
+    let mut_ref_projects: Vec<u32> = Vec.new<u32>()
+    // Root project target first.
+    let root_target = deps_target_from_project(root_ev.clone(), true)
+    let root_pkg = deps_has_package_ref(root_ev.clone(), "FSharp.Core")
+    let root_deps = deps_project_deps(sol.clone(), project_index, match root_pkg { .Some(v) => match deps_fsharp_core_info(v) { .Ok(i) => Option.Some(i), .Err(e) => return .Err(e) }, .None => Option.None })
+    targets.push(DepsTarget {
+        key: root_target.key
+        name_sort: root_target.name_sort
+        kind: root_target.kind
+        dependencies: root_deps
+        runtime_asset: root_target.runtime_asset
+        runtime_assembly_version: root_target.runtime_assembly_version
+        runtime_file_version: root_target.runtime_file_version
+        runtime_is_empty: root_target.runtime_is_empty
+        resources: root_target.resources
+        sha512: root_target.sha512
+        path: root_target.path
+        hash_path: root_target.hash_path
+    })
+    // Collect referenced projects transitively, excluding root.
+    for idx in order {
+        if idx == project_index { continue }
+        let ev = sol.projects[idx.to_u64()].clone()
+        let pkg = deps_has_package_ref(ev.clone(), "FSharp.Core")
+        let info: Option<PackageRuntimeInfo> = match pkg { .Some(v) => match deps_fsharp_core_info(v) { .Ok(i) => Option.Some(i), .Err(e) => return .Err(e) }, .None => Option.None }
+        let base_t = deps_target_from_project(ev.clone(), false)
+        let deps = deps_project_deps(sol.clone(), idx, info)
+        targets.push(DepsTarget {
+            key: base_t.key
+            name_sort: base_t.name_sort
+            kind: base_t.kind
+            dependencies: deps
+            runtime_asset: base_t.runtime_asset
+            runtime_assembly_version: base_t.runtime_assembly_version
+            runtime_file_version: base_t.runtime_file_version
+            runtime_is_empty: base_t.runtime_is_empty
+            resources: base_t.resources
+            sha512: base_t.sha512
+            path: base_t.path
+            hash_path: base_t.hash_path
+        })
+        if !deps_prop_false(ev.clone(), "ProduceReferenceAssembly") {
+            targets.push(deps_target_from_reference(ev.clone()))
+        }
+        mut_ref_projects.push(idx)
+    }
+    if fsharp_info.is_some() {
+        targets.push(deps_package_target(fsharp_info ?? PackageRuntimeInfo { version: "".clone(), sha512: "".clone(), hash_path: "".clone(), path: "".clone(), asset_path: "".clone(), assembly_version: "".clone(), file_version: "".clone(), resources: Vec.new<(str, str)>() }))
+    }
+    // Sort non-root targets by key ordinal (root stays first).
+    let non_root = Vec.new<DepsTarget>()
+    for i in 1..targets.len() { non_root.push(targets[i].clone()) }
+    non_root.sort_by { a, b => a.name_sort.cmp(b.name_sort.clone()) }
+    let ordered = Vec.new<DepsTarget>()
+    ordered.push(targets[0u64].clone())
+    for t in non_root { ordered.push(t.clone()) }
+
+    // Collect the same library set (root project, referenced projects/references, package).
+    let libs = Vec.new<DepsTarget>()
+    let root_lib = deps_target_from_project(root_ev.clone(), true)
+    libs.push(DepsTarget {
+        key: root_lib.key
+        name_sort: root_lib.name_sort
+        kind: "project".clone()
+        dependencies: Vec.new<(str, str)>()
+        runtime_asset: root_lib.runtime_asset
+        runtime_assembly_version: Option.None
+        runtime_file_version: Option.None
+        runtime_is_empty: true
+        resources: Vec.new<(str, str)>()
+        sha512: "".clone()
+        path: "".clone()
+        hash_path: "".clone()
+    })
+    for idx in mut_ref_projects {
+        let ev = sol.projects[idx.to_u64()].clone()
+        let lib = deps_target_from_project(ev.clone(), false)
+        libs.push(DepsTarget {
+            key: lib.key
+            name_sort: lib.name_sort
+            kind: "project".clone()
+            dependencies: Vec.new<(str, str)>()
+            runtime_asset: lib.runtime_asset
+            runtime_assembly_version: Option.None
+            runtime_file_version: Option.None
+            runtime_is_empty: true
+            resources: Vec.new<(str, str)>()
+            sha512: "".clone()
+            path: "".clone()
+            hash_path: "".clone()
+        })
+        if !deps_prop_false(ev.clone(), "ProduceReferenceAssembly") {
+            libs.push(deps_target_from_reference(ev))
+        }
+    }
+    if fsharp_info.is_some() {
+        libs.push(deps_package_target(fsharp_info ?? PackageRuntimeInfo { version: "".clone(), sha512: "".clone(), hash_path: "".clone(), path: "".clone(), asset_path: "".clone(), assembly_version: "".clone(), file_version: "".clone(), resources: Vec.new<(str, str)>() }))
+    }
+    let libs_non_root = Vec.new<DepsTarget>()
+    for i in 1..libs.len() { libs_non_root.push(libs[i].clone()) }
+    libs_non_root.sort_by { a, b => a.name_sort.cmp(b.name_sort.clone()) }
+    let libs_ordered = Vec.new<DepsTarget>()
+    libs_ordered.push(libs[0u64].clone())
+    for t in libs_non_root { libs_ordered.push(t.clone()) }
+
+    let moniker = target_framework_moniker(root_ev.clone())
+    let out = "{\n  \"runtimeTarget\": {\n    \"name\": "
+    out.push(deps_json_quote(moniker.clone()))
+    out.push(",\n    \"signature\": \"\"\n  },\n  \"compilationOptions\": {},\n  \"targets\": {\n    ")
+    out.push(deps_json_quote(moniker.clone()))
+    out.push(": {\n")
+    for i in 0..ordered.len() {
+        deps_write_target(mut out, ordered[i].clone(), i + 1u64 == ordered.len())
+    }
+    out.push("    }\n  },\n  \"libraries\": {\n")
+    for i in 0..libs_ordered.len() {
+        deps_write_library(mut out, libs_ordered[i].clone(), i + 1u64 == libs_ordered.len())
+    }
+    out.push("  }\n}")
+    .Ok(out)
+}
+
+pub fn write_deps_json(sol: SolutionEval, project_index: u32, layout: ProjectLayout, packages_root: Option<str>) -> Result<Vec<str>, str> needs { std.sys.Env, std.sys.Fs } {
+    match generate_deps_json(sol, project_index, packages_root) {
+        .Ok(text) => {
+            let p = layout.deps_json_path.clone()
+            try { std.sys.write_text(p.clone(), text)? } catch { std.sys.IoError { .. } => return .Err("cannot write $p") }
+            let v = Vec.new<str>()
+            v.push(p)
+            .Ok(v)
+        }
+        .Err(e) => .Err(e)
+    }
+}

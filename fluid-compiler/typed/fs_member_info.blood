@@ -1,0 +1,219 @@
+/// F# record-field and union-case member info wrappers over the typed-tree model
+/// (port slice of `Checking/infos.fs`: RecdFieldInfo, UnionCaseInfo).
+namespace typed.tt
+
+pub struct RecdFieldInfo {
+    pub tinst: Vec<TType>
+    pub rfref: RecdFieldRef
+}
+
+pub struct UnionCaseInfo {
+    pub tinst: Vec<TType>
+    pub ucref: UnionCaseRef
+}
+
+fn fmi_entity(w: ImportWorld, tcref: EntityRef) -> Option<EntityData> {
+    match resolve_entity_ref_id(w, tcref, 0i64) {
+        .Some(id) => Option.Some(w.model.entity(id))
+        .None => Option.None
+    }
+}
+
+fn fmi_find_recd_field(e: EntityData, name: str) -> Option<RecdField> {
+    match e.tycon_repr {
+        .FSharp { rfields, cases, .. } => {
+            for f in rfields {
+                if f.id.text == name { return Option.Some(f.clone()) }
+            }
+            for c in cases {
+                for f in c.fields {
+                    if f.id.text == name { return Option.Some(f.clone()) }
+                }
+            }
+            Option.None
+        }
+        _ => match e.exn_info {
+            .TExnFresh { fields } => {
+                for f in fields {
+                    if f.id.text == name { return Option.Some(f.clone()) }
+                }
+                Option.None
+            }
+            _ => Option.None
+        }
+    }
+}
+
+fn fmi_find_union_case(e: EntityData, name: str) -> Option<UnionCase> {
+    match e.tycon_repr {
+        .FSharp { cases, .. } => {
+            for c in cases {
+                if c.id.text == name { return Option.Some(c.clone()) }
+            }
+            Option.None
+        }
+        _ => Option.None
+    }
+}
+
+fn fmi_const_to_field_init(c: Const) -> Option<il.ILFieldInit> {
+    match c {
+        .String { value } => Option.Some(.String { value: value.clone() })
+        .Bool { value } => Option.Some(.Bool { value })
+        .Char { value } => Option.Some(.Char { value })
+        .SByte { value } => Option.Some(.Int8 { value })
+        .Byte { value } => Option.Some(.UInt8 { value })
+        .Int16 { value } => Option.Some(.Int16 { value })
+        .UInt16 { value } => Option.Some(.UInt16 { value })
+        .Int32 { value } => Option.Some(.Int32 { value })
+        .UInt32 { value } => Option.Some(.UInt32 { value })
+        .Int64 { value } => Option.Some(.Int64 { value })
+        .UInt64 { value } => Option.Some(.UInt64 { value })
+        .Single { bits } => Option.Some(.Single { bits })
+        .Double { bits } => Option.Some(.Double { bits })
+        _ => Option.None
+    }
+}
+
+pub fn RecdFieldInfo.tycon_ref(info: RecdFieldInfo) -> EntityRef {
+    info.rfref.tycon.clone()
+}
+
+pub fn RecdFieldInfo.field_name(info: RecdFieldInfo) -> str {
+    info.rfref.field_name.clone()
+}
+
+pub fn RecdFieldInfo.recd_field(w: ImportWorld, info: RecdFieldInfo) -> Option<RecdField> {
+    match fmi_entity(w, info.rfref.tycon.clone()) {
+        .Some(e) => fmi_find_recd_field(e, info.rfref.field_name.clone()),
+        .None => Option.None
+    }
+}
+
+pub fn RecdFieldInfo.is_static(w: ImportWorld, info: RecdFieldInfo) -> bool {
+    match RecdFieldInfo.recd_field(w, info) {
+        .Some(f) => f.static_,
+        .None => false
+    }
+}
+
+pub fn RecdFieldInfo.is_mutable(w: ImportWorld, info: RecdFieldInfo) -> bool {
+    match RecdFieldInfo.recd_field(w, info) {
+        .Some(f) => f.mutable_,
+        .None => false
+    }
+}
+
+pub fn RecdFieldInfo.is_volatile(w: ImportWorld, info: RecdFieldInfo) -> bool {
+    match RecdFieldInfo.recd_field(w, info) {
+        .Some(f) => f.volatile,
+        .None => false
+    }
+}
+
+pub fn RecdFieldInfo.logical_name(w: ImportWorld, info: RecdFieldInfo) -> Option<str> {
+    match RecdFieldInfo.recd_field(w, info) {
+        .Some(f) => Option.Some(f.id.text.clone()),
+        .None => Option.None
+    }
+}
+
+pub fn RecdFieldInfo.literal_value(w: ImportWorld, info: RecdFieldInfo) -> Option<il.ILFieldInit> {
+    match RecdFieldInfo.recd_field(w, info) {
+        .Some(f) => match f.const_ {
+            .Some(c) => fmi_const_to_field_init(c),
+            .None => Option.None
+        },
+        .None => Option.None
+    }
+}
+
+pub fn RecdFieldInfo.field_type(w: ImportWorld, info: RecdFieldInfo) -> Option<TType> {
+    match fmi_entity(w, info.rfref.tycon.clone()) {
+        .Some(e) => {
+            match fmi_find_recd_field(e.clone(), info.rfref.field_name.clone()) {
+                .Some(f) => {
+                    let inst = mk_typar_inst(e.typars, info.tinst);
+                    Option.Some(instantiate_type(w, inst, f.ty))
+                }
+                .None => Option.None
+            }
+        }
+        .None => Option.None
+    }
+}
+
+pub fn RecdFieldInfo.declaring_type(w: ImportWorld, info: RecdFieldInfo) -> TType {
+    TType.App {
+        tcref: info.rfref.tycon.clone()
+        tinst: info.tinst.clone()
+        nullness: known_without_null(w)
+    }
+}
+
+pub fn UnionCaseInfo.tycon_ref(info: UnionCaseInfo) -> EntityRef {
+    info.ucref.tycon.clone()
+}
+
+pub fn UnionCaseInfo.case_name(info: UnionCaseInfo) -> str {
+    info.ucref.case_name.clone()
+}
+
+pub fn UnionCaseInfo.union_case(w: ImportWorld, info: UnionCaseInfo) -> Option<UnionCase> {
+    match fmi_entity(w, info.ucref.tycon.clone()) {
+        .Some(e) => fmi_find_union_case(e, info.ucref.case_name.clone()),
+        .None => Option.None
+    }
+}
+
+pub fn UnionCaseInfo.logical_name(w: ImportWorld, info: UnionCaseInfo) -> Option<str> {
+    match UnionCaseInfo.union_case(w, info) {
+        .Some(c) => Option.Some(c.id.text.clone()),
+        .None => Option.None
+    }
+}
+
+pub fn UnionCaseInfo.get_typar_inst(w: ImportWorld, info: UnionCaseInfo) -> Vec<(u32, TType)> {
+    match fmi_entity(w, info.ucref.tycon.clone()) {
+        .Some(e) => mk_typar_inst(e.typars, info.tinst),
+        .None => Vec.new<(u32, TType)>()
+    }
+}
+
+pub fn UnionCaseInfo.fields(w: ImportWorld, info: UnionCaseInfo) -> Vec<RecdField> {
+    match UnionCaseInfo.union_case(w, info) {
+        .Some(c) => c.fields,
+        .None => Vec.new<RecdField>()
+    }
+}
+
+pub fn UnionCaseInfo.is_nullary(w: ImportWorld, info: UnionCaseInfo) -> bool {
+    match UnionCaseInfo.union_case(w, info) {
+        .Some(c) => c.fields.len() == 0u64,
+        .None => false
+    }
+}
+
+pub fn UnionCaseInfo.field_types(w: ImportWorld, info: UnionCaseInfo) -> Vec<TType> {
+    let out = Vec.new<TType>()
+    match UnionCaseInfo.union_case(w, info.clone()) {
+        .Some(c) => {
+            let inst = UnionCaseInfo.get_typar_inst(w, info);
+            for f in c.fields {
+                out.push(instantiate_type(w, inst.clone(), f.ty))
+            }
+        }
+        .None => ()
+    }
+    out
+}
+
+pub fn UnionCaseInfo.return_type(w: ImportWorld, info: UnionCaseInfo) -> Option<TType> {
+    match UnionCaseInfo.union_case(w, info.clone()) {
+        .Some(c) => {
+            let inst = UnionCaseInfo.get_typar_inst(w, info);
+            Option.Some(instantiate_type(w, inst, c.return_type))
+        }
+        .None => Option.None
+    }
+}

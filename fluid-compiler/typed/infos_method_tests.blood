@@ -1,0 +1,1219 @@
+/// Tests for ILTypeInfo / ILMethInfo wrappers and IL metadata import helpers.
+namespace typed.tt
+
+fn im_test_vec1<T>(move a: T) -> Vec<T> {
+    let out = Vec.with_capacity<T>(1u64)
+    out.push(a)
+    out
+}
+
+fn im_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let out = Vec.with_capacity<T>(2u64)
+    out.push(a)
+    out.push(b)
+    out
+}
+
+fn im_test_asm_scope(asm: str) -> il.ILScopeRef {
+    il.ILScopeRef.Assembly {
+        assembly_ref: il.ILAssemblyRef {
+            name: asm.clone()
+            hash: Option.None
+            public_key: Option.None
+            retargetable: false
+            version: Option.None
+            locale: Option.None
+        }
+    }
+}
+
+fn im_test_scope_asm_name(scope: il.ILScopeRef) -> str {
+    match scope {
+        .Assembly { assembly_ref } => assembly_ref.name.clone()
+        _ => "".clone()
+    }
+}
+
+fn im_test_scope_is_primary_or_assembly(scope: il.ILScopeRef, asm: str) -> bool {
+    match scope {
+        .PrimaryAssembly => true
+        .Assembly { assembly_ref } => assembly_ref.name == asm
+        _ => false
+    }
+}
+
+fn im_test_tref(asm: str, name: str) -> il.ILTypeRef {
+    il.ILTypeRef {
+        scope: im_test_asm_scope(asm)
+        enclosing: Vec.new<str>()
+        name: name.clone()
+    }
+}
+
+fn im_test_nested_tref(asm: str, enclosing: str, name: str) -> il.ILTypeRef {
+    il.ILTypeRef {
+        scope: im_test_asm_scope(asm)
+        enclosing: im_test_vec1(enclosing.clone())
+        name: name.clone()
+    }
+}
+
+fn im_test_il_type(asm: str, name: str, boxed: bool) -> il.ILType {
+    let spec = il.ILTypeSpec {
+        type_ref: im_test_tref(asm, name)
+        generic_args: Vec.new<il.ILType>()
+    }
+    if boxed { il.ILType.Boxed { spec } } else { il.ILType.Value { spec } }
+}
+
+fn im_test_entity_ref(w: ImportWorld, asm: str, name: str) -> EntityRef fails { ImportError } {
+    let tref = im_test_tref(asm, name)
+    import_il_type_ref(w, tref)?
+}
+
+fn im_test_entity(w: ImportWorld, asm: str, name: str) -> EntityData fails { ImportError } {
+    let eref = im_test_entity_ref(w, asm, name)?
+    let id = w.resolve_entity_id(eref) ?? fail ImportError { message: "missing type $name" }
+    w.model.entity(id)
+}
+
+fn im_test_app(tcref: EntityRef, tinst: Vec<TType>, nullness: NullnessInfo) -> TType {
+    TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness }
+}
+
+fn im_test_ref_last(e: EntityRef) -> str {
+    match e {
+        .NonLocal { nlr } => nlr.path[nlr.path.len() - 1u64].clone()
+        .Local { id } => "local:$id".clone()
+    }
+}
+
+fn im_test_find_method(e: EntityData, name: str) -> Option<il.ILMethodDef> {
+    match e.il_def {
+        .Some(td) => {
+            for m in td.methods {
+                if m.name == name { return Option.Some(m.clone()) }
+            }
+            Option.None
+        }
+        .None => Option.None
+    }
+}
+
+fn im_test_find_method_n(e: EntityData, name: str, nparams: u64) -> Option<il.ILMethodDef> {
+    match e.il_def {
+        .Some(td) => {
+            for m in td.methods {
+                if m.name == name && m.parameters.len() == nparams {
+                    return Option.Some(m.clone())
+                }
+            }
+            Option.None
+        }
+        .None => Option.None
+    }
+}
+
+fn im_test_find_generic_method(e: EntityData, name: str) -> Option<il.ILMethodDef> {
+    match e.il_def {
+        .Some(td) => {
+            for m in td.methods {
+                if m.name == name && m.generic_params.len() > 0u64 {
+                    return Option.Some(m.clone())
+                }
+            }
+            Option.None
+        }
+        .None => Option.None
+    }
+}
+
+fn im_test_world() -> ImportWorld needs { std.sys.Host } fails { std.sys.IoError, PickleError, ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = unpack_signature(res)?
+    let w = ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    let syscol = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Collections.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move syscol, "System.Collections.dll")?
+    w
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic attributes and method definitions
+// ---------------------------------------------------------------------------
+
+fn im_test_attr_method(attr_name: str, arg_types: Vec<il.ILType>) -> il.ILMethodSpec {
+    let tref = im_test_tref("System.Runtime", attr_name)
+    let mref = il.ILMethodRef {
+        declaring_type_ref: tref.clone()
+        calling_conv: il.ILCallingConv.instance()
+        name: ".ctor".clone()
+        generic_arity: 0
+        arg_types: arg_types.clone()
+        return_type: il.ILType.Void
+    }
+    il.ILMethodSpec {
+        declaring_type: il.ILType.Boxed {
+            spec: il.ILTypeSpec { type_ref: tref, generic_args: Vec.new<il.ILType>() }
+        }
+        method_ref: mref
+        generic_args: Vec.new<il.ILType>()
+    }
+}
+
+fn im_test_attr_encoded(attr_name: str, arg_types: Vec<il.ILType>, data: Vec<u8>) -> il.ILAttribute {
+    il.ILAttribute.Encoded {
+        method: im_test_attr_method(attr_name, arg_types)
+        data: data.clone()
+        elements: Vec.new<il.ILAttribElem>()
+    }
+}
+
+fn im_test_attr_noargs(attr_name: str) -> il.ILAttribute {
+    let b = Vec.new<u8>()
+    b.push(1u8)
+    b.push(0u8)
+    b.push(0u8)
+    b.push(0u8)
+    im_test_attr_encoded(attr_name, Vec.new<il.ILType>(), b)
+}
+
+fn im_test_attr_byte(attr_name: str, value: u8) -> il.ILAttribute {
+    let b = Vec.new<u8>()
+    b.push(1u8)
+    b.push(0u8)
+    b.push(value)
+    b.push(0u8)
+    b.push(0u8)
+    im_test_attr_encoded(attr_name, im_test_vec1(im_test_il_type("System.Runtime", "System.Byte", false)), b)
+}
+
+fn im_test_param(name: Option<str>, ty: il.ILType, attrs: Vec<il.ILAttribute>) -> il.ILParameter {
+    il.ILParameter {
+        name: name.clone()
+        ty: ty.clone()
+        default: Option.None
+        marshal: Option.None
+        is_in: false
+        is_out: false
+        is_optional: false
+        custom_attrs: attrs.clone()
+        metadata_index: 0i32
+    }
+}
+
+fn im_test_make_md(
+    name: str,
+    attributes: u32,
+    calling_conv: il.ILCallingConv,
+    parameters: Vec<il.ILParameter>,
+    ret_ty: il.ILType,
+    method_attrs: Vec<il.ILAttribute>,
+    return_attrs: Vec<il.ILAttribute>,
+    generic_params: Vec<il.ILGenericParameterDef>,
+) -> il.ILMethodDef {
+    il.ILMethodDef {
+        name: name.clone()
+        attributes
+        impl_attributes: 0u32
+        calling_conv: calling_conv.clone()
+        parameters: parameters.clone()
+        return_: il.ILReturn {
+            marshal: Option.None
+            ty: ret_ty.clone()
+            custom_attrs: return_attrs.clone()
+            metadata_index: 0i32
+        }
+        body: il.MethodBody.NotAvailable
+        is_entry_point: false
+        generic_params: generic_params.clone()
+        security_decls: Vec.new<il.ILSecurityDecl>()
+        custom_attrs: method_attrs.clone()
+        metadata_index: 0i32
+    }
+}
+
+fn im_test_str_ty(w: ImportWorld) -> TType fails { ImportError } {
+    let sref = im_test_entity_ref(w, "System.Runtime", "System.String")?
+    im_test_app(sref, Vec.new<TType>(), .WithoutNull)
+}
+
+fn im_test_int_ty(w: ImportWorld) -> TType fails { ImportError } {
+    let iref = im_test_entity_ref(w, "System.Runtime", "System.Int32")?
+    im_test_app(iref, Vec.new<TType>(), .WithoutNull)
+}
+
+fn im_test_is_app_ref_named(w: ImportWorld, ty: TType, name: str) -> bool {
+    match ty {
+        .App { tcref, .. } => {
+            if im_test_ref_last(tcref.clone()) == name { return true; }
+            match resolve_entity_ref_id(w, tcref, 0i64) {
+                .Some(id) => w.model.entity(id).logical_name == name
+                .None => false
+            }
+        }
+        _ => false
+    }
+}
+
+fn im_test_need_tref(o: Option<il.ILTypeRef>) -> il.ILTypeRef fails { ImportError } {
+    match o {
+        .Some(t) => t.clone()
+        .None => fail ImportError { message: "missing ILTypeRef" }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+test "il_type_ref_of_entity_ref reconstructs top-level and nested refs" {
+    provide { std.sys.Host } {
+        let w = im_test_world()?
+
+        let str_ref = im_test_entity_ref(w, "System.Runtime", "System.String")?
+        let str_tref = im_test_need_tref(il_type_ref_of_entity_ref(w, str_ref))?
+        assert str_tref.name == "System.String"
+        assert str_tref.enclosing.len() == 0u64
+        assert im_test_scope_asm_name(str_tref.scope) == "System.Runtime"
+
+        let nested_eref = import_il_type_ref(w, im_test_nested_tref(
+            "System.Runtime",
+            "System.Diagnostics.DebuggableAttribute".clone(),
+            "DebuggingModes".clone()
+        ))?
+        let nested_tref = im_test_need_tref(il_type_ref_of_entity_ref(w, nested_eref))?
+        assert nested_tref.name == "DebuggingModes"
+        assert nested_tref.enclosing.len() == 1u64
+        assert nested_tref.enclosing[0u64] == "System.Diagnostics.DebuggableAttribute"
+        assert im_test_scope_asm_name(nested_tref.scope) == "System.Runtime"
+
+        let enum_eref = import_il_type_ref(w, im_test_nested_tref(
+            "System.Collections",
+            "System.Collections.Generic.List`1".clone(),
+            "Enumerator".clone()
+        ))?
+        let enum_tref = im_test_need_tref(il_type_ref_of_entity_ref(w, enum_eref))?
+        assert enum_tref.name == "Enumerator"
+        assert enum_tref.enclosing.len() == 1u64
+        assert enum_tref.enclosing[0u64] == "System.Collections.Generic.List`1"
+
+        let unresolved = EntityRef.NonLocal {
+            nlr: NonLocalName {
+                assembly: "Fake.Asm".clone()
+                path: im_test_vec2("Some.Ns".clone(), "SomeType".clone())
+            }
+        }
+        let unresolved_tref = im_test_need_tref(il_type_ref_of_entity_ref(w, unresolved))?
+        assert unresolved_tref.name == "Some.Ns.SomeType"
+        assert unresolved_tref.enclosing.len() == 0u64
+        assert im_test_scope_asm_name(unresolved_tref.scope) == "Fake.Asm"
+
+        let local_missing = EntityRef.Local { id: 999999u32 }
+        match il_type_ref_of_entity_ref(w, local_missing) {
+            .None => ()
+            .Some(_) => assert false
+        }
+    }
+}
+
+test "ILTypeInfo excludes tuples with metadata and handles value types, generics, attributes" {
+    provide { std.sys.Host } {
+        let w = im_test_world()?
+        let str_ref = im_test_entity_ref(w, "System.Runtime", "System.String")?
+        let int_ref = im_test_entity_ref(w, "System.Runtime", "System.Int32")?
+        let list_ref = im_test_entity_ref(w, "System.Collections", "System.Collections.Generic.List`1")?
+        let str_ty = im_test_app(str_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let int_ty = im_test_app(int_ref.clone(), Vec.new<TType>(), .WithoutNull)
+
+        let sinfo = match il_type_info_from_type(w, str_ty.clone())? {
+            .Some(i) => i
+            .None => { assert false; default_il_type_info() }
+        }
+        assert il_type_info_name(sinfo.clone()) == "System.String"
+        assert !il_type_info_is_value_type(sinfo.clone())
+        assert !il_type_info_is_read_only(sinfo.clone())
+        let sinfo_scope = il_type_info_il_scope_ref(sinfo.clone())
+        assert im_test_scope_asm_name(sinfo_scope) == "System.Runtime"
+        let sinfo_tcref = il_type_info_tycon_ref(w, sinfo.clone())
+        assert tycon_ref_eq(w, sinfo_tcref, str_ref.clone())
+        assert il_type_info_type_inst(w, sinfo.clone()).len() == 0u64
+        let sinfo_app = il_type_info_to_app_type(w, sinfo.clone())
+        assert im_test_is_app_ref_named(w, sinfo_app, "String".clone())
+        match sinfo.ty {
+            .App { .. } => ()
+            _ => assert false
+        }
+
+        let iinfo = match il_type_info_from_type(w, int_ty.clone())? {
+            .Some(i) => i
+            .None => { assert false; default_il_type_info() }
+        }
+        assert il_type_info_name(iinfo.clone()) == "System.Int32"
+        assert il_type_info_is_value_type(iinfo.clone())
+
+        let list_ty = im_test_app(list_ref.clone(), im_test_vec1(int_ty.clone()), .WithoutNull)
+        let linfo = match il_type_info_from_type(w, list_ty.clone())? {
+            .Some(i) => i
+            .None => { assert false; default_il_type_info() }
+        }
+        assert il_type_info_name(linfo.clone()) == "System.Collections.Generic.List`1"
+        let linst = il_type_info_type_inst(w, linfo.clone())
+        assert linst.len() == 1u64
+        match linst[0u64] {
+            .App { tcref, .. } => assert tycon_ref_eq(w, tcref, int_ref.clone())
+            _ => assert false
+        }
+
+        let tuple_ty = TType.Tuple { is_struct: false, tys: im_test_vec2(int_ty.clone(), str_ty.clone()) }
+        let tinfo = match il_type_info_from_type(w, tuple_ty.clone())? {
+            .Some(i) => i
+            .None => { assert false; default_il_type_info() }
+        }
+        assert il_type_info_name(tinfo.clone()) == "System.Tuple`2"
+        let tapp = il_type_info_to_app_type(w, tinfo.clone())
+        match tapp {
+            .App { tinst, .. } => assert tinst.len() == 2u64
+            _ => assert false
+        }
+        match tinfo.ty {
+            .Tuple { is_struct, tys } => {
+                assert !is_struct
+                assert tys.len() == 2u64
+            }
+            _ => assert false
+        }
+
+        // No IL metadata for non-IL/variable types or pickled F# entities.
+        match il_type_info_from_type(w, TType.Var { typar: 424242u32, nullness: .Ambivalent })? {
+            .None => ()
+            .Some(_) => assert false
+        }
+        let fscore_unit_ref = EntityRef.NonLocal {
+            nlr: NonLocalName {
+                assembly: "FSharp.Core".clone()
+                path: {
+                    let p = Vec.with_capacity<str>(4u64)
+                    p.push("Microsoft".clone())
+                    p.push("FSharp".clone())
+                    p.push("Core".clone())
+                    p.push("unit".clone())
+                    p
+                }
+            }
+        }
+        let fscore_unit_ty = im_test_app(fscore_unit_ref, Vec.new<TType>(), .WithoutNull)
+        match il_type_info_from_type(w, fscore_unit_ty)? {
+            .None => ()
+            .Some(_) => assert false
+        }
+
+        // MapType and Instantiate.
+        let mapped = il_type_info_map_type(linfo.clone(), str_ty.clone())
+        assert il_type_info_name(mapped.clone()) == "System.Collections.Generic.List`1"
+        let mapped_inst = il_type_info_type_inst(w, mapped.clone())
+        assert mapped_inst.len() == 0u64
+        assert type_equiv(w, il_type_info_to_app_type(w, mapped), str_ty.clone())
+        let linfo_entity = w.model.entity(w.resolve_entity_id(list_ref.clone()) ?? 0u32)
+        let list_tp = linfo_entity.typars[0u64]
+        let generic_list_ty = im_test_app(
+            list_ref.clone(),
+            im_test_vec1(TType.Var { typar: list_tp, nullness: .WithoutNull }),
+            .WithoutNull
+        )
+        let glinfo = match il_type_info_from_type(w, generic_list_ty)? {
+            .Some(i) => i
+            .None => { assert false; default_il_type_info() }
+        }
+        let minst = mk_typar_inst(im_test_vec1(list_tp), im_test_vec1(str_ty.clone()))
+        let instantiated = il_type_info_instantiate(mut w, glinfo, minst)
+        let instantiated_inst = il_type_info_type_inst(w, instantiated)
+        assert instantiated_inst.len() == 1u64
+        match instantiated_inst[0u64] {
+            .App { tcref, .. } => assert tycon_ref_eq(w, tcref, str_ref.clone())
+            _ => assert false
+        }
+
+        // IsReadOnly from IL attribute flag.
+        let td = info_to_def(iinfo.clone())
+        td.custom_attrs = im_test_vec1(im_test_attr_noargs(
+            "System.Runtime.CompilerServices.IsReadOnlyAttribute".clone()
+        ))
+        let ro_info = ILTypeInfo {
+            ty: iinfo.ty.clone()
+            il_type_ref: iinfo.il_type_ref.clone()
+            il_type_def: td
+        }
+        assert il_type_info_is_read_only(ro_info)
+    }
+}
+
+fn info_to_def(info: ILTypeInfo) -> il.ILTypeDef {
+    info.il_type_def.clone()
+}
+
+fn default_il_type_info() -> ILTypeInfo {
+    ILTypeInfo {
+        ty: TType.Var { typar: 0u32, nullness: .Ambivalent }
+        il_type_ref: il.ILTypeRef {
+            scope: il.ILScopeRef.Local
+            enclosing: Vec.new<str>()
+            name: "".clone()
+        }
+        il_type_def: il.ILTypeDef {
+            name: "".clone()
+            attributes: 0u32
+            layout: .Auto
+            implements: Vec.new<il.InterfaceImpl>()
+            generic_params: Vec.new<il.ILGenericParameterDef>()
+            extends: Option.None
+            methods: Vec.new<il.ILMethodDef>()
+            nested_types: Vec.new<il.ILTypeDef>()
+            fields: Vec.new<il.ILFieldDef>()
+            method_impls: Vec.new<il.ILMethodImplDef>()
+            events: Vec.new<il.ILEventDef>()
+            properties: Vec.new<il.ILPropertyDef>()
+            additional_flags: 0u32
+            security_decls: Vec.new<il.ILSecurityDecl>()
+            custom_attrs: Vec.new<il.ILAttribute>()
+            metadata_index: 0i32
+        }
+    }
+}
+
+test "ILMethInfo real metadata flags params returns and method refs" {
+    provide { std.sys.Host } {
+        let w = im_test_world()?
+        let str_ref = im_test_entity_ref(w, "System.Runtime", "System.String")?
+        let int_ref = im_test_entity_ref(w, "System.Runtime", "System.Int32")?
+        let arr_ref = im_test_entity_ref(w, "System.Runtime", "System.Array")?
+        let str_ty = im_test_app(str_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let int_ty = im_test_app(int_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let arr_ty = im_test_app(arr_ref.clone(), Vec.new<TType>(), .WithoutNull)
+
+        let str_entity = im_test_entity(w, "System.Runtime", "System.String")?
+
+        // Instance virtual-ish method ToString().
+        let md_to_string = match im_test_find_method_n(str_entity.clone(), "ToString", 0u64) {
+            .Some(m) => m
+            .None => { assert false; im_test_make_md("".clone(), 0u32, il.ILCallingConv.instance(), Vec.new<il.ILParameter>(), il.ILType.Void, Vec.new<il.ILAttribute>(), Vec.new<il.ILAttribute>(), Vec.new<il.ILGenericParameterDef>()) }
+        }
+        let mi_to_string = match il_meth_info_create(mut w, str_ty.clone(), md_to_string)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info() }
+        }
+        assert !il_meth_info_is_il_extension_method(mi_to_string.clone())
+        assert match il_meth_info_extension_declaring_tycon_ref(mi_to_string.clone()) {
+            .None => true
+            .Some(_) => false
+        }
+        assert il_meth_info_il_name(mi_to_string.clone()) == "ToString"
+        assert il_meth_info_is_instance(mi_to_string.clone())
+        assert !il_meth_info_is_static(mi_to_string.clone())
+        assert !il_meth_info_is_constructor(mi_to_string.clone())
+        assert !il_meth_info_is_class_constructor(mi_to_string.clone())
+        assert !il_meth_info_is_protected_accessibility(mi_to_string.clone())
+        assert il_meth_info_num_params(mi_to_string.clone()) == 0u64
+        assert il_meth_info_param_metadata(mi_to_string.clone()).len() == 0u64
+        assert il_meth_info_param_types(w, mi_to_string.clone(), Vec.new<TType>())?.len() == 0u64
+        assert il_meth_info_raw_arg_types(w, mi_to_string.clone(), Vec.new<TType>())?.len() == 0u64
+        let obj_args = il_meth_info_get_obj_arg_types(w, mi_to_string.clone(), Vec.new<TType>())?
+        assert obj_args.len() == 1u64
+        assert type_equiv(w, obj_args[0u64].clone(), str_ty.clone())
+        let ret_to_string = il_meth_info_get_compiled_return_type(w, mi_to_string.clone(), Vec.new<TType>())?
+        match ret_to_string {
+            .Some(t) => {
+                assert im_test_is_app_ref_named(w, t.clone(), "string".clone())
+                let fsharp_ret = il_meth_info_get_fsharp_return_type(w, mi_to_string.clone(), Vec.new<TType>())?
+                assert type_equiv(w, fsharp_ret, t)
+            }
+            .None => assert false
+        }
+        let mref_to_string = il_meth_info_il_method_ref(w, mi_to_string.clone())
+        assert mref_to_string.name == "ToString"
+        assert mref_to_string.generic_arity == 0i32
+        assert mref_to_string.declaring_type_ref.name == "System.String"
+        assert im_test_scope_asm_name(mref_to_string.declaring_type_ref.scope) == "System.Runtime"
+        assert mref_to_string.arg_types.len() == 0u64
+        match mref_to_string.return_type.clone() {
+            .Boxed { spec } => {
+                assert spec.type_ref.name == "System.String"
+                assert im_test_scope_is_primary_or_assembly(spec.type_ref.scope, "System.Runtime".clone())
+            }
+            _ => assert false
+        }
+        match mref_to_string.calling_conv.this_conv {
+            .Instance => ()
+            _ => assert false
+        }
+        assert !il_meth_info_is_dll_import(mi_to_string.clone())
+        assert !il_meth_info_is_read_only(mi_to_string.clone())
+
+        // Constructor: void return becomes None -> unit for F# view.
+        let md_ctor = match im_test_find_method(str_entity.clone(), ".ctor") {
+            .Some(m) => m
+            .None => { assert false; im_test_make_md("".clone(), 0u32, il.ILCallingConv.instance(), Vec.new<il.ILParameter>(), il.ILType.Void, Vec.new<il.ILAttribute>(), Vec.new<il.ILAttribute>(), Vec.new<il.ILGenericParameterDef>()) }
+        }
+        let mi_ctor = match il_meth_info_create(mut w, str_ty.clone(), md_ctor)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info() }
+        }
+        assert il_meth_info_is_constructor(mi_ctor.clone())
+        assert !il_meth_info_is_class_constructor(mi_ctor.clone())
+        assert !il_meth_info_is_instance(mi_ctor.clone())
+        assert !il_meth_info_is_static(mi_ctor.clone())
+        assert !il_meth_info_is_protected_accessibility(mi_ctor.clone())
+        match il_meth_info_get_compiled_return_type(w, mi_ctor.clone(), Vec.new<TType>())? {
+            .None => ()
+            .Some(_) => assert false
+        }
+        let ctor_fsharp_ret = il_meth_info_get_fsharp_return_type(w, mi_ctor.clone(), Vec.new<TType>())?
+        assert im_test_is_app_ref_named(w, ctor_fsharp_ret, "unit".clone())
+
+        // Static method System.Int32.Parse(string).
+        let int_entity = im_test_entity(w, "System.Runtime", "System.Int32")?
+        let md_parse = match im_test_find_method_n(int_entity.clone(), "Parse", 1u64) {
+            .Some(m) => m
+            .None => { assert false; im_test_make_md("".clone(), 0u32, il.ILCallingConv.static(), Vec.new<il.ILParameter>(), il.ILType.Void, Vec.new<il.ILAttribute>(), Vec.new<il.ILAttribute>(), Vec.new<il.ILGenericParameterDef>()) }
+        }
+        let mi_parse = match il_meth_info_create(mut w, int_ty.clone(), md_parse)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info() }
+        }
+        assert il_meth_info_is_static(mi_parse.clone())
+        assert !il_meth_info_is_instance(mi_parse.clone())
+        assert !il_meth_info_is_constructor(mi_parse.clone())
+        assert il_meth_info_num_params(mi_parse.clone()) == 1u64
+        let parse_obj_args = il_meth_info_get_obj_arg_types(w, mi_parse.clone(), Vec.new<TType>())?
+        assert parse_obj_args.len() == 0u64
+        let parse_params = il_meth_info_param_types(w, mi_parse.clone(), Vec.new<TType>())?
+        assert parse_params.len() == 1u64
+        let parse_p0 = il_meth_info_param_type(w, mi_parse.clone(), Vec.new<TType>(), 0u64)?
+        assert type_equiv(w, parse_params[0u64].clone(), parse_p0.clone())
+        let parse_named = il_meth_info_param_names_and_types(w, mi_parse.clone(), Vec.new<TType>())?
+        assert parse_named.len() == 1u64
+        match parse_named[0u64].name {
+            .Some(_) => ()
+            .None => assert false
+        }
+        assert type_equiv(w, parse_named[0u64].ty.clone(), parse_p0)
+        let parse_ret = il_meth_info_get_compiled_return_type(w, mi_parse.clone(), Vec.new<TType>())?
+        match parse_ret {
+            .Some(t) => assert im_test_is_app_ref_named(w, t, "int".clone())
+            .None => assert false
+        }
+        let mref_parse = il_meth_info_il_method_ref(w, mi_parse.clone())
+        assert mref_parse.name == "Parse"
+        assert mref_parse.declaring_type_ref.name == "System.Int32"
+        assert mref_parse.arg_types.len() == 1u64
+        assert mref_parse.generic_arity == 0i32
+
+        // Generic static method System.Array.Empty<T>().
+        let arr_entity = im_test_entity(w, "System.Runtime", "System.Array")?
+        let md_empty = match im_test_find_generic_method(arr_entity.clone(), "Empty") {
+            .Some(m) => m
+            .None => { assert false; im_test_make_md("".clone(), 0u32, il.ILCallingConv.static(), Vec.new<il.ILParameter>(), il.ILType.Void, Vec.new<il.ILAttribute>(), Vec.new<il.ILAttribute>(), Vec.new<il.ILGenericParameterDef>()) }
+        }
+        let mi_empty = match il_meth_info_create(mut w, arr_ty.clone(), md_empty)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info() }
+        }
+        let fmtps = il_meth_info_formal_method_typars(mi_empty.clone())
+        assert fmtps.len() == 1u64
+        assert il_meth_info_num_params(mi_empty.clone()) == 0u64
+        let mref_empty = il_meth_info_il_method_ref(w, mi_empty.clone())
+        assert mref_empty.name == "Empty"
+        assert mref_empty.generic_arity == 1i32
+        let minst = im_test_vec1(int_ty.clone())
+        let empty_ret = il_meth_info_get_compiled_return_type(w, mi_empty.clone(), minst)?
+        match empty_ret {
+            .Some(t) => match t {
+                .App { tcref, tinst, .. } => {
+                    assert im_test_ref_last(tcref.clone()) == "[]`1"
+                    assert tinst.len() == 1u64
+                    match tinst[0u64] {
+                        .App { tcref: elem_ref, .. } => assert tycon_ref_eq(w, elem_ref, int_ref.clone())
+                        _ => assert false
+                    }
+                }
+                _ => assert false
+            }
+            .None => assert false
+        }
+    }
+}
+
+fn default_il_meth_info() -> ILMethInfo {
+    ILMethInfo {
+        parent: ILMethParentTypeInfo.IlType { info: default_il_type_info() }
+        method_def: im_test_make_md(
+            "".clone(),
+            0u32,
+            il.ILCallingConv.instance(),
+            Vec.new<il.ILParameter>(),
+            il.ILType.Void,
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILGenericParameterDef>()
+        )
+        generic_method_tyargs: Vec.new<u32>()
+    }
+}
+
+test "ILMethInfo synthetic flags, extension drop-first, and metadata scope" {
+    provide { std.sys.Host } {
+        let w = im_test_world()?
+        let str_ref = im_test_entity_ref(w, "System.Runtime", "System.String")?
+        let math_ref = im_test_entity_ref(w, "System.Runtime", "System.Math")?
+        let int_ref = im_test_entity_ref(w, "System.Runtime", "System.Int32")?
+        let str_ty = im_test_app(str_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let int_ty = im_test_app(int_ref.clone(), Vec.new<TType>(), .WithoutNull)
+
+        // Synthetic flag method: Virtual | Final | Abstract | NewSlot | Family.
+        let flag_attrs: u32 = 0x0040u32 | 0x0020u32 | 0x0400u32 | 0x0100u32 | 4u32
+        let md_flags = im_test_make_md(
+            "Flagged".clone(),
+            flag_attrs,
+            il.ILCallingConv.instance(),
+            Vec.new<il.ILParameter>(),
+            il.ILType.Void,
+            im_test_vec1(im_test_attr_noargs("System.Runtime.CompilerServices.IsReadOnlyAttribute".clone())),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILGenericParameterDef>()
+        )
+        let mi_flags = match il_meth_info_create(mut w, str_ty.clone(), md_flags)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info() }
+        }
+        assert il_meth_info_is_virtual(mi_flags.clone())
+        assert il_meth_info_is_final(mi_flags.clone())
+        assert il_meth_info_is_abstract(mi_flags.clone())
+        assert il_meth_info_is_new_slot(mi_flags.clone())
+        assert il_meth_info_is_protected_accessibility(mi_flags.clone())
+        assert il_meth_info_is_read_only(mi_flags.clone())
+        assert !il_meth_info_is_dll_import(mi_flags.clone())
+        assert il_meth_info_raw_metadata(mi_flags.clone()).name == "Flagged"
+
+        // DllImport via custom attribute name.
+        let md_dll = im_test_make_md(
+            "Dll".clone(),
+            0u32,
+            il.ILCallingConv.static(),
+            Vec.new<il.ILParameter>(),
+            il.ILType.Void,
+            im_test_vec1(im_test_attr_noargs("System.Runtime.InteropServices.DllImportAttribute".clone())),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILGenericParameterDef>()
+        )
+        let mi_dll = match il_meth_info_create(mut w, str_ty.clone(), md_dll)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info() }
+        }
+        assert il_meth_info_is_dll_import(mi_dll)
+        // Static calling conv and no constructor flag.
+        assert il_meth_info_is_static(mi_dll.clone())
+        assert !il_meth_info_is_instance(mi_dll)
+
+        // Synthetic .ctor / .cctor semantics and protected accessibility exclusion.
+        let md_ctor = im_test_make_md(
+            ".ctor".clone(),
+            4u32,
+            il.ILCallingConv.instance(),
+            Vec.new<il.ILParameter>(),
+            il.ILType.Void,
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILGenericParameterDef>()
+        )
+        let mi_ctor = match il_meth_info_create(mut w, str_ty.clone(), md_ctor)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info() }
+        }
+        assert il_meth_info_is_constructor(mi_ctor.clone())
+        assert !il_meth_info_is_class_constructor(mi_ctor.clone())
+        assert !il_meth_info_is_protected_accessibility(mi_ctor.clone())
+        let md_cctor = im_test_make_md(
+            ".cctor".clone(),
+            4u32,
+            il.ILCallingConv.static(),
+            Vec.new<il.ILParameter>(),
+            il.ILType.Void,
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILGenericParameterDef>()
+        )
+        let mi_cctor = match il_meth_info_create(mut w, str_ty.clone(), md_cctor)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info() }
+        }
+        assert il_meth_info_is_class_constructor(mi_cctor.clone())
+        assert !il_meth_info_is_constructor(mi_cctor.clone())
+        assert !il_meth_info_is_protected_accessibility(mi_cctor.clone())
+
+        // FamilyOrAssembly access is protected too.
+        let md_famor = im_test_make_md(
+            "FamOr".clone(),
+            5u32,
+            il.ILCallingConv.instance(),
+            Vec.new<il.ILParameter>(),
+            il.ILType.Void,
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILGenericParameterDef>()
+        )
+        let mi_famor = match il_meth_info_create(mut w, str_ty.clone(), md_famor)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info() }
+        }
+        assert il_meth_info_is_protected_accessibility(mi_famor)
+
+        // C#-style extension method drops the receiver argument.
+        let str_il = im_test_il_type("System.Runtime", "System.String", true)
+        let int_il = im_test_il_type("System.Runtime", "System.Int32", false)
+        let ps = Vec.with_capacity<il.ILParameter>(2u64)
+        ps.push(im_test_param(Option.Some("receiver".clone()), str_il.clone(), Vec.new<il.ILAttribute>()))
+        ps.push(im_test_param(Option.Some("value".clone()), int_il.clone(), Vec.new<il.ILAttribute>()))
+        let md_ext = im_test_make_md(
+            "Ext".clone(),
+            0u32,
+            il.ILCallingConv.static(),
+            ps,
+            str_il.clone(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILGenericParameterDef>()
+        )
+        let mi_ext = il_meth_info_create_extension(mut w, int_ty.clone(), math_ref.clone(), md_ext)?
+        assert il_meth_info_is_il_extension_method(mi_ext.clone())
+        let ext_decl = match il_meth_info_extension_declaring_tycon_ref(mi_ext.clone()) {
+            .Some(d) => d
+            .None => { assert false; math_ref.clone() }
+        }
+        assert tycon_ref_eq(w, ext_decl, math_ref.clone())
+        assert tycon_ref_eq(w, il_meth_info_declaring_tycon_ref(w, mi_ext.clone()), math_ref.clone())
+        let ext_apparent = il_meth_info_apparent_enclosing_type(mi_ext.clone())
+        assert type_equiv(w, ext_apparent, int_ty.clone())
+        assert il_meth_info_declaring_type_inst(w, mi_ext.clone()).len() == 0u64
+        let ext_scope = il_meth_info_metadata_scope(w, mi_ext.clone())
+        assert im_test_scope_asm_name(ext_scope) == "System.Runtime"
+        assert il_meth_info_param_metadata(mi_ext.clone()).len() == 1u64
+        assert il_meth_info_num_params(mi_ext.clone()) == 1u64
+        assert !il_meth_info_is_static(mi_ext.clone())
+        assert il_meth_info_is_instance(mi_ext.clone())
+        assert il_meth_info_raw_arg_types(w, mi_ext.clone(), Vec.new<TType>())?.len() == 2u64
+        let ext_params = il_meth_info_param_types(w, mi_ext.clone(), Vec.new<TType>())?
+        assert ext_params.len() == 1u64
+        assert im_test_is_app_ref_named(w, ext_params[0u64].clone(), "int".clone())
+        let ext_param0 = il_meth_info_param_type(w, mi_ext.clone(), Vec.new<TType>(), 0u64)?
+        assert type_equiv(w, ext_param0.clone(), ext_params[0u64].clone())
+        let ext_named = il_meth_info_param_names_and_types(w, mi_ext.clone(), Vec.new<TType>())?
+        assert ext_named.len() == 1u64
+        match ext_named[0u64].name {
+            .Some(nm) => assert nm == "value"
+            .None => assert false
+        }
+        let ext_obj_args = il_meth_info_get_obj_arg_types(w, mi_ext.clone(), Vec.new<TType>())?
+        assert ext_obj_args.len() == 1u64
+        assert im_test_is_app_ref_named(w, ext_obj_args[0u64].clone(), "string".clone())
+        let ext_ret = il_meth_info_get_compiled_return_type(w, mi_ext.clone(), Vec.new<TType>())?
+        match ext_ret {
+            .Some(t) => assert im_test_is_app_ref_named(w, t, "string".clone())
+            .None => assert false
+        }
+        let ext_mref = il_meth_info_il_method_ref(w, mi_ext)
+        assert ext_mref.declaring_type_ref.name == "System.Math"
+        assert ext_mref.arg_types.len() == 2u64
+        assert ext_mref.name == "Ext"
+        match ext_mref.return_type.clone() {
+            .Boxed { spec } => {
+                assert spec.type_ref.name == "System.String"
+                assert im_test_scope_is_primary_or_assembly(spec.type_ref.scope, "System.Runtime".clone())
+            }
+            _ => assert false
+        }
+
+        // Local-scope parameter and return type refs get rescoped to metadata scope.
+        let local_str = il.ILType.Boxed {
+            spec: il.ILTypeSpec {
+                type_ref: il.ILTypeRef {
+                    scope: il.ILScopeRef.Local
+                    enclosing: Vec.new<str>()
+                    name: "System.String".clone()
+                }
+                generic_args: Vec.new<il.ILType>()
+            }
+        }
+        let local_int = il.ILType.Boxed {
+            spec: il.ILTypeSpec {
+                type_ref: il.ILTypeRef {
+                    scope: il.ILScopeRef.Local
+                    enclosing: Vec.new<str>()
+                    name: "System.Int32".clone()
+                }
+                generic_args: Vec.new<il.ILType>()
+            }
+        }
+        let md_local = im_test_make_md(
+            "LocalScoped".clone(),
+            0u32,
+            il.ILCallingConv.static(),
+            im_test_vec1(im_test_param(Option.Some("x".clone()), local_str, Vec.new<il.ILAttribute>())),
+            local_int,
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILGenericParameterDef>()
+        )
+        let mi_local = match il_meth_info_create(mut w, str_ty.clone(), md_local)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info() }
+        }
+        let mref_local = il_meth_info_il_method_ref(w, mi_local)
+        assert mref_local.arg_types.len() == 1u64
+        match mref_local.arg_types[0u64] {
+            .Boxed { spec } => {
+                assert spec.type_ref.name == "System.String"
+                assert im_test_scope_asm_name(spec.type_ref.scope) == "System.Runtime"
+            }
+            _ => assert false
+        }
+        match mref_local.return_type {
+            .Boxed { spec } => {
+                assert spec.type_ref.name == "System.Int32"
+                assert im_test_scope_asm_name(spec.type_ref.scope) == "System.Runtime"
+            }
+            _ => assert false
+        }
+    }
+}
+
+test "ILMethInfo nullability fallback and byref readonly" {
+    provide { std.sys.Host } {
+        let w = im_test_world()?
+        let str_ref = im_test_entity_ref(w, "System.Runtime", "System.String")?
+        let str_ty = im_test_app(str_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let str_il = im_test_il_type("System.Runtime", "System.String", true)
+        let int_il = im_test_il_type("System.Runtime", "System.Int32", false)
+
+        // Method-level NullableContext(1) fallback; direct Nullable(2) overrides.
+        let ps = Vec.with_capacity<il.ILParameter>(2u64)
+        ps.push(im_test_param(Option.Some("a".clone()), str_il.clone(), Vec.new<il.ILAttribute>()))
+        ps.push(im_test_param(
+            Option.Some("b".clone()),
+            str_il.clone(),
+            im_test_vec1(im_test_attr_byte("System.Runtime.CompilerServices.NullableAttribute".clone(), 2u8))
+        ))
+        let md_null = im_test_make_md(
+            "NullCheck".clone(),
+            0u32,
+            il.ILCallingConv.instance(),
+            ps,
+            str_il.clone(),
+            im_test_vec1(im_test_attr_byte("System.Runtime.CompilerServices.NullableContextAttribute".clone(), 1u8)),
+            Vec.new<il.ILAttribute>(),
+            Vec.new<il.ILGenericParameterDef>()
+        )
+        let mi_null = match il_meth_info_create(mut w, str_ty.clone(), md_null)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info() }
+        }
+        let pms = il_meth_info_param_metadata(mi_null.clone())
+        assert pms.len() == 2u64
+        let flags_a = il_meth_info_get_nullness(w, mi_null.clone(), pms[0u64].clone())?
+        assert flags_a.len() == 1u64 && flags_a[0u64] == 1u8
+        let flags_b = il_meth_info_get_nullness(w, mi_null.clone(), pms[1u64].clone())?
+        assert flags_b.len() == 1u64 && flags_b[0u64] == 2u8
+        let pt_a = il_meth_info_param_type(w, mi_null.clone(), Vec.new<TType>(), 0u64)?
+        match pt_a {
+            .App { nullness, .. } => assert nullness is .WithoutNull
+            _ => assert false
+        }
+        let pt_b = il_meth_info_param_type(w, mi_null.clone(), Vec.new<TType>(), 1u64)?
+        match pt_b {
+            .App { nullness, .. } => assert nullness is .WithNull
+            _ => assert false
+        }
+        let ret_null = il_meth_info_get_compiled_return_type(w, mi_null.clone(), Vec.new<TType>())?
+        match ret_null {
+            .Some(t) => match t {
+                .App { nullness, .. } => assert nullness is .WithoutNull
+                _ => assert false
+            }
+            .None => assert false
+        }
+
+        // Out-of-range parameter index fails with ImportError.
+        let out_of_range = false
+        try {
+            let _ = il_meth_info_param_type(w, mi_null.clone(), Vec.new<TType>(), 99u64)?
+            ()
+        } catch {
+            ImportError { .. } => { out_of_range = true }
+        }
+        assert out_of_range
+
+        // Byref + IsReadOnly becomes inref; byref without attribute stays byref.
+        let scope = im_test_asm_scope("System.Runtime")
+        let byref_int = il.ILType.Byref { ty: int_il.clone() }
+        let ro_attrs = im_test_vec1(im_test_attr_noargs("System.Runtime.CompilerServices.IsReadOnlyAttribute".clone()))
+        let ty_inref = import_il_type_from_metadata_with_attributes(
+            w,
+            scope.clone(),
+            Vec.new<TType>(),
+            Vec.new<TType>(),
+            ro_attrs.clone(),
+            byref_int.clone()
+        )?
+        assert im_test_is_app_ref_named(w, ty_inref.clone(), "inref`1".clone())
+        match ty_inref {
+            .App { tinst, .. } => {
+                assert tinst.len() == 1u64
+                assert im_test_is_app_ref_named(w, tinst[0u64].clone(), "int".clone())
+            }
+            _ => assert false
+        }
+        let req_attrs = im_test_vec1(im_test_attr_noargs("System.Runtime.CompilerServices.RequiresLocationAttribute".clone()))
+        let ty_req_inref = import_parameter_type_from_metadata(
+            w,
+            scope.clone(),
+            Vec.new<TType>(),
+            Vec.new<TType>(),
+            req_attrs.clone(),
+            byref_int.clone()
+        )?
+        assert im_test_is_app_ref_named(w, ty_req_inref, "inref`1".clone())
+        let ty_byref = import_parameter_type_from_metadata(
+            w,
+            scope.clone(),
+            Vec.new<TType>(),
+            Vec.new<TType>(),
+            Vec.new<il.ILAttribute>(),
+            byref_int.clone()
+        )?
+        assert im_test_is_app_ref_named(w, ty_byref, "byref`1".clone())
+
+        // IsReadOnly on a non-byref type does not turn it into inref.
+        let ty_ro_str = import_il_type_from_metadata_with_attributes(
+            w,
+            scope.clone(),
+            Vec.new<TType>(),
+            Vec.new<TType>(),
+            ro_attrs.clone(),
+            str_il.clone()
+        )?
+        assert im_test_is_app_ref_named(w, ty_ro_str, "string".clone())
+
+        // Method parameter and return byref readonly handling.
+        let ps2 = im_test_vec1(im_test_param(Option.Some("x".clone()), byref_int.clone(), ro_attrs.clone()))
+        let md_byref = im_test_make_md(
+            "ByrefRd".clone(),
+            0u32,
+            il.ILCallingConv.instance(),
+            ps2,
+            byref_int.clone(),
+            Vec.new<il.ILAttribute>(),
+            ro_attrs,
+            Vec.new<il.ILGenericParameterDef>()
+        )
+        let mi_byref = match il_meth_info_create(mut w, str_ty.clone(), md_byref)? {
+            .Some(mi) => mi
+            .None => { assert false; default_il_meth_info() }
+        }
+        let byref_param = il_meth_info_param_type(w, mi_byref.clone(), Vec.new<TType>(), 0u64)?
+        assert im_test_is_app_ref_named(w, byref_param, "inref`1".clone())
+        match il_meth_info_get_compiled_return_type(w, mi_byref, Vec.new<TType>())? {
+            .Some(t) => assert im_test_is_app_ref_named(w, t, "inref`1".clone())
+            .None => assert false
+        }
+
+        // FromClass/context fallback through the public import helper.
+        let ctx_attrs = im_test_vec1(im_test_attr_byte("System.Runtime.CompilerServices.NullableContextAttribute".clone(), 1u8))
+        let ty_ctx = import_il_type_from_metadata_with_attributes(
+            w,
+            scope.clone(),
+            Vec.new<TType>(),
+            Vec.new<TType>(),
+            ctx_attrs,
+            str_il.clone()
+        )?
+        match ty_ctx {
+            .App { nullness, .. } => assert nullness is .WithoutNull
+            _ => assert false
+        }
+
+        // tinst + minst concatenation; TypeVar index 1 picks minst[0].
+        let tinst = im_test_vec1(im_test_app(
+            im_test_entity_ref(w, "System.Runtime", "System.Int32")?,
+            Vec.new<TType>(),
+            .WithoutNull
+        ))
+        let minst = im_test_vec1(im_test_app(
+            im_test_entity_ref(w, "System.Runtime", "System.String")?,
+            Vec.new<TType>(),
+            .WithoutNull
+        ))
+        let ty_var = import_parameter_type_from_metadata(
+            w,
+            scope.clone(),
+            tinst,
+            minst,
+            Vec.new<il.ILAttribute>(),
+            il.ILType.TypeVar { index: 1u16 }
+        )?
+        assert im_test_is_app_ref_named(w, ty_var, "String".clone())
+
+        // Return type: Void -> None, non-void -> Some.
+        let ret_none = import_return_type_from_metadata(
+            w,
+            scope.clone(),
+            Vec.new<TType>(),
+            Vec.new<TType>(),
+            Vec.new<il.ILAttribute>(),
+            il.ILType.Void
+        )?
+        match ret_none {
+            .None => ()
+            .Some(_) => assert false
+        }
+        let ret_some = import_return_type_from_metadata(
+            w,
+            scope,
+            Vec.new<TType>(),
+            Vec.new<TType>(),
+            im_test_vec1(im_test_attr_byte("System.Runtime.CompilerServices.NullableAttribute".clone(), 2u8)),
+            str_il.clone()
+        )?
+        match ret_some {
+            .Some(t) => match t {
+                .App { nullness, .. } => assert nullness is .WithNull
+                _ => assert false
+            }
+            .None => assert false
+        }
+    }
+}
+
+test "copy_typar_constraints substitutes type payloads and filters AllowsRefStruct" {
+    provide { std.sys.Host } {
+        let w = im_test_world()?
+        let int_ref = im_test_entity_ref(w, "System.Runtime", "System.Int32")?
+        let str_ref = im_test_entity_ref(w, "System.Runtime", "System.String")?
+        let int_ty = im_test_app(int_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let str_ty = im_test_app(str_ref.clone(), Vec.new<TType>(), .WithoutNull)
+        let old_tp = 777777u32
+        let old_var = TType.Var { typar: old_tp, nullness: .WithoutNull }
+        let tpref = im_test_vec1((old_tp, int_ty.clone()))
+
+        let cs = Vec.with_capacity<TyparConstraint>(15u64)
+        cs.push(.CoercesTo { ty: old_var.clone() })
+        cs.push(.AllowsRefStruct)
+        cs.push(.DefaultsTo { priority: 7i64, ty: old_var.clone() })
+        cs.push(.SupportsNull)
+        cs.push(.NotSupportsNull)
+        cs.push(.IsNonNullableStruct)
+        cs.push(.IsReferenceType)
+        cs.push(.RequiresDefaultConstructor)
+        cs.push(.SupportsComparison)
+        cs.push(.SupportsEquality)
+        cs.push(.IsUnmanaged)
+        cs.push(.IsEnum { ty: old_var.clone() })
+        cs.push(.IsDelegate { aty: old_var.clone(), bty: old_var.clone() })
+        cs.push(.SimpleChoice { tys: im_test_vec2(old_var.clone(), str_ty.clone()) })
+        cs.push(.MayResolveMember {
+            info: TraitConstraintInfo {
+                support_tys: im_test_vec1(old_var.clone())
+                member_name: "Foo".clone()
+                member_flags: SynMemberFlags {
+                    is_instance: true
+                    is_dispatch_slot: false
+                    is_override_or_explicit_impl: false
+                    is_final: false
+                    member_kind: .Member
+                }
+                obj_and_arg_tys: im_test_vec1(old_var.clone())
+                return_ty: Option.Some(old_var.clone())
+                solution: Option.None
+            }
+        })
+
+        let out = copy_typar_constraints(mut w, tpref, cs)
+        assert out.len() == 14u64
+        match out[0u64] {
+            .CoercesTo { ty } => assert type_equiv(w, ty, int_ty.clone())
+            _ => assert false
+        }
+        match out[1u64] {
+            .DefaultsTo { priority, ty } => {
+                assert priority == 7i64
+                assert type_equiv(w, ty, int_ty.clone())
+            }
+            _ => assert false
+        }
+        match out[2u64] {
+            .SupportsNull => ()
+            _ => assert false
+        }
+        match out[3u64] {
+            .NotSupportsNull => ()
+            _ => assert false
+        }
+        match out[4u64] {
+            .IsNonNullableStruct => ()
+            _ => assert false
+        }
+        match out[5u64] {
+            .IsReferenceType => ()
+            _ => assert false
+        }
+        match out[6u64] {
+            .RequiresDefaultConstructor => ()
+            _ => assert false
+        }
+        match out[7u64] {
+            .SupportsComparison => ()
+            _ => assert false
+        }
+        match out[8u64] {
+            .SupportsEquality => ()
+            _ => assert false
+        }
+        match out[9u64] {
+            .IsUnmanaged => ()
+            _ => assert false
+        }
+        match out[10u64] {
+            .IsEnum { ty } => assert type_equiv(w, ty, int_ty.clone())
+            _ => assert false
+        }
+        match out[11u64] {
+            .IsDelegate { aty, bty } => {
+                assert type_equiv(w, aty, int_ty.clone())
+                assert type_equiv(w, bty, int_ty.clone())
+            }
+            _ => assert false
+        }
+        match out[12u64] {
+            .SimpleChoice { tys } => {
+                assert tys.len() == 2u64
+                assert type_equiv(w, tys[0u64].clone(), int_ty.clone())
+                assert type_equiv(w, tys[1u64].clone(), str_ty.clone())
+            }
+            _ => assert false
+        }
+        match out[13u64] {
+            .MayResolveMember { info } => {
+                assert info.member_name == "Foo"
+                assert info.support_tys.len() == 1u64
+                assert type_equiv(w, info.support_tys[0u64].clone(), int_ty.clone())
+                assert info.obj_and_arg_tys.len() == 1u64
+                assert type_equiv(w, info.obj_and_arg_tys[0u64].clone(), int_ty.clone())
+                match info.return_ty {
+                    .Some(t) => assert type_equiv(w, t, int_ty.clone())
+                    .None => assert false
+                }
+            }
+            _ => assert false
+        }
+    }
+}

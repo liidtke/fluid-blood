@@ -1,0 +1,153 @@
+/// Tests for identifier/operator name utilities (reference PrettyNaming.fs behavior).
+namespace syntax
+
+test "operator name compilation and decompilation" {
+    assert compile_op_name("+") == "op_Addition"
+    assert compile_op_name("[]") == "op_Nil"
+    assert compile_op_name("::") == "op_ColonColon"
+    assert compile_op_name("!%") == "op_BangPercent"
+    assert compile_op_name("mod") == "mod"
+    assert compile_op_name("Foo") == "Foo"
+    assert convert_val_logical_name_to_display_name_core("op_Addition") == "+"
+    assert convert_val_logical_name_to_display_name_core("op_BangPercent") == "!%"
+    assert convert_val_logical_name_to_display_name_core("Foo") == "Foo"
+    assert is_possible_op_name("op_Quack")
+    assert !is_possible_op_name("Foo")
+    assert is_operator_display_name("(+)")
+    assert is_operator_display_name("( * )")
+    assert is_operator_display_name("(::)")
+    assert is_operator_display_name("[]")
+    assert is_operator_display_name(".. ..")
+    assert is_operator_display_name("(.. ..)")
+    assert !is_operator_display_name("(  )")
+    assert !is_operator_display_name("( +)")
+    assert !is_operator_display_name("let")
+}
+
+test "identifier and active-pattern classification" {
+    assert is_identifier_name("A")
+    assert is_identifier_name("A'")
+    assert is_identifier_name("_A")
+    assert is_identifier_name("A0")
+    assert is_identifier_name("op_Addition")
+    assert !is_identifier_name("|A|B|")
+    assert !is_identifier_name("+")
+    assert !is_identifier_name("let")
+    assert !is_identifier_name("base")
+    assert !is_identifier_name("mod")
+    assert !is_identifier_name("")
+    assert is_identifier_first_character(95u32)
+    assert is_identifier_part_character(39u32)
+    assert !is_identifier_first_character(39u32)
+    assert is_active_pattern_name("|A|_|")
+    assert is_active_pattern_name("|A|B|")
+    assert is_active_pattern_name("|A|")
+    assert !is_active_pattern_name("|")
+    assert !is_active_pattern_name("||")
+    assert !is_active_pattern_name("op_Addition")
+}
+
+test "display names and backtick normalization" {
+    assert convert_val_logical_name_to_display_name(false, "op_Addition") == "(+)"
+    assert convert_val_logical_name_to_display_name(false, "op_Multiply") == "(*)"
+    assert convert_val_logical_name_to_display_name(false, "op_BangPercent") == "(!%)"
+    assert convert_val_logical_name_to_display_name(false, "|A|_|") == "(|A|_|)"
+    assert convert_val_logical_name_to_display_name(true, "base") == "base"
+    assert convert_val_logical_name_to_display_name(false, "base") == "``base``"
+    assert convert_val_logical_name_to_display_name(false, "let") == "``let``"
+    assert convert_val_logical_name_to_display_name(false, "A-B") == "``A-B``"
+    assert convert_logical_name_to_display_name("Foo") == "Foo"
+    assert add_backticks_to_identifier_if_needed("+") == "``+``"
+    assert add_backticks_to_identifier_if_needed("|>>") == "``|>>``"
+    assert normalize_identifier_backticks("``A``") == "A"
+    assert normalize_identifier_backticks("``A-B``") == "``A-B``"
+    assert escape_active_pattern_cases("|A B|") == "|``A B``|"
+    assert escape_active_pattern_cases("|A|B|") == "|A|B|"
+    assert !does_identifier_need_backticks("A")
+    assert does_identifier_need_backticks("A B")
+}
+
+test "logical operator classification and punctuation" {
+    assert is_logical_prefix_operator("op_UnaryPlus")
+    assert is_logical_prefix_operator("op_UnaryNegation")
+    assert !is_logical_prefix_operator("op_Addition")
+    assert is_logical_infix_op_name("op_Addition")
+    assert !is_logical_infix_op_name("op_Range")
+    assert is_logical_infix_op_name("op_Append")
+    assert !is_logical_infix_op_name("op_Quack")
+    assert is_logical_ternary_operator("op_DynamicAssignment")
+    assert is_logical_op_name("op_Addition")
+    assert !is_logical_op_name("Foo")
+    assert is_punctuation("(")
+    assert is_punctuation("[|")
+    assert !is_punctuation("+")
+    assert is_valid_prefix_operator_use("!")
+    assert is_valid_prefix_operator_use("~~~")
+    assert is_valid_prefix_operator_use("+")
+    assert !is_valid_prefix_operator_use("x")
+    assert is_valid_prefix_operator_definition_name("~+")
+    assert is_valid_prefix_operator_definition_name("!!")
+    assert !is_valid_prefix_operator_definition_name("!=")
+}
+
+test "compiler-generated names, generics and properties" {
+    assert is_compiler_generated_name("a@b")
+    assert !is_compiler_generated_name("ab")
+    assert compiler_generated_name("a") == "a@"
+    assert compiler_generated_name("a@") == "a@"
+    assert get_basic_name_of_possible_compiler_generated_name("a@b") == "a"
+    assert get_basic_name_of_possible_compiler_generated_name("@abc") == "@abc"
+    assert compiler_generated_name_suffix("a", "s") == "a@s"
+    assert try_demangle_generic_name_and_pos("List`1") == .Some(4u64)
+    assert try_demangle_generic_name_and_pos("List") == .None
+    assert try_demangle_generic_name_and_pos("List`") == .None
+    assert try_demangle_generic_name_and_pos("List`1x") == .None
+    assert demangle_generic_type_name("List`1") == "List"
+    let p = decode_generic_type_name("Map`2")
+    assert p.name == "Map" && p.arity == 2
+    assert demangle_generic_type_name("Plain") == "Plain"
+    let d = decode_generic_type_name("Plain")
+    assert d.name == "Plain" && d.arity == 0
+    assert try_chop_property_name("get_Value") == .Some("Value")
+    assert try_chop_property_name("set_Value") == .Some("Value")
+    assert try_chop_property_name("Ns.get_X") == .Some("X")
+    assert try_chop_property_name("Foo") == .None
+    assert try_chop_property_name("get_") == .None
+    assert is_union_case_tester_property_name("get_IsFoo")
+    assert !is_union_case_tester_property_name("get_Foo")
+    assert split_names_for_il_path("A.B.C") == ["A", "B", "C"]
+    assert split_names_for_il_path("List`1") == ["List", "1"]
+    assert split_names_for_il_path("``A.B``") == ["A.B"]
+    assert extra_witness_method_name("M") == "M$$W"
+    assert mk_union_case_field_name(0, 0) == "Item"
+    assert mk_union_case_field_name(1, 0) == "Item"
+    assert mk_union_case_field_name(3, 0) == "Item1"
+    assert mk_union_case_field_name(3, 9) == "Item10"
+    assert mk_exception_field_name(0) == "Data0"
+    assert mk_exception_field_name(12) == "Data12"
+}
+
+test "quoted splitting and static argument mangling" {
+    assert split_around_quotation("a,b,c", 44u32) == ["a", "b", "c"]
+    assert split_around_quotation("a,\"b,c\",d", 44u32) == ["a", "\"b,c\"", "d"]
+    assert split_around_quotation_with_count("a=b=c", 61u32, 2) == ["a", "b=c"]
+    assert split_around_quotation_with_count("a=b", 61u32, 1) == ["a=b"]
+    let mangled = mangle_static_string_arg("x", "a\"b\\c")
+    assert mangled == "x=\"a\\\"b\\\\c\""
+    let pair = try_demangle_static_string_arg(mangled)
+    assert pair == .Some(("x", "a\"b\\c"))
+    assert mangle_provided_type_name("T", []) == "T"
+    assert mangle_provided_type_name("T", [("a", "1")]) == "T,a=\"1\""
+}
+
+test "provided type name mangling and demangling" {
+    assert mangle_provided_type_name("T", [("a", "1"), ("b", "x\"y")]) == "T,a=\"1\",b=\"x\\\"y\""
+    let (nm, args) = demangle_provided_type_name("T,a=\"1\",b=\"x\\\"y\"")
+    assert nm == "T"
+    assert args.len() == 2
+    assert args[0] == ("a", "1")
+    assert args[1] == ("b", "x\"y")
+    let (nm2, args2) = demangle_provided_type_name("Plain")
+    assert nm2 == "Plain" && args2.len() == 0
+    assert compute_mangled_name_without_default_arg_values("T", ["1", "2"], [("a", .None), ("b", .Some("2"))]) == "T,a=\"1\""
+}

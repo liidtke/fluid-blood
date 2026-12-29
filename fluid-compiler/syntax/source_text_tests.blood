@@ -1,0 +1,67 @@
+/// Tests for SourceText line/offset/range helpers.
+namespace syntax
+
+test "SourceText line lookup and substrings" {
+    let st = SourceText.new("alpha\nbeta\r\ngamma")
+    assert st.line_count() == 3
+    assert st.get_line_string(0) == .Some("alpha")
+    assert st.get_line_string(1) == .Some("beta")
+    assert st.get_line_string(2) == .Some("gamma")
+    assert st.get_line_string(3) == .None
+    assert st.byte_offset_of_line_col(1, 0) == 0
+    assert st.byte_offset_of_line_col(2, 0) == 6
+    assert st.byte_offset_of_line_col(3, 0) == 12
+    assert st.sub_text_string(0, 5) == .Some("alpha")
+    assert st.sub_text_string(2, 100) == .None
+    assert st.last_character_position() == (3, 5)
+}
+
+test "SourceText ranges use UTF-16 columns for non-BMP text" {
+    let st = SourceText.new("a\nx\u{1D400}y\n")
+    let line = st.get_line_string(1) ?? ""
+    assert line == "x\u{1D400}y"
+    // x=1 unit, U+1D400=2 units, y=1 => column 4 at end
+    assert st.byte_offset_of_line_col(2, 0) == 2
+    assert st.byte_offset_of_line_col(2, 1) == 3
+    assert st.byte_offset_of_line_col(2, 3) == 7
+    assert st.byte_offset_of_line_col(2, 4) == 8
+    let r = util.Range.make(0u32, 2, 0, 2, 4)
+    assert st.sub_text_from_range(r, 0u32) == .Some("x\u{1D400}y")
+    assert st.sub_text_from_range(r, 1u32) == .None
+    let empty = SourceText.new("")
+    assert empty.line_count() == 1
+    assert empty.get_line_string(0) == .Some("")
+    assert empty.last_character_position() == (1, 0)
+}
+
+test "source decoding handles UTF-16LE BOM and UTF-8 BOM" {
+    let v = Vec.new<u8>()
+    v.push(0xFFu8)
+    v.push(0xFEu8)
+    v.push(104u8)
+    v.push(0u8)
+    v.push(105u8)
+    v.push(0u8)
+    v.push(10u8)
+    v.push(0u8)
+    let b = std.bytes.Bytes.from_vec(move v)
+    let decoded = try {
+        decode_source_bytes(move b)?
+    } catch {
+        std.Malformed { .. } => { assert false; "".clone() }
+    }
+    assert decoded == "hi\n"
+
+    let v2 = Vec.new<u8>()
+    v2.push(0xEFu8)
+    v2.push(0xBBu8)
+    v2.push(0xBFu8)
+    v2.push(120u8)
+    let b2 = std.bytes.Bytes.from_vec(move v2)
+    let decoded2 = try {
+        decode_source_bytes(move b2)?
+    } catch {
+        std.Malformed { .. } => { assert false; "".clone() }
+    }
+    assert decoded2 == "x"
+}

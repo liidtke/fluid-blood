@@ -1,0 +1,83 @@
+/// Command-line parsing for the `fsb` build driver.
+namespace driver
+
+@derive(Eq, Show)
+pub struct BuildArgs {
+    pub target: str
+    pub configuration: str
+    pub prepare_only: bool
+}
+
+pub fn BuildArgs.default() -> BuildArgs {
+    BuildArgs { target: "".clone(), configuration: "Release".clone(), prepare_only: false }
+}
+
+fn args_strip_option_value(arg: str, prefix: str) -> Option<str> {
+    if !arg.starts_with(prefix) { return Option.None }
+    let rest = arg[prefix.len()..arg.len()].clone()
+    if rest.is_empty() { return Option.None }
+    if rest.starts_with(":") || rest.starts_with("=") {
+        return Option.Some(rest[1u64..rest.len()].clone())
+    }
+    Option.None
+}
+
+pub fn parse_build_args(argv: Vec<str>) -> Result<BuildArgs, str> {
+    let a = BuildArgs.default()
+    let i = 0u64
+    while i < argv.len() {
+        let arg = argv[i].clone()
+        if arg == "-c" || arg == "--configuration" {
+            if i + 1u64 >= argv.len() { return Result.Err("option '$arg' requires a value".clone()) }
+            let v = argv[i + 1u64].clone()
+            if std.text.ascii_lower_str(v.clone()) != "release" {
+                if std.text.ascii_lower_str(v.clone()) == "debug" {
+                    return Result.Err("Debug builds are not supported yet (M10); use -c Release".clone())
+                }
+                return Result.Err("unsupported configuration '$v'; only Release is supported".clone())
+            }
+            a.configuration = "Release".clone()
+            i += 2u64
+            continue
+        }
+        let copt = args_strip_option_value(arg.clone(), "-c")
+        if copt.is_some() {
+            let v = copt ?? ""
+            if std.text.ascii_lower_str(v.clone()) != "release" {
+                return Result.Err("unsupported configuration '$v'; only Release is supported".clone())
+            }
+            i += 1u64
+            continue
+        }
+        let confopt = args_strip_option_value(arg.clone(), "--configuration")
+        if confopt.is_some() {
+            let v = confopt ?? ""
+            if std.text.ascii_lower_str(v.clone()) != "release" {
+                return Result.Err("unsupported configuration '$v'; only Release is supported".clone())
+            }
+            i += 1u64
+            continue
+        }
+        if arg == "--test:prepare" {
+            a.prepare_only = true
+            i += 1u64
+            continue
+        }
+        if arg == "--no-restore" {
+            i += 1u64
+            continue
+        }
+        if arg.starts_with("-") {
+            return Result.Err("unknown option '$arg'".clone())
+        }
+        if !a.target.is_empty() {
+            return Result.Err("unexpected argument '$arg'".clone())
+        }
+        a.target = arg.clone()
+        i += 1u64
+    }
+    if a.target.is_empty() {
+        return Result.Err("missing build target (.sln, .slnx or .fsproj)".clone())
+    }
+    Result.Ok(a)
+}

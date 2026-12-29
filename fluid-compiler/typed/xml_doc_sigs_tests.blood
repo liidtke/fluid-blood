@@ -1,0 +1,547 @@
+/// Tests for XML documentation signature generation.
+namespace typed.tt
+
+fn xds_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn xds_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn xds_test_vec3<T>(move a: T, move b: T, move c: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(3u64)
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    v
+}
+
+fn xds_test_path2(a: str, b: str) -> Vec<str> {
+    xds_test_vec2(a.clone(), b.clone())
+}
+
+fn xds_test_path3(a: str, b: str, c: str) -> Vec<str> {
+    xds_test_vec3(a.clone(), b.clone(), c.clone())
+}
+
+fn xds_test_path4(a: str, b: str, c: str, d: str) -> Vec<str> {
+    let v = Vec.with_capacity<str>(4u64)
+    v.push(a.clone())
+    v.push(b.clone())
+    v.push(c.clone())
+    v.push(d.clone())
+    v
+}
+
+fn xds_test_nlr(asm: str, path: Vec<str>) -> EntityRef {
+    EntityRef.NonLocal { nlr: NonLocalName { assembly: asm.clone(), path: path.clone() } }
+}
+
+fn xds_test_core_ref(name: str) -> EntityRef {
+    xds_test_nlr("FSharp.Core".clone(), xds_test_path4("Microsoft".clone(), "FSharp".clone(), "Core".clone(), name))
+}
+
+fn xds_test_sys_ref(path: Vec<str>) -> EntityRef {
+    xds_test_nlr("System.Runtime".clone(), path)
+}
+
+fn xds_test_app(tcref: EntityRef, tinst: Vec<TType>) -> TType {
+    TType.App { tcref: tcref.clone(), tinst: tinst.clone(), nullness: .WithoutNull }
+}
+
+fn xds_test_core_app(name: str, tinst: Vec<TType>) -> TType {
+    xds_test_app(xds_test_core_ref(name), tinst)
+}
+
+fn xds_test_cpath(parts: Vec<(str, ModuleOrNamespaceKind)>) -> CompilationPath {
+    CompilationPath { scope: il.ILScopeRef.PrimaryAssembly, access: parts.clone() }
+}
+
+fn xds_test_access2(a: str, b: str) -> Vec<(str, ModuleOrNamespaceKind)> {
+    let v = Vec.with_capacity<(str, ModuleOrNamespaceKind)>(2u64)
+    v.push((a.clone(), ModuleOrNamespaceKind.Namespace))
+    v.push((b.clone(), ModuleOrNamespaceKind.ModuleOrType))
+    v
+}
+
+fn xds_test_arg_info() -> ArgReprInfo {
+    ArgReprInfo { attribs: Vec.new<Attrib>(), name: Option.None }
+}
+
+fn xds_test_repr(typar_names: Vec<str>, group_sizes: Vec<u64>) -> ValReprInfo {
+    let tps = Vec.with_capacity<TyparReprInfo>(typar_names.len())
+    for nm in typar_names {
+        tps.push(TyparReprInfo {
+            ident: PIdent { text: nm.clone(), range: PRange.dummy() }
+            kind: .Type
+        })
+    }
+    let args = Vec.with_capacity<Vec<ArgReprInfo>>(group_sizes.len())
+    for n in group_sizes {
+        let g = Vec.with_capacity<ArgReprInfo>(n)
+        let i = 0u64
+        while i < n {
+            g.push(xds_test_arg_info())
+            i += 1u64
+        }
+        args.push(g)
+    }
+    ValReprInfo { typars: tps, args, result: xds_test_arg_info() }
+}
+
+fn xds_test_sizes1(a: u64) -> Vec<u64> { xds_test_vec1(a) }
+fn xds_test_sizes2(a: u64, b: u64) -> Vec<u64> { xds_test_vec2(a, b) }
+
+fn xds_test_val(
+    name: str,
+    compiled: Option<str>,
+    ty: TType,
+    repr: Option<ValReprInfo>,
+) -> ValData {
+    let v = default_val()
+    v.logical_name = name.clone()
+    v.compiled_name = compiled.clone()
+    v.ty = ty.clone()
+    v.val_repr_info = repr.clone()
+    v
+}
+
+fn xds_test_fun(a: TType, b: TType) -> TType {
+    TType.Fun { domain: Box.new(a.clone()), range: Box.new(b.clone()), nullness: .WithoutNull }
+}
+
+fn xds_test_world() -> ImportWorld needs { std.sys.Host } fails { std.sys.IoError, PickleError, ImportError } {
+    let fscore = std.sys.Fs.read("../fsharp/artifacts/bin/FSharp.Core/Release/netstandard2.0/FSharp.Core.dll")?
+    let res = load_fsharp_core_resources(move fscore, "FSharp.Core.dll")?
+    let u = unpack_signature(res)?
+    let w = ImportWorld.from_fsharp_core(move u, res.scope)
+    let sysrt = std.sys.Fs.read("/usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.16/ref/net10.0/System.Runtime.dll")?
+    let _ = import_il_assembly_from_bytes(mut w, move sysrt, "System.Runtime.dll")?
+    w
+}
+
+test "xml doc signature string and path helpers" {
+    assert comma_encs(Vec.new<str>()) == ""
+    let cs = xds_test_path3("a".clone(), "b".clone(), "c".clone())
+    assert comma_encs(cs.clone()) == "a,b,c"
+    assert angle_enc("X") == "{X}"
+
+    let cp = xds_test_cpath(xds_test_access2("My".clone(), "Mod".clone()))
+    assert build_access_path(Option.None) == "Extension Type"
+    assert build_access_path(Option.Some(cp.clone())) == "My.Mod"
+
+    assert prepend_path("".clone(), "Name".clone()) == "Name"
+    assert prepend_path("A.B".clone(), "Name".clone()) == "A.B.Name"
+
+    let p = xds_test_path3("A".clone(), "B".clone(), "C".clone())
+    assert build_xml_doc_sig("T:", p.clone()) == "T:A.B.C"
+    assert build_xml_doc_sig("F:", Vec.new<str>()) == "F:"
+    assert xml_doc_sig_of_union_case(p.clone()) == "T:A.B.C"
+    assert xml_doc_sig_of_field(p.clone()) == "F:A.B.C"
+    assert xml_doc_sig_of_property(p.clone()) == "P:A.B.C"
+    assert xml_doc_sig_of_tycon(p.clone()) == "T:A.B.C"
+    assert xml_doc_sig_of_submodule(p.clone()) == "T:A.B.C"
+}
+
+test "xml doc type encodings synthetic" {
+    let w = ImportWorld.new_empty()
+    let int_ty = xds_test_app(xds_test_sys_ref(xds_test_path2("System".clone(), "Int32".clone())), Vec.new<TType>())
+    let str_ty = xds_test_app(xds_test_sys_ref(xds_test_path2("System".clone(), "String".clone())), Vec.new<TType>())
+    let bool_ty = xds_test_app(xds_test_sys_ref(xds_test_path2("System".clone(), "Boolean".clone())), Vec.new<TType>())
+    let no_ty = Vec.new<u32>()
+    let no_m = Vec.new<u32>()
+
+    assert type_enc(w, no_ty.clone(), no_m.clone(), int_ty.clone()) == "System.Int32"
+    assert type_enc(w, no_ty.clone(), no_m.clone(), str_ty.clone()) == "System.String"
+
+    // Tuple ref/struct.
+    let pair = xds_test_vec2(int_ty.clone(), str_ty.clone())
+    assert type_enc(w, no_ty.clone(), no_m.clone(), TType.Tuple { is_struct: false, tys: pair.clone() }) ==
+        "System.Tuple{System.Int32,System.String}"
+    assert type_enc(w, no_ty.clone(), no_m.clone(), TType.Tuple { is_struct: true, tys: pair.clone() }) ==
+        "System.ValueTuple{System.Int32,System.String}"
+
+    // Function.
+    assert type_enc(w, no_ty.clone(), no_m.clone(), xds_test_fun(int_ty.clone(), str_ty.clone())) ==
+        "Microsoft.FSharp.Core.FSharpFunc{System.Int32,System.String}"
+
+    // Forall.
+    let fa = TType.Forall { typars: xds_test_vec1(1u32), body: Box.new(int_ty.clone()) }
+    assert type_enc(w, no_ty.clone(), no_m.clone(), fa) == "Microsoft.FSharp.Core.FSharpTypeFunc"
+
+    // Typars in type and method scopes, and missing fallback.
+    let v9 = TType.Var { typar: 9u32, nullness: .WithoutNull }
+    assert type_enc(w, xds_test_vec2(7u32, 9u32), no_m.clone(), v9.clone()) == "`1"
+    let v3 = TType.Var { typar: 3u32, nullness: .WithoutNull }
+    assert type_enc(w, no_ty.clone(), xds_test_vec1(3u32), v3) == "``0"
+    assert type_enc(w, no_ty.clone(), no_m.clone(), v9.clone()) == "``0"
+    assert typar_enc(xds_test_vec2(7u32, 9u32), no_m.clone(), 9u32) == "`1"
+    assert typar_enc(no_ty.clone(), xds_test_vec1(3u32), 3u32) == "``0"
+
+    // Measure.
+    assert type_enc(w, no_ty.clone(), no_m.clone(), TType.Measure { measure: Measure.One }) == "?"
+
+    // Byref (single and byref2) and nativeptr.
+    let byref1 = xds_test_core_app("byref`1", xds_test_vec1(int_ty.clone()))
+    assert type_enc(w, no_ty.clone(), no_m.clone(), byref1) == "System.Int32@"
+    let byref2 = xds_test_core_app("byref`2", xds_test_vec2(int_ty.clone(), int_ty.clone()))
+    assert type_enc(w, no_ty.clone(), no_m.clone(), byref2) == "System.Int32@"
+    let nptr = xds_test_core_app("nativeptr`1", xds_test_vec1(str_ty.clone()))
+    assert type_enc(w, no_ty.clone(), no_m.clone(), nptr) == "System.String*"
+
+    // Arrays: the reference emits rank-1 "0:" slots joined by ", ".
+    let arr1 = xds_test_core_app("[]`1", xds_test_vec1(int_ty.clone()))
+    assert type_enc(w, no_ty.clone(), no_m.clone(), arr1) == "System.Int32[]"
+    let arr2 = xds_test_core_app("[,]`1", xds_test_vec1(int_ty.clone()))
+    assert type_enc(w, no_ty.clone(), no_m.clone(), arr2) == "System.Int32[0:]"
+    let arr3 = xds_test_core_app("[,,]`1", xds_test_vec1(int_ty.clone()))
+    assert type_enc(w, no_ty.clone(), no_m.clone(), arr3) == "System.Int32[0:, 0:]"
+
+    // Single measure type argument is omitted for a generic type.
+    let box_tc = xds_test_nlr("My.Asm".clone(), xds_test_path2("My".clone(), "Box`1".clone()))
+    let box_measure = xds_test_app(box_tc.clone(), xds_test_vec1(TType.Measure { measure: Measure.One }))
+    assert type_enc(w, no_ty.clone(), no_m.clone(), box_measure.clone()) == "My.Box"
+    assert tyargs_enc(w, no_ty.clone(), no_m.clone(), xds_test_vec1(TType.Measure { measure: Measure.One })) == ""
+    let box_int = xds_test_app(box_tc.clone(), xds_test_vec1(int_ty.clone()))
+    assert type_enc(w, no_ty.clone(), no_m.clone(), box_int) == "My.Box{System.Int32}"
+    assert tyargs_enc(w, no_ty.clone(), no_m.clone(), pair.clone()) == "{System.Int32,System.String}"
+
+    // Generic type arity tick is demangled in type instances.
+    let lst_tc = xds_test_nlr(
+        "System.Runtime".clone(),
+        xds_test_path4("System".clone(), "Collections".clone(), "Generic".clone(), "List`1".clone())
+    )
+    let lst = xds_test_app(lst_tc.clone(), xds_test_vec1(int_ty.clone()))
+    assert type_enc(w, no_ty.clone(), no_m.clone(), lst) == "System.Collections.Generic.List{System.Int32}"
+    // ...but ticksAndArgCountTextOfTyconRef keeps the arity tick.
+    assert ticks_and_arg_count_text_of_tycon_ref(w, lst_tc) == "System.Collections.Generic.List`1"
+
+    // Anonymous record full name approximation.
+    let anon_id = w.model.anon_infos.len().to_u32()
+    w.model.set_anon(anon_id, AnonInfoData {
+        assembly: "My.Asm".clone()
+        is_struct: true
+        names: xds_test_vec2(
+            PIdent { text: "A".clone(), range: PRange.dummy() },
+            PIdent { text: "B".clone(), range: PRange.dummy() }
+        )
+        stamp: 42i64
+    })
+    assert anon_type_full_name(w, anon_id) == "<>f__AnonymousType100042`2"
+    let anon_ty = TType.Anon { anon_info: anon_id, tys: pair.clone() }
+    assert type_enc(w, no_ty.clone(), no_m.clone(), anon_ty) ==
+        "<>f__AnonymousType100042`2{System.Int32,System.String}"
+
+    // Union-case type uses its tycon's demangled path.
+    let union_tc = xds_test_nlr("My.Asm".clone(), xds_test_path2("My".clone(), "Choice`1".clone()))
+    let ucase = TType.Ucase {
+        ucref: UnionCaseRef { tycon: union_tc, case_name: "Case".clone() }
+        tinst: xds_test_vec1(int_ty.clone())
+    }
+    assert type_enc(w, no_ty.clone(), no_m.clone(), ucase) == "My.Choice{System.Int32}"
+
+    // xml_doc_args_enc and thempty ret.
+    assert xml_doc_args_enc(w, no_ty.clone(), no_m.clone(), Vec.new<TType>()) == ""
+    assert xml_doc_args_enc(w, no_ty.clone(), no_m.clone(), xds_test_vec2(int_ty.clone(), str_ty.clone())) ==
+        "(System.Int32,System.String)"
+}
+
+test "xml doc entity paths, compiled names and abbreviations" {
+    let w = ImportWorld.new_empty()
+    let int_ty = xds_test_app(xds_test_sys_ref(xds_test_path2("System".clone(), "Int32".clone())), Vec.new<TType>())
+    let no_ty = Vec.new<u32>()
+    let no_m = Vec.new<u32>()
+
+    // Local generic entity with cpath and compiled name.
+    let e = default_entity()
+    e.logical_name = "Foo`1".clone()
+    e.compiled_name = Option.Some("FooCompiled`1".clone())
+    e.cpath = Option.Some(xds_test_cpath(xds_test_access2("Ns".clone(), "Mod".clone())))
+    let id = add_entity_raw(mut w, e)
+    let local = EntityRef.Local { id }
+    let full = full_mangled_path_of_entity(w, local.clone())
+    assert full.len() == 3u64
+    assert full[0u64] == "Ns"
+    assert full[1u64] == "Mod"
+    assert full[2u64] == "Foo`1"
+    assert ticks_and_arg_count_text_of_tycon_ref(w, local.clone()) == "Ns.Mod.FooCompiled`1"
+    let local_app = xds_test_app(local.clone(), xds_test_vec1(int_ty.clone()))
+    assert type_enc(w, no_ty.clone(), no_m.clone(), local_app) == "Ns.Mod.FooCompiled{System.Int32}"
+    assert xml_doc_sig_of_entity(w, local.clone()) == "T:Ns.Mod.FooCompiled`1"
+
+    // Local entity without cpath: compiled name only; entity sig uses Extension Type.
+    let e2 = default_entity()
+    e2.logical_name = "Thing".clone()
+    let id2 = add_entity_raw(mut w, e2)
+    let local2 = EntityRef.Local { id: id2 }
+    assert full_mangled_path_of_entity(w, local2.clone()).len() == 1u64
+    assert ticks_and_arg_count_text_of_tycon_ref(w, local2.clone()) == "Thing"
+    assert xml_doc_sig_of_entity(w, local2.clone()) == "T:Extension Type.Thing"
+
+    // Type abbreviation expands before encoding.
+    let e3 = default_entity()
+    e3.logical_name = "MyInt".clone()
+    e3.cpath = Option.Some(xds_test_cpath(xds_test_access2("Ns".clone(), "Mod".clone())))
+    e3.type_abbrev = Option.Some(int_ty.clone())
+    let id3 = add_entity_raw(mut w, e3)
+    let alias_tc = EntityRef.Local { id: id3 }
+    let alias_app = xds_test_app(alias_tc, Vec.new<TType>())
+    assert type_enc(w, no_ty.clone(), no_m.clone(), alias_app) == "System.Int32"
+}
+
+test "xml doc signatures for real imported entities and types" {
+    provide { std.sys.Host } {
+        let w = xds_test_world()?
+        let no_ty = Vec.new<u32>()
+        let no_m = Vec.new<u32>()
+
+        let str_ref = xds_test_nlr(
+            "System.Runtime".clone(),
+            xds_test_path2("System".clone(), "String".clone())
+        )
+        let int_ref = xds_test_nlr(
+            "System.Runtime".clone(),
+            xds_test_path2("System".clone(), "Int32".clone())
+        )
+        assert xml_doc_sig_of_entity(w, str_ref.clone()) == "T:System.String"
+        assert xml_doc_sig_of_entity(w, int_ref.clone()) == "T:System.Int32"
+
+        let func_ref = xds_test_nlr(
+            "FSharp.Core".clone(),
+            xds_test_path4("Microsoft".clone(), "FSharp".clone(), "Core".clone(), "FSharpFunc`2".clone())
+        )
+        assert xml_doc_sig_of_entity(w, func_ref.clone()) == "T:Microsoft.FSharp.Core.FSharpFunc`2"
+        assert ticks_and_arg_count_text_of_tycon_ref(w, func_ref.clone()) == "Microsoft.FSharp.Core.FSharpFunc`2"
+
+        let int_ty = xds_test_app(int_ref, Vec.new<TType>())
+        let str_ty = xds_test_app(str_ref, Vec.new<TType>())
+        let func_ty = xds_test_app(func_ref.clone(), xds_test_vec2(int_ty.clone(), str_ty.clone()))
+        assert type_enc(w, no_ty.clone(), no_m.clone(), func_ty) ==
+            "Microsoft.FSharp.Core.FSharpFunc{System.Int32,System.String}"
+
+        // FSharp.Core type abbreviation `int` resolves to System.Int32.
+        let core_int_ref = xds_test_core_ref("int")
+        let core_int_ty = xds_test_app(core_int_ref, Vec.new<TType>())
+        let enc = type_enc(w, no_ty.clone(), no_m.clone(), core_int_ty)
+        assert enc == "System.Int32"
+    }
+}
+
+test "xml doc signatures for values (regular and member subset)" {
+    let w = ImportWorld.new_empty()
+    let int_ty = xds_test_app(xds_test_sys_ref(xds_test_path2("System".clone(), "Int32".clone())), Vec.new<TType>())
+    let str_ty = xds_test_app(xds_test_sys_ref(xds_test_path2("System".clone(), "String".clone())), Vec.new<TType>())
+    let bool_ty = xds_test_app(xds_test_sys_ref(xds_test_path2("System".clone(), "Boolean".clone())), Vec.new<TType>())
+    let unit_ty = xds_test_core_app("Unit", Vec.new<TType>())
+    let obj_ty = xds_test_app(xds_test_sys_ref(xds_test_path2("System".clone(), "Object".clone())), Vec.new<TType>())
+    let path = xds_test_path2("My".clone(), "Mod".clone())
+
+    // Static property-like value: no curried args, no typars.
+    let v_prop = xds_test_val(
+        "x".clone(),
+        Option.None,
+        int_ty.clone(),
+        Option.Some(xds_test_repr(Vec.new<str>(), Vec.new<u64>()))
+    )
+    assert xml_doc_sig_of_val(w, false, path.clone(), v_prop, Option.None) == "P:My.Mod.x"
+
+    // Compiled name override.
+    let v_comp = xds_test_val(
+        "raw".clone(),
+        Option.Some("CompiledX".clone()),
+        int_ty.clone(),
+        Option.Some(xds_test_repr(Vec.new<str>(), Vec.new<u64>()))
+    )
+    assert xml_doc_sig_of_val(w, false, path.clone(), v_comp, Option.None) == "P:My.Mod.CompiledX"
+
+    // Unary function: full adds the return type.
+    let v_fun = xds_test_val(
+        "f".clone(),
+        Option.None,
+        xds_test_fun(int_ty.clone(), str_ty.clone()),
+        Option.Some(xds_test_repr(Vec.new<str>(), xds_test_sizes1(1u64)))
+    )
+    assert xml_doc_sig_of_val(w, false, path.clone(), v_fun.clone(), Option.None) ==
+        "M:My.Mod.f(System.Int32)"
+    assert xml_doc_sig_of_val(w, true, path.clone(), v_fun, Option.None) ==
+        "M:My.Mod.f(System.Int32,System.String)"
+
+    // Generic value with type arity suffix and method typar encoding.
+    let tp = 100u32
+    let gen_ty = TType.Forall {
+        typars: xds_test_vec1(tp)
+        body: Box.new(xds_test_fun(
+            TType.Var { typar: tp, nullness: .WithoutNull },
+            TType.Var { typar: tp, nullness: .WithoutNull }
+        ))
+    }
+    let v_gen = xds_test_val(
+        "id".clone(),
+        Option.None,
+        gen_ty,
+        Option.Some(xds_test_repr(xds_test_vec1("a".clone()), xds_test_sizes1(1u64)))
+    )
+    assert xml_doc_sig_of_val(w, false, path.clone(), v_gen, Option.None) == "M:My.Mod.id``1(``0)"
+
+    // Unit argument elimination and unit return omission.
+    let v_unit_arg = xds_test_val(
+        "u".clone(),
+        Option.None,
+        xds_test_fun(unit_ty.clone(), int_ty.clone()),
+        Option.Some(xds_test_repr(Vec.new<str>(), xds_test_sizes1(0u64)))
+    )
+    assert xml_doc_sig_of_val(w, false, path.clone(), v_unit_arg.clone(), Option.None) == "M:My.Mod.u"
+    assert xml_doc_sig_of_val(w, true, path.clone(), v_unit_arg, Option.None) == "M:My.Mod.u(System.Int32)"
+
+    let v_unit_ret = xds_test_val(
+        "act".clone(),
+        Option.None,
+        xds_test_fun(int_ty.clone(), unit_ty.clone()),
+        Option.Some(xds_test_repr(Vec.new<str>(), xds_test_sizes1(1u64)))
+    )
+    assert xml_doc_sig_of_val(w, true, path.clone(), v_unit_ret, Option.None) ==
+        "M:My.Mod.act(System.Int32)"
+
+    // Curried two-group function flattens arguments and appends return if full.
+    let v_curried = xds_test_val(
+        "g".clone(),
+        Option.None,
+        xds_test_fun(int_ty.clone(), xds_test_fun(str_ty.clone(), bool_ty.clone())),
+        Option.Some(xds_test_repr(Vec.new<str>(), xds_test_sizes2(1u64, 1u64)))
+    )
+    assert xml_doc_sig_of_val(w, false, path.clone(), v_curried.clone(), Option.None) ==
+        "M:My.Mod.g(System.Int32,System.String)"
+    assert xml_doc_sig_of_val(w, true, path.clone(), v_curried, Option.None) ==
+        "M:My.Mod.g(System.Int32,System.String,System.Boolean)"
+
+    // Local declaring entity for member forms.
+    let e = default_entity()
+    e.logical_name = "Widget".clone()
+    e.cpath = Option.Some(xds_test_cpath(xds_test_access2("My".clone(), "Mod".clone())))
+    let eid = add_entity_raw(mut w, e)
+    let widget_ref = EntityRef.Local { id: eid }
+
+    // Instance property getter: instance argument removed, get_ chopped.
+    let v_get = xds_test_val(
+        "get_Value".clone(),
+        Option.Some("get_Value".clone()),
+        xds_test_fun(obj_ty.clone(), int_ty.clone()),
+        Option.Some(xds_test_repr(Vec.new<str>(), xds_test_sizes1(1u64)))
+    )
+    v_get.member_info = Option.Some(ValMemberInfo {
+        apparent_enclosing_entity: widget_ref.clone()
+        member_flags: SynMemberFlags {
+            is_instance: true
+            is_dispatch_slot: false
+            is_override_or_explicit_impl: false
+            is_final: false
+            member_kind: .PropertyGet
+        }
+        implemented_slot_sigs: Vec.new<SlotSig>()
+        is_implemented: false
+    })
+    v_get.declaring_entity = .Parent { entity: widget_ref.clone() }
+    assert xml_doc_sig_of_val(w, false, path.clone(), v_get, Option.Some(widget_ref.clone())) ==
+        "P:My.Mod.Widget.Value"
+
+    // Indexed property getter keeps its index argument type.
+    let v_item = xds_test_val(
+        "get_Item".clone(),
+        Option.Some("get_Item".clone()),
+        xds_test_fun(obj_ty.clone(), xds_test_fun(int_ty.clone(), str_ty.clone())),
+        Option.Some(xds_test_repr(Vec.new<str>(), xds_test_sizes2(1u64, 1u64)))
+    )
+    v_item.member_info = Option.Some(ValMemberInfo {
+        apparent_enclosing_entity: widget_ref.clone()
+        member_flags: SynMemberFlags {
+            is_instance: true
+            is_dispatch_slot: false
+            is_override_or_explicit_impl: false
+            is_final: false
+            member_kind: .PropertyGetSet
+        }
+        implemented_slot_sigs: Vec.new<SlotSig>()
+        is_implemented: false
+    })
+    v_item.declaring_entity = .Parent { entity: widget_ref.clone() }
+    assert xml_doc_sig_of_val(w, false, path.clone(), v_item, Option.None) ==
+        "P:My.Mod.Widget.Item(System.Int32)"
+
+    // Static method member uses compiled name, full appends return type.
+    let v_method = xds_test_val(
+        "Do".clone(),
+        Option.Some("DoIt".clone()),
+        xds_test_fun(int_ty.clone(), str_ty.clone()),
+        Option.Some(xds_test_repr(Vec.new<str>(), xds_test_sizes1(1u64)))
+    )
+    v_method.member_info = Option.Some(ValMemberInfo {
+        apparent_enclosing_entity: widget_ref.clone()
+        member_flags: SynMemberFlags {
+            is_instance: false
+            is_dispatch_slot: false
+            is_override_or_explicit_impl: false
+            is_final: false
+            member_kind: .Member
+        }
+        implemented_slot_sigs: Vec.new<SlotSig>()
+        is_implemented: false
+    })
+    v_method.declaring_entity = .Parent { entity: widget_ref.clone() }
+    assert xml_doc_sig_of_val(w, false, path.clone(), v_method.clone(), Option.None) ==
+        "M:My.Mod.Widget.DoIt(System.Int32)"
+    assert xml_doc_sig_of_val(w, true, path.clone(), v_method, Option.None) ==
+        "M:My.Mod.Widget.DoIt(System.Int32,System.String)"
+
+    // Constructor gets #ctor name and M: prefix.
+    let v_ctor = xds_test_val(
+        ".ctor".clone(),
+        Option.Some(".ctor".clone()),
+        xds_test_fun(int_ty.clone(), unit_ty.clone()),
+        Option.Some(xds_test_repr(Vec.new<str>(), xds_test_sizes1(1u64)))
+    )
+    v_ctor.member_info = Option.Some(ValMemberInfo {
+        apparent_enclosing_entity: widget_ref.clone()
+        member_flags: SynMemberFlags {
+            is_instance: false
+            is_dispatch_slot: false
+            is_override_or_explicit_impl: false
+            is_final: false
+            member_kind: .Constructor
+        }
+        implemented_slot_sigs: Vec.new<SlotSig>()
+        is_implemented: false
+    })
+    assert xml_doc_sig_of_val(w, false, path.clone(), v_ctor, Option.Some(widget_ref.clone())) ==
+        "M:My.Mod.Widget.#ctor(System.Int32)"
+
+    // Extension member flag routes through the regular-value branch (no declaring
+    // entity prepended to the caller-supplied path).
+    let v_ext = xds_test_val(
+        "Ext".clone(),
+        Option.Some("Ext".clone()),
+        xds_test_fun(int_ty.clone(), str_ty.clone()),
+        Option.Some(xds_test_repr(Vec.new<str>(), xds_test_sizes1(1u64)))
+    )
+    v_ext.flags = 0x100u64
+    v_ext.member_info = Option.Some(ValMemberInfo {
+        apparent_enclosing_entity: widget_ref.clone()
+        member_flags: SynMemberFlags {
+            is_instance: false
+            is_dispatch_slot: false
+            is_override_or_explicit_impl: false
+            is_final: false
+            member_kind: .Member
+        }
+        implemented_slot_sigs: Vec.new<SlotSig>()
+        is_implemented: false
+    })
+    v_ext.declaring_entity = .Parent { entity: widget_ref.clone() }
+    assert xml_doc_sig_of_val(w, false, path.clone(), v_ext, Option.None) ==
+        "M:My.Mod.Ext(System.Int32)"
+}

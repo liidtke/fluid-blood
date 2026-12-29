@@ -1,0 +1,238 @@
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(25,28): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(27,28): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(28,28): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(29,28): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(30,28): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(31,28): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(32,28): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(33,28): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(34,28): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(35,28): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(38,28): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(39,28): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(74,14): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(83,14): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(92,22): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(95,15): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(103,14): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(104,18): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(109,10): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(185,47): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(190,45): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(194,45): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(196,47): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(197,51): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(199,47): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(201,53): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(204,48): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(205,52): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(210,30): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(212,30): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(217,29): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(221,30): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(223,31): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(224,31): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(226,31): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(228,34): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(231,32): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(232,32): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(235,30): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(240,30): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(242,30): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(247,29): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(251,30): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(253,31): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(254,31): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(256,31): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(258,35): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(261,32): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(262,32): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(265,30): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(268,41): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(270,41): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(272,41): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(274,41): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(274,62): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(276,41): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(276,80): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(278,41): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(278,62): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(323,57): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(336,122): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(353,57): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(355,59): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(355,80): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(357,59): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(357,98): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(360,61): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(360,82): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(364,58): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(366,44): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(371,42): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(373,43): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(375,44): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(375,65): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(377,44): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(377,83): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(380,44): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(380,65): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(382,58): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(386,59): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(388,43): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(393,42): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(395,43): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(397,44): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(397,66): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(399,44): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(399,83): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(402,45): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(402,66): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(404,59): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(406,41): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(410,41): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(412,41): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(412,62): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(414,41): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(414,80): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(416,41): warning FS3873: This construct is deprecated. Sequence expressions should be of the form 'seq { ... }'
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(471,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value 'None' may indicate a case not covered by the pattern(s). Unmatched elements will be ignored.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(480,5): warning FS0025: Incomplete pattern matches on this expression. For example, the value 'None' may indicate a case not covered by the pattern(s). Unmatched elements will be ignored.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(15,14): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(15,17): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(117,28): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(120,21): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(133,64): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(134,33): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(141,85): info FS3370: The use of 'incr' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'incr cell' to 'cell.Value <- cell.Value + 1'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(144,89): info FS3370: The use of 'incr' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'incr cell' to 'cell.Value <- cell.Value + 1'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(146,89): info FS3370: The use of 'incr' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'incr cell' to 'cell.Value <- cell.Value + 1'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(149,14): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(165,89): info FS3370: The use of 'incr' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'incr cell' to 'cell.Value <- cell.Value + 1'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(167,89): info FS3370: The use of 'incr' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'incr cell' to 'cell.Value <- cell.Value + 1'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(169,85): info FS3370: The use of 'incr' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'incr cell' to 'cell.Value <- cell.Value + 1'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(172,14): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(336,97): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(336,119): info FS3370: The use of ':=' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'cell := expr' to 'cell.Value <- expr'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(478,4): info FS3370: The use of 'incr' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'incr cell' to 'cell.Value <- cell.Value + 1'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(482,4): info FS3370: The use of 'incr' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change 'incr cell' to 'cell.Value <- cell.Value + 1'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(484,16): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.
+
+/home/aldo/Projects/fluid-blood/fsharp/tests/fsharp/core/comprehensions-hw/test.fsx(1048,9): info FS3370: The use of '!' from the F# library is deprecated. See https://aka.ms/fsharp-refcell-ops. For example, please change '!cell' to 'cell.Value'.

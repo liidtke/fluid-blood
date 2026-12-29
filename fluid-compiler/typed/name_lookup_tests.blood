@@ -1,0 +1,193 @@
+/// Tests for typed name lookup helpers.
+namespace typed.tt
+
+fn nl_test_vec1<T>(move a: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(1u64)
+    v.push(a)
+    v
+}
+
+fn nl_test_vec2<T>(move a: T, move b: T) -> Vec<T> {
+    let v = Vec.with_capacity<T>(2u64)
+    v.push(a)
+    v.push(b)
+    v
+}
+
+fn nl_test_add_typon(mut w: ImportWorld, name: str) -> u32 {
+    let id = w.model.typars.len().to_u32()
+    let tp = default_typar()
+    tp.id = PIdent { text: name.clone(), range: PRange.dummy() }
+    w.model.set_typar(id, tp)
+    id
+}
+
+fn nl_test_add_val(mut w: ImportWorld, name: str) -> u32 {
+    let id = w.model.vals.len().to_u32()
+    let v = default_val()
+    v.logical_name = name.clone()
+    w.model.set_val(id, v)
+    id
+}
+
+fn nl_test_add_entity(
+    mut w: ImportWorld,
+    name: str,
+    is_module: bool,
+    typars: Vec<u32>,
+    children: Vec<u32>,
+    vals: Vec<u32>,
+) -> EntityRef {
+    let e = default_entity()
+    e.logical_name = name.clone()
+    e.flags = if is_module { 1u64 } else { 0u64 }
+    e.typars = typars.clone()
+    e.modul_type = ModuleOrNamespaceType { kind: .Namespace, vals: vals.clone(), entities: children.clone() }
+    EntityRef.Local { id: add_entity_raw(mut w, e) }
+}
+
+fn nl_test_id(r: EntityRef) -> u32 {
+    match r {
+        .Local { id } => id
+        _ => 9999u32
+    }
+}
+
+test "name lookup resolves types by arity and values through module/type paths" {
+    let w = ImportWorld.new_empty()
+    let tp1 = nl_test_add_typon(mut w, "'a")
+    let tp2 = nl_test_add_typon(mut w, "'b")
+    let val_a = nl_test_add_val(mut w, "v")
+    let val_member = nl_test_add_val(mut w, "memberId")
+    let val_b = nl_test_add_val(mut w, "v")
+
+    // Inner nested namespace.
+    let deep_ref = nl_test_add_entity(mut w, "Deep", false, Vec.new<u32>(), Vec.new<u32>(), Vec.new<u32>())
+    let n_ref = nl_test_add_entity(
+        mut w,
+        "N".clone(),
+        true,
+        Vec.new<u32>(),
+        nl_test_vec1(nl_test_id(deep_ref.clone())),
+        Vec.new<u32>()
+    )
+
+    // Arity-overloaded Foo types.
+    let foo1_ref = nl_test_add_entity(mut w, "Foo`1", false, nl_test_vec1(tp1), Vec.new<u32>(), Vec.new<u32>())
+    let foo2_ref = nl_test_add_entity(mut w, "Foo`2", false, nl_test_vec2(tp1, tp2), Vec.new<u32>(), Vec.new<u32>())
+    let bar_ref = nl_test_add_entity(mut w, "Bar", false, Vec.new<u32>(), Vec.new<u32>(), Vec.new<u32>())
+
+    // Record with field X and an ad-virtual member.
+    let rec_e = default_entity()
+    rec_e.logical_name = "Rec".clone()
+    let rfields = Vec.with_capacity<RecdField>(1u64)
+    let rf = RecdField {
+        mutable_: false
+        volatile: false
+        ty: TType.Measure { measure: Measure.One }
+        static_: false
+        secret: false
+        const_: Option.None
+        id: PIdent { text: "X".clone(), range: PRange.dummy() }
+        pattribs: Vec.new<Attrib>()
+        fattribs: Vec.new<Attrib>()
+        xmldocsig: "".clone()
+        access: Vec.new<CompilationPath>()
+        xmldoc: PXmlDoc.empty()
+    }
+    rfields.push(rf)
+    rec_e.tycon_repr = .FSharp { kind: .Record, cases: Vec.new<UnionCase>(), vslots: Vec.new<ValRef>(), rfields }
+    let adhoc = Vec.with_capacity<(str, ValRef)>(1u64)
+    adhoc.push(("memberId".clone(), ValRef.Local { id: val_member }))
+    rec_e.tcaug.adhoc = adhoc
+    let rec_ref = EntityRef.Local { id: add_entity_raw(mut w, rec_e) }
+
+    let mod_a_children = Vec.with_capacity<u32>(5u64)
+    mod_a_children.push(nl_test_id(n_ref.clone()))
+    mod_a_children.push(nl_test_id(foo1_ref.clone()))
+    mod_a_children.push(nl_test_id(foo2_ref.clone()))
+    mod_a_children.push(nl_test_id(bar_ref.clone()))
+    mod_a_children.push(nl_test_id(rec_ref.clone()))
+    let mod_a = nl_test_add_entity(mut w, "A", true, Vec.new<u32>(), mod_a_children, nl_test_vec1(val_a))
+    let mod_b = nl_test_add_entity(mut w, "B", true, Vec.new<u32>(), Vec.new<u32>(), nl_test_vec1(val_b))
+
+    let env = NameResolutionEnv.empty()
+    NameResolutionEnv.add_open(mut env, w, mod_a.clone())
+    NameResolutionEnv.add_open(mut env, w, mod_b.clone())
+    NameResolutionEnv.add_entity(mut env, w, mod_a.clone())
+    NameResolutionEnv.add_entity(mut env, w, mod_b.clone())
+    NameResolutionEnv.add_recd_field_labels(mut env, w, rec_ref.clone())
+
+    // Arity-aware unqualified type lookup.
+    let foos = resolve_unqualified_type_name(w, env.clone(), "Foo".clone(), Option.None)
+    assert foos.len() == 2u64
+    let foos1 = resolve_unqualified_type_name(w, env.clone(), "Foo".clone(), Option.Some(1u64))
+    assert foos1.len() == 1u64
+    assert remap_entity_ref_eq(foos1[0u64].clone(), foo1_ref.clone())
+    let foos2 = resolve_unqualified_type_name(w, env.clone(), "Foo".clone(), Option.Some(2u64))
+    assert foos2.len() == 1u64
+    assert remap_entity_ref_eq(foos2[0u64].clone(), foo2_ref.clone())
+    assert resolve_unqualified_type_name(w, env.clone(), "Foo".clone(), Option.Some(3u64)).len() == 0u64
+    assert resolve_unqualified_type_name(w, env.clone(), "A".clone(), Option.None).len() == 0u64
+
+    match resolve_unique_type_name(w, env.clone(), "Bar".clone(), Option.None) {
+        .Some(r) => assert remap_entity_ref_eq(r, bar_ref.clone())
+        .None => assert false
+    }
+    assert resolve_unique_type_name(w, env.clone(), "Foo".clone(), Option.None).is_none()
+    match resolve_unique_type_name(w, env.clone(), "Foo".clone(), Option.Some(1u64)) {
+        .Some(r) => assert remap_entity_ref_eq(r, foo1_ref.clone())
+        .None => assert false
+    }
+
+    // Qualified type lookup (root module and nested namespace).
+    let p_af = nl_test_vec2("A".clone(), "Foo".clone())
+    assert resolve_type_long_ident(w, env.clone(), p_af.clone(), Option.None).len() == 2u64
+    let p_af2 = resolve_type_long_ident(w, env.clone(), p_af, Option.Some(2u64))
+    assert p_af2.len() == 1u64
+    assert remap_entity_ref_eq(p_af2[0u64].clone(), foo2_ref.clone())
+    let p_deep = Vec.with_capacity<str>(3u64)
+    p_deep.push("A".clone())
+    p_deep.push("N".clone())
+    p_deep.push("Deep".clone())
+    let deep = resolve_type_long_ident(w, env.clone(), p_deep, Option.None)
+    assert deep.len() == 1u64
+    assert remap_entity_ref_eq(deep[0u64].clone(), deep_ref.clone())
+    match resolve_unique_entity(w, env.clone(), nl_test_vec2("A".clone(), "N".clone())) {
+        .Some(r) => assert remap_entity_ref_eq(r, n_ref.clone())
+        .None => assert false
+    }
+    assert resolve_unique_entity(w, env.clone(), nl_test_vec2("A".clone(), "Foo".clone())).is_none()
+
+    // Values: unqualified from both opened modules, qualified by module/type path.
+    assert resolve_val_long_ident(w, env.clone(), nl_test_vec1("v".clone())).len() == 2u64
+    let v_b = resolve_val_long_ident(w, env.clone(), nl_test_vec2("B".clone(), "v".clone()))
+    assert v_b.len() == 1u64
+    match v_b[0u64].clone() {
+        .Local { id } => assert id == val_b
+        _ => assert false
+    }
+    let v_a = resolve_val_long_ident(w, env.clone(), nl_test_vec2("A".clone(), "v".clone()))
+    assert v_a.len() == 1u64
+    match v_a[0u64].clone() {
+        .Local { id } => assert id == val_a
+        _ => assert false
+    }
+    let mem = resolve_val_long_ident(w, env.clone(), nl_test_vec2("Rec".clone(), "memberId".clone()))
+    assert mem.len() == 1u64
+    match mem[0u64].clone() {
+        .Local { id } => assert id == val_member
+        _ => assert false
+    }
+    let mem2 = resolve_val_long_ident(w, env.clone(), {
+        let p = Vec.with_capacity<str>(3u64)
+        p.push("A".clone()); p.push("Rec".clone()); p.push("memberId".clone()); p
+    })
+    assert mem2.len() == 1u64
+    assert resolve_val_long_ident(w, env.clone(), nl_test_vec2("Missing".clone(), "v".clone())).len() == 0u64
+
+    // Field labels.
+    let xs = resolve_field_label_name(env, "X".clone())
+    assert xs.len() == 1u64
+    assert xs[0u64].field_name == "X"
+}

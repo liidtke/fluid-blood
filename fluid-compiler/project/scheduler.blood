@@ -1,0 +1,237 @@
+/// Whole-solution build graph and deterministic scheduling over projects and files.
+namespace project
+
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum BuildPhase {
+    Parse
+    Check
+    PostCheck
+    Optimize
+    IlGen
+    ProjectCheck
+    Assemble
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct BuildNode {
+    pub id: u32
+    pub project: u32
+    pub file: Option<u32>
+    pub phase: BuildPhase
+}
+
+pub struct BuildGraph {
+    pub nodes: Vec<BuildNode>
+    pub deps: Vec<Vec<u32>>
+    pub users: Vec<Vec<u32>>
+}
+
+pub fn BuildGraph.new() -> BuildGraph {
+    BuildGraph { nodes: Vec.new<BuildNode>(), deps: Vec.new<Vec<u32>>(), users: Vec.new<Vec<u32>>() }
+}
+
+pub fn BuildGraph.add_node(mut g: BuildGraph, project: u32, file: Option<u32>, phase: BuildPhase) -> u32 {
+    let id = g.nodes.len().to_u32()
+    g.nodes.push(BuildNode { id, project, file, phase })
+    g.deps.push(Vec.new<u32>())
+    g.users.push(Vec.new<u32>())
+    id
+}
+
+fn sched_contains(xs: Vec<u32>, x: u32) -> bool {
+    for v in xs {
+        if v == x { return true }
+    }
+    false
+}
+
+pub fn BuildGraph.add_edge(mut g: BuildGraph, from: u32, to: u32) {
+    if from.to_u64() >= g.nodes.len() || to.to_u64() >= g.nodes.len() { return }
+    if sched_contains(g.deps[to.to_u64()].clone(), from) { return }
+    g.deps[to.to_u64()].push(from)
+    g.users[from.to_u64()].push(to)
+}
+
+pub fn BuildGraph.has_edge(g: BuildGraph, from: u32, to: u32) -> bool {
+    if to.to_u64() >= g.deps.len() { return false }
+    sched_contains(g.deps[to.to_u64()].clone(), from)
+}
+
+/// Deterministic topological order (smallest node id among ready nodes). Returns None on cycle.
+pub fn BuildGraph.topo_order(g: BuildGraph) -> Option<Vec<u32>> {
+    let n = g.nodes.len()
+    let indeg = Vec.with_capacity<u32>(n)
+    for i in 0..n { indeg.push(g.deps[i].len().to_u32()) }
+    let used = Vec.with_capacity<bool>(n)
+    for _ in 0..n { used.push(false) }
+    let out = Vec.with_capacity<u32>(n)
+    let step = 0u64
+    while step < n {
+        let picked: Option<u32> = Option.None
+        let i = 0u64
+        while i < n {
+            if !used[i] && indeg[i] == 0u32 {
+                picked = Option.Some(i.to_u32())
+                break
+            }
+            i += 1u64
+        }
+        match picked {
+            .None => return Option.None
+            .Some(id) => {
+                used[id.to_u64()] = true
+                out.push(id)
+                for u in g.users[id.to_u64()] {
+                    indeg[u.to_u64()] -= 1u32
+                }
+            }
+        }
+        step += 1u64
+    }
+    Option.Some(out)
+}
+
+/// Longest-path levels: every node in wave k depends only on earlier waves.
+pub fn BuildGraph.topo_waves(g: BuildGraph) -> Option<Vec<Vec<u32>>> {
+    let order = g.topo_order() ?? return Option.None
+    let n = g.nodes.len()
+    let level = Vec.with_capacity<u64>(n)
+    for _ in 0..n { level.push(0u64) }
+    let max_level = 0u64
+    for id in order {
+        let lv = level[id.to_u64()]
+        if lv > max_level { max_level = lv }
+        for u in g.users[id.to_u64()] {
+            if level[u.to_u64()] < lv + 1u64 {
+                level[u.to_u64()] = lv + 1u64
+            }
+        }
+    }
+    let waves = Vec.with_capacity<Vec<u32>>(max_level + 1u64)
+    for _ in 0..max_level + 1u64 { waves.push(Vec.new<u32>()) }
+    for i in 0..n {
+        waves[level[i]].push(i.to_u32())
+    }
+    Option.Some(waves)
+}
+
+@derive(Copy, Eq, Show)
+pub struct FileNodes {
+    pub parse: u32
+    pub check: u32
+    pub post_check: u32
+    pub optimize: u32
+    pub ilgen: u32
+}
+
+@derive(Eq, Show)
+pub struct ProjectNodes {
+    pub project: u32
+    pub files: Vec<FileNodes>
+    pub check_barrier: u32
+    pub assemble: u32
+}
+
+pub struct BuildPlan {
+    pub graph: BuildGraph
+    pub projects: Vec<ProjectNodes>
+}
+
+pub fn BuildPlan.ok(plan: BuildPlan) -> bool {
+    plan.graph.topo_order().is_some()
+}
+
+pub fn BuildPlan.waves(plan: BuildPlan) -> Option<Vec<Vec<u32>>> {
+    plan.graph.topo_waves()
+}
+
+/// Build the whole-solution DAG:
+///   per file: Parse -> Check -> PostCheck -> Optimize -> IlGen
+///   declaration order constrains Check and Optimize (conservative until the file
+///   dependency graph is supplied by the checker milestone);
+///   project references make downstream Check wait for upstream ProjectCheck, allow
+///   downstream Parse in parallel, and make downstream Assemble wait for upstream Assemble.
+pub fn build_plan(sol: SolutionEval) -> BuildPlan {
+    let graph = BuildGraph.new()
+    let projects = Vec.with_capacity<ProjectNodes>(sol.projects.len())
+    for pi in 0..sol.projects.len() {
+        let pidx = pi.to_u32()
+        let compiles = sol.projects[pi].items_of_kind("Compile")
+        let files = Vec.with_capacity<FileNodes>(compiles.len())
+        for fi in 0..compiles.len() {
+            let file_id: Option<u32> = Option.Some(fi.to_u32())
+            let parse = graph.add_node(pidx, file_id, .Parse)
+            let check = graph.add_node(pidx, file_id, .Check)
+            let post = graph.add_node(pidx, file_id, .PostCheck)
+            let opt = graph.add_node(pidx, file_id, .Optimize)
+            let ilgen = graph.add_node(pidx, file_id, .IlGen)
+            graph.add_edge(parse, check)
+            graph.add_edge(check, post)
+            graph.add_edge(post, opt)
+            graph.add_edge(opt, ilgen)
+            if fi > 0u64 {
+                let prev = files[fi - 1u64]
+                graph.add_edge(prev.check, check)
+                graph.add_edge(prev.optimize, opt)
+            }
+            files.push(FileNodes { parse, check, post_check: post, optimize: opt, ilgen })
+        }
+        let barrier = graph.add_node(pidx, Option.None, .ProjectCheck)
+        for f in files {
+            graph.add_edge(f.check, barrier)
+        }
+        let assemble = graph.add_node(pidx, Option.None, .Assemble)
+        graph.add_edge(barrier, assemble)
+        for f in files {
+            graph.add_edge(f.ilgen, assemble)
+        }
+        projects.push(ProjectNodes { project: pidx, files, check_barrier: barrier, assemble })
+    }
+    // Cross-project edges from ProjectReference items.
+    for pi in 0..sol.projects.len() {
+        let down = projects[pi].clone()
+        let refs = sol.project_refs(pi.to_u32())
+        for ri in refs {
+            let up = projects[ri.to_u64()].clone()
+            if down.files.len() == 0u64 {
+                graph.add_edge(up.check_barrier, down.check_barrier)
+            } else {
+                for f in down.files {
+                    graph.add_edge(up.check_barrier, f.check)
+                }
+            }
+            graph.add_edge(up.assemble, down.assemble)
+        }
+    }
+    BuildPlan { graph, projects }
+}
+
+
+
+/// Execute a build graph wave by wave on `std.tasks`, returning per-node results in
+/// node-id order. Nodes in a longest-path wave have no dependencies between them;
+/// a cyclic graph yields None. `act` must be total (stage errors are values).
+pub fn run_waves<T>(plan: BuildPlan, act: (BuildNode) -> T from {}) -> Option<Vec<Option<T>>> needs { std.tasks.Tasks } {
+    let waves = plan.graph.topo_waves() ?? return Option.None
+    let count = plan.graph.nodes.len()
+    let results = Vec.with_capacity<Option<T>>(count)
+    for _ in 0..count { results.push(Option.None) }
+    for wave in waves {
+        if wave.len() == 1u64 {
+            let id = wave[0u64]
+            let v = act(plan.graph.nodes[id.to_u64()])
+            results[id.to_u64()] = Option.Some(v)
+        } else {
+            let items = Vec.with_capacity<BuildNode>(wave.len())
+            for id in wave.clone() { items.push(plan.graph.nodes[id.to_u64()]) }
+            let values = std.tasks.par_map(items, act)
+            let j = 0u64
+            for v in move values {
+                let id = wave[j]
+                results[id.to_u64()] = Option.Some(v)
+                j += 1u64
+            }
+        }
+    }
+    Option.Some(results)
+}

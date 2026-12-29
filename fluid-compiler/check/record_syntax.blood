@@ -1,0 +1,154 @@
+/// Record-syntax desugaring helpers (port slice of
+/// `Checking/CheckRecordSyntaxHelpers.fs` and the nested-update merge from
+/// `Checking/Spreads.fs`).
+namespace check.m5
+
+pub const rsx_bind_id_text: str = "bind@"
+
+fn rsx_nonempty_id_has_bind_prefix(ids: Vec<syntax.Ident>) -> bool {
+    let i = 0u64
+    while i < ids.len() {
+        if ids[i].id_text.starts_with("bind@") { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Reference `IsSimpleOrBoundExpr`: true for an identifier or a long identifier
+/// already bound to a `bind@` synthetic name.
+pub fn is_simple_or_bound_expr(with_expr: syntax.SynExpr) -> bool {
+    match with_expr {
+        syntax.SynExpr.Ident { .. } => true
+        syntax.SynExpr.LongIdent { long_dot_id, .. } => match long_dot_id {
+            syntax.SynLongIdent.SynLongIdent { id, .. } =>
+                rsx_nonempty_id_has_bind_prefix(id.clone())
+        }
+        _ => false
+    }
+}
+
+fn rsx_make_bind_binding(
+    m_synth: util.Range,
+    id: syntax.Ident,
+    rhs: syntax.SynExpr,
+) -> syntax.SynBinding {
+    let head_pat = syntax.mk_syn_pat_var(Option.None, id.clone())
+    let expr = match rhs {
+        syntax.SynExpr.Ident { .. } => rhs.clone(),
+        _ => rhs.clone()
+    }
+    let constrs = Vec.new<(Vec<syntax.SynStaticOptimizationConstraint>, syntax.SynExpr)>()
+    let attrs = Vec.new<syntax.SynAttributeList>()
+    syntax.mk_syn_binding(
+        syntax.PreXmlDoc.empty(),
+        head_pat,
+        Option.None,
+        false,
+        false,
+        m_synth,
+        syntax.DebugPointAtBinding.NoneAtSticky,
+        Option.None,
+        expr,
+        m_synth,
+        constrs,
+        attrs,
+        Option.None,
+        syntax.SynBindingTrivia.zero(),
+    )
+}
+
+/// Bind a complex copy-and-update source expression to a synthetic `bind@`
+/// identifier. Returns the synthetic identifier and the generated binding.
+/// Callers build the `let bind@ = <withExpr> in <body>` using `wrap_in_let`.
+pub fn bind_original_recd_expr_binding(
+    with_expr: syntax.SynExpr,
+) -> (syntax.Ident, syntax.SynBinding) {
+    let m_orig_synth = util.Range.make_synthetic(syntax.SynExpr.range(with_expr.clone()))
+    let id = syntax.mk_syn_id(m_orig_synth, "bind@".clone())
+    let binding = rsx_make_bind_binding(m_orig_synth, id.clone(), with_expr.clone())
+    (id, binding)
+}
+
+/// Bind a spread source expression to a fresh synthetic `bind@-<n>` identifier.
+/// Pass a counter starting at 1; returns `(nextCounter, id, binding)`.
+pub fn bind_src_in_binding(
+    counter: u64,
+    spread_src_expr: syntax.SynExpr,
+) -> (u64, syntax.Ident, syntax.SynBinding) {
+    let next = counter + 1u64
+    let m_orig_synth = util.Range.make_synthetic(syntax.SynExpr.range(spread_src_expr.clone()))
+    let name = "bind@-${counter}"
+    let id = syntax.mk_syn_id(m_orig_synth, name)
+    let binding = rsx_make_bind_binding(m_orig_synth, id.clone(), spread_src_expr.clone())
+    (next, id, binding)
+}
+
+/// Wrap a generated binding and body in a non-recursive, compiler-generated
+/// `SynExpr.LetOrUse`.
+pub fn wrap_in_let(
+    binding: syntax.SynBinding,
+    body: syntax.SynExpr,
+    range: util.Range,
+) -> syntax.SynExpr {
+    let bindings = Vec.with_capacity<syntax.SynBinding>(1u64)
+    bindings.push(binding.clone())
+    syntax.SynExpr.LetOrUse(syntax.SynLetOrUse {
+        is_recursive: false
+        bindings
+        body: body.clone()
+        range
+        trivia: syntax.SynLetOrUseTrivia.zero()
+        is_from_source: false
+    })
+}
+
+fn rsx_append_record_fields(
+    first: Vec<syntax.SynExprRecordFieldOrSpread>,
+    second: Vec<syntax.SynExprRecordFieldOrSpread>,
+) -> Vec<syntax.SynExprRecordFieldOrSpread> {
+    let out = Vec.with_capacity<syntax.SynExprRecordFieldOrSpread>(first.len() + second.len())
+    for f in first { out.push(f.clone()) }
+    for f in second { out.push(f.clone()) }
+    out
+}
+
+fn rsx_append_anon_fields(
+    first: Vec<syntax.SynExprAnonRecordFieldOrSpread>,
+    second: Vec<syntax.SynExprAnonRecordFieldOrSpread>,
+) -> Vec<syntax.SynExprAnonRecordFieldOrSpread> {
+    let out = Vec.with_capacity<syntax.SynExprAnonRecordFieldOrSpread>(first.len() + second.len())
+    for f in first { out.push(f.clone()) }
+    for f in second { out.push(f.clone()) }
+    out
+}
+
+/// Merge nested record updates on the same level (reference `(|NestedUpdate|_|)`).
+/// The first expression supplies the base/copy info and range; fields are
+/// concatenated in order.
+pub fn merge_nested_record_update(
+    expr2: syntax.SynExpr,
+    expr1: syntax.SynExpr,
+) -> Option<syntax.SynExpr> {
+    match (expr1.clone(), expr2.clone()) {
+        (
+            syntax.SynExpr.Record { base_info, copy_info, record_fields: fields1, range },
+            syntax.SynExpr.Record { record_fields: fields2, .. }
+        ) => Option.Some(syntax.SynExpr.Record {
+            base_info: base_info.clone()
+            copy_info: copy_info.clone()
+            record_fields: rsx_append_record_fields(fields1.clone(), fields2.clone())
+            range
+        }),
+        (
+            syntax.SynExpr.AnonRecd { is_struct, copy_info, record_fields: fields1, range, trivia, .. },
+            syntax.SynExpr.AnonRecd { record_fields: fields2, .. }
+        ) => Option.Some(syntax.SynExpr.AnonRecd {
+            is_struct
+            copy_info: copy_info.clone()
+            record_fields: rsx_append_anon_fields(fields1.clone(), fields2.clone())
+            range
+            trivia: trivia.clone()
+        }),
+        _ => Option.None
+    }
+}
